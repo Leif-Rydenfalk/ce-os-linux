@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ce-os // Distributed AI Operating System · Nairobi Open-Source Mesh</title>
+<style>
+  :root {
+    --bg: #050811; --panel: #0b1120; --card: #111a2e; --line: #1e2d4a; --line-hi: #334e80;
+    --text: #f1f5f9; --muted: #94a3b8; --gold: #fbbf24; --emerald: #34d399; --cyan: #38bdf8;
+    --violet: #a78bfa; --rose: #fb7185; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
+  .os { display: grid; grid-template-rows: 42px 1fr 56px; height: 100vh; background: radial-gradient(circle at 20% 10%, #12213d 0%, #050811 65%); }
+
+  /* Top OS Bar */
+  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 0 14px; background: rgba(8,12,24,0.92); border-bottom: 1px solid var(--line); backdrop-filter: blur(12px); gap: 10px; }
+  .tb-l, .tb-r { display: flex; align-items: center; gap: 8px; }
+  .logo { font-family: var(--mono); font-weight: 900; letter-spacing: 0.12em; color: var(--gold); font-size: 12.5px; display: flex; align-items: center; gap: 7px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+  .pill { font-family: var(--mono); font-size: 10.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: #090f1d; color: var(--muted); white-space: nowrap; }
+  .pill b { color: var(--text); }
+  .pill.em { border-color: rgba(52,211,153,0.5); color: #a7f3d0; }
+  .pill.gold { border-color: rgba(251,191,36,0.5); color: #fef08a; }
+
+  /* Desktop Stage */
+  .stage { padding: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+  .win { display: none; flex-direction: column; flex: 1; min-height: 0; background: rgba(11,17,32,0.94); border: 1px solid var(--line-hi); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }
+  .win.active { display: flex; }
+  .win-hdr { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: linear-gradient(180deg, #131e36, #0d1527); border-bottom: 1px solid var(--line); }
+  .win-title { font-family: var(--mono); font-size: 12px; font-weight: 800; letter-spacing: 0.06em; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .win-body { flex: 1; overflow-y: auto; padding: 14px; min-height: 0; }
+
+  /* Cards & Grids */
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 11px; }
+  .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 7px; }
+  .card:hover { border-color: var(--line-hi); }
+  .card h3 { margin: 0; font-size: 13.5px; color: #fff; }
+  .meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .price { font-family: var(--mono); font-size: 13px; font-weight: 800; color: var(--emerald); }
+  .tag { font-family: var(--mono); font-size: 9.5px; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.14); color: #bae6fd; border: 1px solid rgba(56,189,248,0.35); text-transform: uppercase; }
+
+  button, a.btn { cursor: pointer; font: inherit; font-weight: 700; font-size: 11.5px; color: var(--text); text-decoration: none; background: #182542; border: 1px solid var(--line-hi); padding: 6px 11px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px; transition: 0.12s; }
+  button:hover, a.btn:hover { background: #22345c; }
+  button.primary { background: rgba(52,211,153,0.18); border-color: var(--emerald); color: #a7f3d0; }
+  button.gold { background: rgba(251,191,36,0.18); border-color: var(--gold); color: #fef08a; }
+  button.cyan { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: #bae6fd; }
+  input, select, textarea { background: #070c17; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; font: inherit; }
+
+  .cat-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+  .cat-btn { font-family: var(--mono); font-size: 11px; padding: 5px 10px; }
+  .cat-btn.active { background: rgba(251,191,36,0.22); border-color: var(--gold); color: #fef08a; }
+
+  /* Chat */
+  .chat-log { display: flex; flex-direction: column; gap: 8px; min-height: 260px; max-height: 52vh; overflow-y: auto; padding: 10px; background: #070b15; border: 1px solid var(--line); border-radius: 9px; margin-bottom: 10px; }
+  .msg { padding: 9px 12px; border-radius: 8px; max-width: 85%; white-space: pre-wrap; line-height: 1.45; font-size: 12.5px; }
+  .msg.user { align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); }
+  .msg.ai { align-self: flex-start; background: #111b31; border: 1px solid var(--line-hi); font-family: var(--mono); font-size: 11.5px; }
+
+  /* Bottom Dock */
+  .dock { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; background: rgba(8,12,24,0.95); border-top: 1px solid var(--line); }
+  .dock-btn { font-family: var(--mono); font-size: 11px; padding: 8px 13px; border-radius: 9px; background: #10192d; border: 1px solid var(--line); color: #cbd5e1; }
+  .dock-btn.active { background: rgba(251,191,36,0.2); border-color: var(--gold); color: #fef08a; box-shadow: 0 0 16px rgba(251,191,36,0.22); }
+
+  .toast { position: fixed; bottom: 68px; right: 18px; background: #0f172a; border: 1px solid var(--emerald); color: #a7f3d0; padding: 9px 14px; border-radius: 8px; font-family: var(--mono); font-size: 11px; opacity: 0; pointer-events: none; transition: 0.18s; z-index: 999; }
+  .toast.show { opacity: 1; }
+  .stat-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; margin-bottom: 12px; }
+  .stat-box { background: #0d1527; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .stat-box small { display: block; font-family: var(--mono); font-size: 9.5px; color: var(--muted); text-transform: uppercase; }
+  .stat-box b { font-family: var(--mono); font-size: 16px; color: var(--gold); }
+</style>
+</head>
+<body>
+<div class="os">
+  <div class="topbar">
+    <div class="tb-l">
+      <div class="logo"><span class="dot"></span> ce-os · NAIROBI DISTRIBUTED OS</div>
+      <span class="pill em" id="tbPassport">PASSPORT: LOADING</span>
+      <span class="pill" id="tbHw">CPU · RAM · DISK</span>
+    </div>
+    <div class="tb-r">
+      <span class="pill gold" id="tbLlm">LOCAL AI: READY</span>
+      <span class="pill" id="tbMesh">MESH: 3 NODES</span>
+      <span class="pill" id="tbClock">--:--</span>
+    </div>
+  </div>
+
+  <div class="stage">
+    <!-- APP 1: UNIFIED SUPER-MARKETPLACE -->
+    <section class="win active" id="win-market">
+      <div class="win-hdr">
+        <div class="win-title">UNIFIED MARKETPLACE · GAMES · MUSIC · CLOTHES · RIDES · JOBS · AI LAPTOPS (99% TO CREATORS &amp; DRIVERS)</div>
+        <button class="gold" id="btnTogglePost">+ Post Listing / Job / Ride</button>
+      </div>
+      <div class="win-body">
+        <div id="postForm" class="card" style="display:none;margin-bottom:12px;border-color:var(--gold)">
+          <div style="display:grid;grid-template-columns:140px 1fr 160px 120px;gap:8px">
+            <select id="fCat">
+              <option value="laptops">AI Laptops</option>
+              <option value="games">Games</option>
+              <option value="music">Music &amp; Beats</option>
+              <option value="clothes">Clothes &amp; Goods</option>
+              <option value="rides">Rides &amp; Logistics</option>
+              <option value="jobs">Jobs &amp; Bounties</option>
+              <option value="schools">Schools &amp; Labs</option>
+            </select>
+            <input id="fTitle" placeholder="What are you selling, offering, or hiring for?" />
+            <input id="fLoc" placeholder="Location (e.g. Westlands)" value="Nairobi, Kenya" />
+            <input id="fPrice" type="number" placeholder="Price KES" value="2500" />
+          </div>
+          <div style="display:flex;gap:8px">
+            <input id="fSeller" placeholder="Your name or shop" value="Nairobi Builder" style="width:200px" />
+            <input id="fDesc" placeholder="Details, delivery or M-Pesa escrow terms..." style="flex:1" />
+            <button class="primary" id="btnCreateListing">Publish to Mesh</button>
+          </div>
+        </div>
+
+        <div class="cat-bar">
+          <button class="cat-btn active" data-cat="all">All</button>
+          <button class="cat-btn" data-cat="laptops">AI Laptops</button>
+          <button class="cat-btn" data-cat="games">Games</button>
+          <button class="cat-btn" data-cat="music">Music (Harmony)</button>
+          <button class="cat-btn" data-cat="clothes">Clothes &amp; Goods</button>
+          <button class="cat-btn" data-cat="rides">Rides &amp; Logistics</button>
+          <button class="cat-btn" data-cat="jobs">Jobs &amp; Business</button>
+          <button class="cat-btn" data-cat="schools">Schools</button>
+          <input id="mSearch" placeholder="Search Nairobi marketplace..." style="margin-left:auto;width:230px" />
+        </div>
+        <div class="grid-3" id="marketGrid"></div>
+      </div>
+    </section>
+
+    <!-- APP 2: LOCAL AI AGENT & OFFLINE TUTOR -->
+    <section class="win" id="win-ai">
+      <div class="win-hdr">
+        <div class="win-title">LOCAL AI AGENT &amp; OFFLINE LLM STUDIO (ZERO-INTERNET READY · LAN MESH POOLING)</div>
+        <select id="aiMode" style="padding:4px 8px">
+          <option value="general">General Local Agent</option>
+          <option value="tutor">School &amp; KCSE/CBC Tutor</option>
+          <option value="business">Business &amp; M-Pesa Builder</option>
+          <option value="factory">Laptop Refurb &amp; Robotics Tech</option>
+        </select>
+      </div>
+      <div class="win-body">
+        <div class="chat-log" id="chatLog">
+          <div class="msg ai">ce-os Local AI Agent online. Works 100% offline on refurbished ThinkPad/Dell/HP laptops. Connects automatically to local Ollama/llama.cpp (Qwen2.5-Coder-7B / DeepSeek-R1-7B) or campus LAN alice-mesh 70B pools.</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input id="aiInput" placeholder="Ask your local AI agent anything (coding, math, laptop repair, M-Pesa business)..." style="flex:1" />
+          <button class="primary" id="btnAiSend">Send</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- APP 3: SCHOOLS & OFFLINE EDUCATION -->
+    <section class="win" id="win-schools">
+      <div class="win-hdr">
+        <div class="win-title">NAIROBI SCHOOLS &amp; OFFLINE EDUCATION HUB · CBC / KCSE / RUST &amp; AI CODING</div>
+        <span class="pill em">100% OFFLINE CAPABLE</span>
+      </div>
+      <div class="win-body">
+        <div class="stat-strip">
+          <div class="stat-box"><small>School Lab Bundle</small><b>20 Laptops</b></div>
+          <div class="stat-box"><small>LAN Mesh RAM Pool</small><b>320 GB Shared</b></div>
+          <div class="stat-box"><small>Monthly API Cost</small><b>0 KES</b></div>
+          <div class="stat-box"><small>Offline Packs</small><b>CBC · KCSE · Dev</b></div>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <span class="tag">STEM &amp; KCSE</span>
+            <h3>Offline Math, Physics &amp; Chemistry Tutor</h3>
+            <p style="margin:0;color:var(--muted)">Step-by-step worked derivations powered by local 7B models with zero data bundles required.</p>
+            <button class="cyan" onclick="openApp('ai');document.getElementById('aiMode').value='tutor'">Launch Offline Tutor</button>
+          </div>
+          <div class="card">
+            <span class="tag">Programming &amp; AI</span>
+            <h3>Rust, Python &amp; Agent Engineering Track</h3>
+            <p style="margin:0;color:var(--muted)">Build real ce-net cells, M-Pesa apps, and Emberwild mods directly on a $200 ThinkPad.</p>
+            <a class="btn gold" href="https://github.com/Leif-Rydenfalk/emberwild" target="_blank">Open Emberwild Source</a>
+          </div>
+          <div class="card">
+            <span class="tag">Music &amp; Creative</span>
+            <h3>Harmony Studio Production Class</h3>
+            <p style="margin:0;color:var(--muted)">104 real-time synths, orchestral samples, and Ableton-style arrangement right inside ce-os.</p>
+            <a class="btn primary" href="https://music.ce-net.com/" target="_blank">Launch Harmony DAW</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- APP 4: ANTI-CORRUPTION CIVIC LEDGER -->
+    <section class="win" id="win-civic">
+      <div class="win-hdr">
+        <div class="win-title">ANTI-CORRUPTION INFRASTRUCTURE &amp; PUBLIC LEDGER (SHA-256 CHAINED · CITIZEN VERIFIED)</div>
+        <span class="pill gold">EVERY SHILLING AUDITED</span>
+      </div>
+      <div class="win-body">
+        <p style="margin:0 0 12px;color:var(--muted)">Every public road, school lab, borehole, and clinic budget milestone is hash-chained. Citizens verify delivery on-site before the next milestone unlocks.</p>
+        <div class="grid-2" style="grid-template-columns:1fr 1fr" id="civicGrid"></div>
+      </div>
+    </section>
+
+    <!-- APP 5: MICRO-FACTORY BENCH & PARTS GRAPH -->
+    <section class="win" id="win-factory">
+      <div class="win-hdr">
+        <div class="win-title">MICRO-FACTORY BENCH · LIVE HARDWARE TRIAGE · PARTS-GRAPH AUTO-MATCHING</div>
+        <button class="cyan" id="btnRefreshFactory">Re-Scan Hardware</button>
+      </div>
+      <div class="win-body">
+        <div class="stat-strip" id="triageStrip"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Auto-Matched Repairs (Grade B Units + Harvested Parts)</h3>
+            <div id="matchList" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+          <div class="card">
+            <h3>Harvested Spare Parts Inventory (Zero E-Waste)</h3>
+            <div id="partsList" style="display:flex;flex-direction:column;gap:6px"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="dock">
+    <button class="dock-btn active" data-app="market">Marketplace</button>
+    <button class="dock-btn" data-app="ai">Local AI Agent</button>
+    <button class="dock-btn" data-app="schools">Schools &amp; Tutor</button>
+    <button class="dock-btn" data-app="civic">Civic Ledger</button>
+    <button class="dock-btn" data-app="factory">Factory &amp; Triage</button>
+    <a class="dock-btn" href="https://play.ce-net.com/emberwild/" target="_blank" style="text-decoration:none;color:#fde68a">Emberwild 3D</a>
+    <a class="dock-btn" href="https://music.ce-net.com/" target="_blank" style="text-decoration:none;color:#a7f3d0">Harmony DAW</a>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let curCat = 'all';
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+window.openApp = function(appId) {
+  document.querySelectorAll('.win').forEach(w => w.classList.remove('active'));
+  document.querySelectorAll('.dock-btn[data-app]').forEach(b => b.classList.toggle('active', b.dataset.app === appId));
+  const target = $('win-' + appId);
+  if (target) target.classList.add('active');
+};
+document.querySelectorAll('.dock-btn[data-app]').forEach(b => b.onclick = () => openApp(b.dataset.app));
+
+setInterval(() => { $('tbClock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }, 1000);
+
+async function loadHealth() {
+  const r = await fetch('/api/health').then(x => x.json());
+  $('tbPassport').textContent = `${r.passport_short} · GRADE ${r.grade}`;
+  $('tbHw').innerHTML = `<b>${r.cpu_cores}c</b> · <b>${(r.ram_total_mb/1024).toFixed(1)}GB RAM</b> · <b>${r.disk_free_gb}GB Free</b>`;
+  $('tbLlm').textContent = `AI: ${r.llm_backend.toUpperCase()}`;
+  $('tbMesh').textContent = `MESH: ${r.mesh_peers.length} NODES`;
+  $('triageStrip').innerHTML = `
+    <div class="stat-box"><small>Hardware Passport</small><b>${r.passport_short}</b></div>
+    <div class="stat-box"><small>Auto-Triage Grade</small><b style="color:var(--emerald)">GRADE ${r.grade}</b></div>
+    <div class="stat-box"><small>CPU / RAM</small><b>${r.cpu_cores}c · ${(r.ram_total_mb/1024).toFixed(1)} GB</b></div>
+    <div class="stat-box"><small>Kernel / Boot</small><b>${r.system_uptime_sec != null ? r.system_uptime_sec + 's up' : r.kernel}</b></div>
+  `;
+}
+
+async function loadMarket() {
+  const q = encodeURIComponent($('mSearch').value || '');
+  const r = await fetch(`/api/market/listings?category=${encodeURIComponent(curCat)}&q=${q}`).then(x => x.json());
+  $('marketGrid').innerHTML = (r.listings || []).map(it => `
+    <div class="card">
+      <div class="meta"><span class="tag">${it.category}</span><span>${it.location}</span></div>
+      <h3>${it.title}</h3>
+      <div style="color:var(--muted);font-size:12px;line-height:1.45;flex:1">${it.description}</div>
+      <div class="meta"><span>By <b>${it.seller}</b></span><span>${it.orders_count} orders</span></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;gap:6px">
+        <span class="price">${it.price_kes > 0 ? 'KES ' + it.price_kes.toLocaleString() : 'FREE / OPEN'}</span>
+        <div style="display:flex;gap:5px">
+          ${it.url ? `<a class="btn cyan" href="${it.url}" target="_blank">Launch</a>` : ''}
+          <button class="primary" onclick="placeOrder('${it.id}')">${it.price_kes > 0 ? 'M-Pesa Escrow' : 'Get / Join'}</button>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+window.placeOrder = async function(id) {
+  const res = await fetch('/api/market/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listing_id: id, buyer: 'Nairobi Member' }) }).then(x => x.json());
+  if (res.ok) {
+    toast(`Escrow ${res.mpesa_ref}: KES ${res.seller_payout_kes.toLocaleString()} -> Seller (1% fee KES ${res.network_fee_kes})`);
+    loadMarket();
+  }
+};
+
+document.querySelectorAll('.cat-btn').forEach(b => b.onclick = () => {
+  curCat = b.dataset.cat;
+  document.querySelectorAll('.cat-btn').forEach(x => x.classList.toggle('active', x === b));
+  loadMarket();
+});
+$('mSearch').oninput = () => loadMarket();
+$('btnTogglePost').onclick = () => { const f = $('postForm'); f.style.display = f.style.display === 'none' ? 'flex' : 'none'; };
+$('btnCreateListing').onclick = async () => {
+  const payload = { category: $('fCat').value, title: $('fTitle').value, location: $('fLoc').value, price_kes: Number($('fPrice').value || 0), seller: $('fSeller').value, description: $('fDesc').value };
+  const r = await fetch('/api/market/listings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then(x => x.json());
+  if (r.ok) { $('fTitle').value = ''; $('fDesc').value = ''; $('postForm').style.display = 'none'; toast('Published live to ce-os mesh marketplace!'); loadMarket(); }
+};
+
+async function loadCivic() {
+  const r = await fetch('/api/civic/projects').then(x => x.json());
+  $('civicGrid').innerHTML = (r.projects || []).map(p => `
+    <div class="card">
+      <div class="meta"><span class="tag">${p.category}</span><span>${p.ward}</span></div>
+      <h3>${p.title}</h3>
+      <div class="meta"><span>Budget: <b>KES ${p.budget_kes.toLocaleString()}</b></span><span>Disbursed: <b style="color:var(--emerald)">KES ${p.disbursed_kes.toLocaleString()}</b></span></div>
+      <div style="color:var(--muted);font-size:12px">${p.milestone}</div>
+      <div class="meta" style="font-size:9.5px;color:#64748b"><span>SHA256: ${p.entry_hash.slice(0, 22)}...</span><span>${p.verifications} citizen checks</span></div>
+      <div><button class="gold" onclick="verifyCivic('${p.id}')">Sign Citizen Verification (+1)</button></div>
+    </div>
+  `).join('');
+}
+window.verifyCivic = async function(id) {
+  const r = await fetch('/api/civic/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: id }) }).then(x => x.json());
+  if (r.ok) { toast(`Verified! New chain hash: ${r.entry_hash.slice(0,14)}...`); loadCivic(); }
+};
+
+async function loadFactory() {
+  const r = await fetch('/api/factory/state').then(x => x.json());
+  $('matchList').innerHTML = (r.auto_matches || []).length
+    ? r.auto_matches.map(m => `
+      <div style="display:flex;align-items:center;justify-content:space-between;background:#091020;border:1px solid var(--line);border-radius:7px;padding:8px">
+        <div><b>${m.chassis} (${m.serial})</b><div class="meta">Needs ${m.part_type} · Bin ${m.bin_code} (${m.available_qty} in stock)</div></div>
+        <button class="primary" onclick="pairPart('${m.unit_id}','${m.part_id}')">Assign Part</button>
+      </div>
+    `).join('')
+    : '<div class="meta">All Grade B units paired! Ready for 24-port PXE ce-os flashing.</div>';
+  $('partsList').innerHTML = (r.parts || []).map(p => `
+    <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;padding:5px 7px;background:#091020;border-radius:6px">
+      <span>${p.chassis} · <b>${p.part_type}</b> (${p.bin_code})</span>
+      <span style="color:var(--emerald)">${p.qty} pcs</span>
+    </div>
+  `).join('');
+}
+window.pairPart = async function(uid, pid) {
+  const r = await fetch('/api/factory/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unit_id: uid, part_id: pid }) }).then(x => x.json());
+  if (r.ok) { toast(`Paired part -> ${uid} queued for reassembly!`); loadFactory(); }
+};
+$('btnRefreshFactory').onclick = () => { loadHealth(); loadFactory(); toast('Re-scanned laptop hardware & parts graph'); };
+
+async function sendAi() {
+  const txt = $('aiInput').value.trim(); if (!txt) return;
+  $('aiInput').value = '';
+  const log = $('chatLog');
+  log.innerHTML += `<div class="msg user">${txt.replace(/</g,'&lt;')}</div>`;
+  const r = await fetch('/api/ai/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: txt, mode: $('aiMode').value }) }).then(x => x.json());
+  log.innerHTML += `<div class="msg ai">[${r.engine}] ${String(r.reply || '').replace(/</g,'&lt;')}</div>`;
+  log.scrollTop = log.scrollHeight;
+}
+$('btnAiSend').onclick = sendAi;
+$('aiInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendAi(); });
+
+loadHealth(); loadMarket(); loadCivic(); loadFactory();
+</script>
+</body>
+</html>
