@@ -1,6 +1,7 @@
 out/
-ce-os-ui/data/
+data/
 __pycache__/
-*.pyc
+*.db
 *.qcow2
 *.iso
+*.log

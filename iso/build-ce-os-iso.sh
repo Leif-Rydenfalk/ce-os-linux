@@ -31,7 +31,8 @@ docker rm "$CID" >/dev/null
 mkdir -p "$WORK_DIR/rootfs/opt/ce-os" "$WORK_DIR/rootfs/boot" "$WORK_DIR/rootfs/var/lib/ce-os" "$WORK_DIR/rootfs/var/log"
 cp -a "$ROOT_DIR/ce-os-ui" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/installer" "$WORK_DIR/rootfs/opt/ce-os/"
-chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py"
+cp -a "$ROOT_DIR/datacenter" "$WORK_DIR/rootfs/opt/ce-os/"
+chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py"
 cp "$KERNEL_SRC" "$WORK_DIR/rootfs/boot/vmlinuz"
 cp "$KERNEL_SRC" "$OUT_DIR/vmlinuz"
 
@@ -60,6 +61,13 @@ if [ -d "/lib/modules/$KVER" ]; then
       fi
     done
   done
+  # Decompress .ko.zst (Ubuntu 24.04+) into plain .ko so Alpine busybox modprobe works universally!
+  if find "$WORK_DIR/rootfs/lib/modules/$KVER" -name '*.ko.zst' 2>/dev/null | grep -q .; then
+    echo "[build] Decompressing .ko.zst modules for universal busybox modprobe compatibility ..."
+    find "$WORK_DIR/rootfs/lib/modules/$KVER" -name '*.ko.zst' -exec zstd -q -d --rm {} +
+    depmod -b "$WORK_DIR/rootfs" "$KVER" 2>/dev/null || sed -i 's/\.ko\.zst/.ko/g' "$WORK_DIR/rootfs/lib/modules/$KVER/modules.dep"
+    rm -f "$WORK_DIR/rootfs/lib/modules/$KVER/modules.dep.bin" "$WORK_DIR/rootfs/lib/modules/$KVER/modules.alias.bin" "$WORK_DIR/rootfs/lib/modules/$KVER/modules.symbols.bin"
+  fi
 fi
 
 # 4. Write Live/PXE /init script
@@ -75,29 +83,33 @@ mount -t devpts devpts /dev/pts 2>/dev/null || true
 hostname ce-os-live
 
 # Load storage + ext4 + NIC drivers
-for mod in virtio_pci virtio_blk virtio_net e1000 ahci ata_piix sd_mod ext4; do
+for mod in virtio_pci virtio_blk virtio_net e1000 e1000e ahci ata_piix sd_mod ext4; do
   modprobe "$mod" 2>/dev/null || true
 done
 sleep 0.5
 
-# Bring up loopback + NIC
+# Bring up loopback + ANY detected NIC (eth0, eno1, enp0s31f6, ens3, etc.)
 ip link set lo up 2>/dev/null || true
-for nic in eth0 ens3 enp0s3; do
-  if [ -d "/sys/class/net/$nic" ]; then
-    ip link set "$nic" up 2>/dev/null || true
-    udhcpc -i "$nic" -n -q -t 2 >/dev/null 2>&1 || true
-    if ! ip addr show "$nic" 2>/dev/null | grep -q "inet "; then
-      ip addr add 10.0.2.15/24 dev "$nic" 2>/dev/null || true
-      ip route add default via 10.0.2.2 2>/dev/null || true
-    fi
-    break
+for p in /sys/class/net/*; do
+  nic=$(basename "$p")
+  [ "$nic" = "lo" ] && continue
+  ip link set "$nic" up 2>/dev/null || true
+  udhcpc -i "$nic" -n -q -t 2 >/dev/null 2>&1 || true
+  if ! ip addr show "$nic" 2>/dev/null | grep -q "inet "; then
+    ip addr add 10.0.2.15/24 dev "$nic" 2>/dev/null || true
+    ip route add default via 10.0.2.2 2>/dev/null || true
   fi
+  echo "[ce-os] Network UP on $nic: $(ip -4 addr show "$nic" | awk '/inet /{print $2}' | head -n 1)"
+  break
 done
 
 echo "=== CE-OS LIVE / PXE BOOTED ==="
 /opt/ce-os/installer/ce-triage.sh || true
 CE_OS_DATA=/var/lib/ce-os python3 /opt/ce-os/ce-os-ui/server.py >/var/log/ce-os.log 2>&1 &
-sleep 1
+for _w in $(seq 1 20); do
+  python3 -c "import socket; s=socket.create_connection(('127.0.0.1',8080),1); s.close()" 2>/dev/null && break
+  sleep 0.5
+done
 echo "CE-OS-LIVE-BOOT-OK"
 
 # Optional zero-touch auto-install kernel parameter: ceos_autoinstall=/dev/sda

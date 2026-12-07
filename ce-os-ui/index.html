@@ -3,368 +3,426 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ce-os // Distributed AI Operating System · Nairobi Open-Source Mesh</title>
+<title>ce-os // Cell-Based Distributed AI Operating System</title>
 <style>
   :root {
-    --bg: #050811; --panel: #0b1120; --card: #111a2e; --line: #1e2d4a; --line-hi: #334e80;
+    --bg: #040710; --panel: #0a1020; --card: #10192e; --line: #1d2d4a; --line-hi: #345184;
     --text: #f1f5f9; --muted: #94a3b8; --gold: #fbbf24; --emerald: #34d399; --cyan: #38bdf8;
     --violet: #a78bfa; --rose: #fb7185; --mono: ui-monospace, "SF Mono", Menlo, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
-  .os { display: grid; grid-template-rows: 42px 1fr 56px; height: 100vh; background: radial-gradient(circle at 20% 10%, #12213d 0%, #050811 65%); }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 12.5px; overflow: hidden; }
+  .shell { display: grid; grid-template-rows: 44px 1fr; height: 100vh; }
 
-  /* Top OS Bar */
-  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 0 14px; background: rgba(8,12,24,0.92); border-bottom: 1px solid var(--line); backdrop-filter: blur(12px); gap: 10px; }
-  .tb-l, .tb-r { display: flex; align-items: center; gap: 8px; }
-  .logo { font-family: var(--mono); font-weight: 900; letter-spacing: 0.12em; color: var(--gold); font-size: 12.5px; display: flex; align-items: center; gap: 7px; }
+  /* Top Cell-OS Bar */
+  .bar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; gap: 8px; background: rgba(7,11,22,0.96); border-bottom: 1px solid var(--line); z-index: 40; }
+  .bar-g { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: auto; }
+  .brand { font-family: var(--mono); font-weight: 900; font-size: 12px; letter-spacing: 0.1em; color: var(--gold); display: flex; align-items: center; gap: 7px; white-space: nowrap; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
-  .pill { font-family: var(--mono); font-size: 10.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: #090f1d; color: var(--muted); white-space: nowrap; }
-  .pill b { color: var(--text); }
+  .pill { font-family: var(--mono); font-size: 10px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: #091020; color: var(--muted); white-space: nowrap; }
   .pill.em { border-color: rgba(52,211,153,0.5); color: #a7f3d0; }
   .pill.gold { border-color: rgba(251,191,36,0.5); color: #fef08a; }
+  .pill b { color: #fff; }
 
-  /* Desktop Stage */
-  .stage { padding: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
-  .win { display: none; flex-direction: column; flex: 1; min-height: 0; background: rgba(11,17,32,0.94); border: 1px solid var(--line-hi); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }
-  .win.active { display: flex; }
-  .win-hdr { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: linear-gradient(180deg, #131e36, #0d1527); border-bottom: 1px solid var(--line); }
-  .win-title { font-family: var(--mono); font-size: 12px; font-weight: 800; letter-spacing: 0.06em; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
-  .win-body { flex: 1; overflow-y: auto; padding: 14px; min-height: 0; }
-
-  /* Cards & Grids */
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 11px; }
-  .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 7px; }
-  .card:hover { border-color: var(--line-hi); }
-  .card h3 { margin: 0; font-size: 13.5px; color: #fff; }
-  .meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .price { font-family: var(--mono); font-size: 13px; font-weight: 800; color: var(--emerald); }
-  .tag { font-family: var(--mono); font-size: 9.5px; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.14); color: #bae6fd; border: 1px solid rgba(56,189,248,0.35); text-transform: uppercase; }
-
-  button, a.btn { cursor: pointer; font: inherit; font-weight: 700; font-size: 11.5px; color: var(--text); text-decoration: none; background: #182542; border: 1px solid var(--line-hi); padding: 6px 11px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px; transition: 0.12s; }
-  button:hover, a.btn:hover { background: #22345c; }
+  button, a.btn { cursor: pointer; font: inherit; font-weight: 700; font-size: 11px; color: var(--text); text-decoration: none; background: #15223d; border: 1px solid var(--line-hi); padding: 5px 10px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: 0.12s; }
+  button:hover, a.btn:hover { background: #1e3157; }
   button.primary { background: rgba(52,211,153,0.18); border-color: var(--emerald); color: #a7f3d0; }
   button.gold { background: rgba(251,191,36,0.18); border-color: var(--gold); color: #fef08a; }
   button.cyan { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: #bae6fd; }
-  input, select, textarea { background: #070c17; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; font: inherit; }
+  button.active { background: rgba(251,191,36,0.22); border-color: var(--gold); color: #fef08a; }
+  input, select { background: #060b16; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font: inherit; }
 
-  .cat-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
-  .cat-btn { font-family: var(--mono); font-size: 11px; padding: 5px 10px; }
-  .cat-btn.active { background: rgba(251,191,36,0.22); border-color: var(--gold); color: #fef08a; }
+  /* Spatial Cell Canvas */
+  .canvas-viewport { position: relative; overflow: auto; background-color: #040710; background-image: radial-gradient(rgba(56,189,248,0.16) 1px, transparent 1px); background-size: 24px 24px; }
+  .canvas-plane { position: relative; min-width: 1340px; min-height: 940px; transform-origin: 0 0; }
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 
-  /* Chat */
-  .chat-log { display: flex; flex-direction: column; gap: 8px; min-height: 260px; max-height: 52vh; overflow-y: auto; padding: 10px; background: #070b15; border: 1px solid var(--line); border-radius: 9px; margin-bottom: 10px; }
-  .msg { padding: 9px 12px; border-radius: 8px; max-width: 85%; white-space: pre-wrap; line-height: 1.45; font-size: 12.5px; }
-  .msg.user { align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); }
-  .msg.ai { align-self: flex-start; background: #111b31; border: 1px solid var(--line-hi); font-family: var(--mono); font-size: 11.5px; }
+  /* Cell Window Node */
+  .cell {
+    position: absolute; z-index: 5; display: flex; flex-direction: column;
+    background: rgba(11,18,34,0.95); border: 1px solid var(--line-hi); border-radius: 12px;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.58); overflow: hidden; backdrop-filter: blur(10px);
+  }
+  .cell.focused { z-index: 25; box-shadow: 0 0 0 2px var(--gold), 0 24px 60px rgba(0,0,0,0.75); }
+  .cell.maximized { position: fixed !important; left: 12px !important; top: 54px !important; width: calc(100vw - 24px) !important; height: calc(100vh - 66px) !important; z-index: 50 !important; }
+  .cell-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; background: linear-gradient(180deg, #13203b, #0c1528); border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+  .cell-hdr:active { cursor: grabbing; }
+  .cell-uri { font-family: var(--mono); font-size: 9.5px; color: var(--muted); display: block; }
+  .cell-t { font-family: var(--mono); font-size: 11.5px; font-weight: 800; color: #fff; }
+  .cell-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .cell-foot { padding: 5px 10px; border-top: 1px solid var(--line); background: #080e1c; font-family: var(--mono); font-size: 9.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .link-chip { cursor: pointer; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.13); border: 1px solid rgba(56,189,248,0.35); color: #bae6fd; font-size: 9.5px; }
+  .link-chip:hover { background: rgba(56,189,248,0.28); }
 
-  /* Bottom Dock */
-  .dock { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; background: rgba(8,12,24,0.95); border-top: 1px solid var(--line); }
-  .dock-btn { font-family: var(--mono); font-size: 11px; padding: 8px 13px; border-radius: 9px; background: #10192d; border: 1px solid var(--line); color: #cbd5e1; }
-  .dock-btn.active { background: rgba(251,191,36,0.2); border-color: var(--gold); color: #fef08a; box-shadow: 0 0 16px rgba(251,191,36,0.22); }
+  /* Inner Cell UI Primitives */
+  .item { background: #0a1224; border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 4px; }
+  .item-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .price { color: var(--emerald); font-weight: 800; font-family: var(--mono); font-size: 11.5px; }
+  .tag { font-family: var(--mono); font-size: 9px; padding: 1px 5px; border-radius: 4px; background: rgba(251,191,36,0.14); color: #fef08a; border: 1px solid rgba(251,191,36,0.35); text-transform: uppercase; }
+  .pass { color: var(--emerald); font-weight: 800; }
+  .chat-box { flex: 1; min-height: 120px; overflow-y: auto; background: #060b16; border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .msg { padding: 6px 9px; border-radius: 7px; font-size: 11.5px; white-space: pre-wrap; line-height: 1.4; }
+  .msg.u { align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); }
+  .msg.a { align-self: flex-start; background: #101a30; border: 1px solid var(--line-hi); font-family: var(--mono); font-size: 10.5px; }
 
-  .toast { position: fixed; bottom: 68px; right: 18px; background: #0f172a; border: 1px solid var(--emerald); color: #a7f3d0; padding: 9px 14px; border-radius: 8px; font-family: var(--mono); font-size: 11px; opacity: 0; pointer-events: none; transition: 0.18s; z-index: 999; }
+  /* Modal for + Spawn Cell & Cmd+K Cell Search */
+  .modal-bg { position: fixed; inset: 0; background: rgba(2,6,14,0.75); display: none; align-items: center; justify-content: center; z-index: 80; backdrop-filter: blur(6px); }
+  .modal-bg.open { display: flex; }
+  .modal { width: 460px; max-width: 94vw; background: #0d162a; border: 1px solid var(--line-hi); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 24px 60px rgba(0,0,0,0.75); }
+  .toast { position: fixed; bottom: 16px; right: 16px; background: #0c1528; border: 1px solid var(--emerald); color: #a7f3d0; padding: 9px 14px; border-radius: 8px; font-family: var(--mono); font-size: 11px; opacity: 0; pointer-events: none; transition: 0.18s; z-index: 99; }
   .toast.show { opacity: 1; }
-  .stat-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; margin-bottom: 12px; }
-  .stat-box { background: #0d1527; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
-  .stat-box small { display: block; font-family: var(--mono); font-size: 9.5px; color: var(--muted); text-transform: uppercase; }
-  .stat-box b { font-family: var(--mono); font-size: 16px; color: var(--gold); }
 </style>
 </head>
 <body>
-<div class="os">
-  <div class="topbar">
-    <div class="tb-l">
-      <div class="logo"><span class="dot"></span> ce-os · NAIROBI DISTRIBUTED OS</div>
-      <span class="pill em" id="tbPassport">PASSPORT: LOADING</span>
-      <span class="pill" id="tbHw">CPU · RAM · DISK</span>
+<div class="shell">
+  <header class="bar">
+    <div class="bar-g">
+      <div class="brand"><span class="dot"></span> ce-os · CELL CANVAS OS</div>
+      <span class="pill em" id="pPassport">PASSPORT: ...</span>
+      <span class="pill" id="pHw">HW: ...</span>
+      <span class="pill gold" id="pLlm">AI: ...</span>
     </div>
-    <div class="tb-r">
-      <span class="pill gold" id="tbLlm">LOCAL AI: READY</span>
-      <span class="pill" id="tbMesh">MESH: 3 NODES</span>
-      <span class="pill" id="tbClock">--:--</span>
+    <div class="bar-g">
+      <input id="cellSearch" placeholder="Search cells (⌘K)..." style="width:170px;padding:4px 8px;font-size:11px" />
+      <button class="gold" id="btnSpawnCell">+ Spawn Cell</button>
+      <button class="cyan" id="btnResetLayout">Auto-Tile</button>
+      <button id="btnZoomOut">−</button>
+      <span class="pill" id="pZoom">100%</span>
+      <button id="btnZoomIn">+</button>
     </div>
-  </div>
+  </header>
 
-  <div class="stage">
-    <!-- APP 1: UNIFIED SUPER-MARKETPLACE -->
-    <section class="win active" id="win-market">
-      <div class="win-hdr">
-        <div class="win-title">UNIFIED MARKETPLACE · GAMES · MUSIC · CLOTHES · RIDES · JOBS · AI LAPTOPS (99% TO CREATORS &amp; DRIVERS)</div>
-        <button class="gold" id="btnTogglePost">+ Post Listing / Job / Ride</button>
-      </div>
-      <div class="win-body">
-        <div id="postForm" class="card" style="display:none;margin-bottom:12px;border-color:var(--gold)">
-          <div style="display:grid;grid-template-columns:140px 1fr 160px 120px;gap:8px">
-            <select id="fCat">
-              <option value="laptops">AI Laptops</option>
-              <option value="games">Games</option>
-              <option value="music">Music &amp; Beats</option>
-              <option value="clothes">Clothes &amp; Goods</option>
-              <option value="rides">Rides &amp; Logistics</option>
-              <option value="jobs">Jobs &amp; Bounties</option>
-              <option value="schools">Schools &amp; Labs</option>
-            </select>
-            <input id="fTitle" placeholder="What are you selling, offering, or hiring for?" />
-            <input id="fLoc" placeholder="Location (e.g. Westlands)" value="Nairobi, Kenya" />
-            <input id="fPrice" type="number" placeholder="Price KES" value="2500" />
-          </div>
-          <div style="display:flex;gap:8px">
-            <input id="fSeller" placeholder="Your name or shop" value="Nairobi Builder" style="width:200px" />
-            <input id="fDesc" placeholder="Details, delivery or M-Pesa escrow terms..." style="flex:1" />
-            <button class="primary" id="btnCreateListing">Publish to Mesh</button>
-          </div>
-        </div>
-
-        <div class="cat-bar">
-          <button class="cat-btn active" data-cat="all">All</button>
-          <button class="cat-btn" data-cat="laptops">AI Laptops</button>
-          <button class="cat-btn" data-cat="games">Games</button>
-          <button class="cat-btn" data-cat="music">Music (Harmony)</button>
-          <button class="cat-btn" data-cat="clothes">Clothes &amp; Goods</button>
-          <button class="cat-btn" data-cat="rides">Rides &amp; Logistics</button>
-          <button class="cat-btn" data-cat="jobs">Jobs &amp; Business</button>
-          <button class="cat-btn" data-cat="schools">Schools</button>
-          <input id="mSearch" placeholder="Search Nairobi marketplace..." style="margin-left:auto;width:230px" />
-        </div>
-        <div class="grid-3" id="marketGrid"></div>
-      </div>
-    </section>
-
-    <!-- APP 2: LOCAL AI AGENT & OFFLINE TUTOR -->
-    <section class="win" id="win-ai">
-      <div class="win-hdr">
-        <div class="win-title">LOCAL AI AGENT &amp; OFFLINE LLM STUDIO (ZERO-INTERNET READY · LAN MESH POOLING)</div>
-        <select id="aiMode" style="padding:4px 8px">
-          <option value="general">General Local Agent</option>
-          <option value="tutor">School &amp; KCSE/CBC Tutor</option>
-          <option value="business">Business &amp; M-Pesa Builder</option>
-          <option value="factory">Laptop Refurb &amp; Robotics Tech</option>
-        </select>
-      </div>
-      <div class="win-body">
-        <div class="chat-log" id="chatLog">
-          <div class="msg ai">ce-os Local AI Agent online. Works 100% offline on refurbished ThinkPad/Dell/HP laptops. Connects automatically to local Ollama/llama.cpp (Qwen2.5-Coder-7B / DeepSeek-R1-7B) or campus LAN alice-mesh 70B pools.</div>
-        </div>
-        <div style="display:flex;gap:8px">
-          <input id="aiInput" placeholder="Ask your local AI agent anything (coding, math, laptop repair, M-Pesa business)..." style="flex:1" />
-          <button class="primary" id="btnAiSend">Send</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- APP 3: SCHOOLS & OFFLINE EDUCATION -->
-    <section class="win" id="win-schools">
-      <div class="win-hdr">
-        <div class="win-title">NAIROBI SCHOOLS &amp; OFFLINE EDUCATION HUB · CBC / KCSE / RUST &amp; AI CODING</div>
-        <span class="pill em">100% OFFLINE CAPABLE</span>
-      </div>
-      <div class="win-body">
-        <div class="stat-strip">
-          <div class="stat-box"><small>School Lab Bundle</small><b>20 Laptops</b></div>
-          <div class="stat-box"><small>LAN Mesh RAM Pool</small><b>320 GB Shared</b></div>
-          <div class="stat-box"><small>Monthly API Cost</small><b>0 KES</b></div>
-          <div class="stat-box"><small>Offline Packs</small><b>CBC · KCSE · Dev</b></div>
-        </div>
-        <div class="grid-3">
-          <div class="card">
-            <span class="tag">STEM &amp; KCSE</span>
-            <h3>Offline Math, Physics &amp; Chemistry Tutor</h3>
-            <p style="margin:0;color:var(--muted)">Step-by-step worked derivations powered by local 7B models with zero data bundles required.</p>
-            <button class="cyan" onclick="openApp('ai');document.getElementById('aiMode').value='tutor'">Launch Offline Tutor</button>
-          </div>
-          <div class="card">
-            <span class="tag">Programming &amp; AI</span>
-            <h3>Rust, Python &amp; Agent Engineering Track</h3>
-            <p style="margin:0;color:var(--muted)">Build real ce-net cells, M-Pesa apps, and Emberwild mods directly on a $200 ThinkPad.</p>
-            <a class="btn gold" href="https://github.com/Leif-Rydenfalk/emberwild" target="_blank">Open Emberwild Source</a>
-          </div>
-          <div class="card">
-            <span class="tag">Music &amp; Creative</span>
-            <h3>Harmony Studio Production Class</h3>
-            <p style="margin:0;color:var(--muted)">104 real-time synths, orchestral samples, and Ableton-style arrangement right inside ce-os.</p>
-            <a class="btn primary" href="https://music.ce-net.com/" target="_blank">Launch Harmony DAW</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- APP 4: ANTI-CORRUPTION CIVIC LEDGER -->
-    <section class="win" id="win-civic">
-      <div class="win-hdr">
-        <div class="win-title">ANTI-CORRUPTION INFRASTRUCTURE &amp; PUBLIC LEDGER (SHA-256 CHAINED · CITIZEN VERIFIED)</div>
-        <span class="pill gold">EVERY SHILLING AUDITED</span>
-      </div>
-      <div class="win-body">
-        <p style="margin:0 0 12px;color:var(--muted)">Every public road, school lab, borehole, and clinic budget milestone is hash-chained. Citizens verify delivery on-site before the next milestone unlocks.</p>
-        <div class="grid-2" style="grid-template-columns:1fr 1fr" id="civicGrid"></div>
-      </div>
-    </section>
-
-    <!-- APP 5: MICRO-FACTORY BENCH & PARTS GRAPH -->
-    <section class="win" id="win-factory">
-      <div class="win-hdr">
-        <div class="win-title">MICRO-FACTORY BENCH · LIVE HARDWARE TRIAGE · PARTS-GRAPH AUTO-MATCHING</div>
-        <button class="cyan" id="btnRefreshFactory">Re-Scan Hardware</button>
-      </div>
-      <div class="win-body">
-        <div class="stat-strip" id="triageStrip"></div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>Auto-Matched Repairs (Grade B Units + Harvested Parts)</h3>
-            <div id="matchList" style="display:flex;flex-direction:column;gap:8px"></div>
-          </div>
-          <div class="card">
-            <h3>Harvested Spare Parts Inventory (Zero E-Waste)</h3>
-            <div id="partsList" style="display:flex;flex-direction:column;gap:6px"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  <div class="dock">
-    <button class="dock-btn active" data-app="market">Marketplace</button>
-    <button class="dock-btn" data-app="ai">Local AI Agent</button>
-    <button class="dock-btn" data-app="schools">Schools &amp; Tutor</button>
-    <button class="dock-btn" data-app="civic">Civic Ledger</button>
-    <button class="dock-btn" data-app="factory">Factory &amp; Triage</button>
-    <a class="dock-btn" href="https://play.ce-net.com/emberwild/" target="_blank" style="text-decoration:none;color:#fde68a">Emberwild 3D</a>
-    <a class="dock-btn" href="https://music.ce-net.com/" target="_blank" style="text-decoration:none;color:#a7f3d0">Harmony DAW</a>
+  <div class="canvas-viewport" id="viewport">
+    <div class="canvas-plane" id="plane">
+      <svg class="wires" id="wires"></svg>
+    </div>
   </div>
 </div>
+
+<!-- Spawn New Cell Modal -->
+<div class="modal-bg" id="spawnModal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b style="font-family:var(--mono);color:var(--gold)">+ SPAWN NEW CE-NET CELL</b>
+      <button onclick="closeSpawn()">✕</button>
+    </div>
+    <input id="ncTitle" placeholder="Cell title (e.g. Kilimani Solar Co-op, My Beat Store, Lab Notes)" />
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <select id="ncKind">
+        <option value="doc">Doc / Workspace Cell</option>
+        <option value="shop">Local Shop / Storefront Cell</option>
+        <option value="node">Compute / Laptop Node Cell</option>
+        <option value="civic">Civic Audit Cell</option>
+      </select>
+      <select id="ncLink"><option value="">Link to existing cell...</option></select>
+    </div>
+    <input id="ncSub" placeholder="Short subtitle / schema summary" />
+    <input id="ncNote" placeholder="Initial cell data / note / M-Pesa till / endpoint..." />
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button onclick="closeSpawn()">Cancel</button>
+      <button class="primary" id="btnCreateCell">Spawn Cell on Canvas</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
+const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');
+const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.json());
 const $ = (id) => document.getElementById(id);
-let curCat = 'all';
 
-function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2600);
+let CELLS = [], LINKS = [], HEALTH = null, MARKET = [], CIVIC = [], FACTORY = null, FLEET = [];
+let ZOOM = 1.0, curMarketCat = 'all', maxCellId = null;
+
+function toast(m) {
+  const t = $('toast'); t.textContent = m; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2500);
 }
 
-window.openApp = function(appId) {
-  document.querySelectorAll('.win').forEach(w => w.classList.remove('active'));
-  document.querySelectorAll('.dock-btn[data-app]').forEach(b => b.classList.toggle('active', b.dataset.app === appId));
-  const target = $('win-' + appId);
-  if (target) target.classList.add('active');
+function drawWires() {
+  const svg = $('wires');
+  const map = new Map(CELLS.map(c => [c.id, c]));
+  let out = '<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#38bdf8" opacity="0.7"/></marker></defs>';
+  for (const l of LINKS) {
+    const a = map.get(l.src_id), b = map.get(l.dst_id);
+    if (!a || !b) continue;
+    const x1 = a.x + a.w / 2, y1 = a.y + a.h / 2;
+    const x2 = b.x + b.w / 2, y2 = b.y + b.h / 2;
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 22;
+    out += `<path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="#38bdf8" stroke-opacity="0.34" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr)"/>`;
+    out += `<text x="${mx}" y="${my}" fill="#64748b" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${l.relation}</text>`;
+  }
+  svg.innerHTML = out;
+}
+
+function focusCell(id) {
+  document.querySelectorAll('.cell').forEach(el => el.classList.toggle('focused', el.dataset.id === id));
+  const el = document.querySelector(`.cell[data-id="${id}"]`);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+}
+window.focusCell = focusCell;
+
+window.toggleMax = function(id) {
+  maxCellId = (maxCellId === id) ? null : id;
+  document.querySelectorAll('.cell').forEach(el => el.classList.toggle('maximized', el.dataset.id === maxCellId));
 };
-document.querySelectorAll('.dock-btn[data-app]').forEach(b => b.onclick = () => openApp(b.dataset.app));
 
-setInterval(() => { $('tbClock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }, 1000);
-
-async function loadHealth() {
-  const r = await fetch('/api/health').then(x => x.json());
-  $('tbPassport').textContent = `${r.passport_short} · GRADE ${r.grade}`;
-  $('tbHw').innerHTML = `<b>${r.cpu_cores}c</b> · <b>${(r.ram_total_mb/1024).toFixed(1)}GB RAM</b> · <b>${r.disk_free_gb}GB Free</b>`;
-  $('tbLlm').textContent = `AI: ${r.llm_backend.toUpperCase()}`;
-  $('tbMesh').textContent = `MESH: ${r.mesh_peers.length} NODES`;
-  $('triageStrip').innerHTML = `
-    <div class="stat-box"><small>Hardware Passport</small><b>${r.passport_short}</b></div>
-    <div class="stat-box"><small>Auto-Triage Grade</small><b style="color:var(--emerald)">GRADE ${r.grade}</b></div>
-    <div class="stat-box"><small>CPU / RAM</small><b>${r.cpu_cores}c · ${(r.ram_total_mb/1024).toFixed(1)} GB</b></div>
-    <div class="stat-box"><small>Kernel / Boot</small><b>${r.system_uptime_sec != null ? r.system_uptime_sec + 's up' : r.kernel}</b></div>
-  `;
-}
-
-async function loadMarket() {
-  const q = encodeURIComponent($('mSearch').value || '');
-  const r = await fetch(`/api/market/listings?category=${encodeURIComponent(curCat)}&q=${q}`).then(x => x.json());
-  $('marketGrid').innerHTML = (r.listings || []).map(it => `
-    <div class="card">
-      <div class="meta"><span class="tag">${it.category}</span><span>${it.location}</span></div>
-      <h3>${it.title}</h3>
-      <div style="color:var(--muted);font-size:12px;line-height:1.45;flex:1">${it.description}</div>
-      <div class="meta"><span>By <b>${it.seller}</b></span><span>${it.orders_count} orders</span></div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;gap:6px">
-        <span class="price">${it.price_kes > 0 ? 'KES ' + it.price_kes.toLocaleString() : 'FREE / OPEN'}</span>
-        <div style="display:flex;gap:5px">
-          ${it.url ? `<a class="btn cyan" href="${it.url}" target="_blank">Launch</a>` : ''}
-          <button class="primary" onclick="placeOrder('${it.id}')">${it.price_kes > 0 ? 'M-Pesa Escrow' : 'Get / Join'}</button>
+function renderCellBody(cell) {
+  if (cell.kind === 'market') {
+    const cats = ['all','laptops','games','music','clothes','rides','jobs','schools'];
+    const filtered = curMarketCat === 'all' ? MARKET : MARKET.filter(x => x.category === curMarketCat);
+    return `
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        ${cats.map(c => `<button class="${c===curMarketCat?'active':''}" style="padding:3px 7px;font-size:10px" onclick="setMarketCat('${c}')">${c}</button>`).join('')}
+        <button class="gold" style="margin-left:auto;padding:3px 7px;font-size:10px" onclick="quickPostListing()">+ Post</button>
+      </div>
+      ${filtered.slice(0, 8).map(it => `
+        <div class="item">
+          <div class="item-top"><span class="tag">${it.category}</span><span>${it.location} · ${it.orders_count} orders</span></div>
+          <b>${it.title}</b>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span class="price">${it.price_kes > 0 ? 'KES ' + it.price_kes.toLocaleString() : 'FREE / OPEN'}</span>
+            <div style="display:flex;gap:4px">
+              ${it.url ? `<a class="btn cyan" style="padding:3px 7px;font-size:10px" href="${it.url}" target="_blank">Launch</a>` : ''}
+              <button class="primary" style="padding:3px 7px;font-size:10px" onclick="orderItem('${it.id}')">${it.price_kes > 0 ? 'M-Pesa 99%' : 'Open'}</button>
+            </div>
+          </div>
+        </div>
+      `).join('')}
+    `;
+  }
+  if (cell.kind === 'ai') {
+    return `
+      <div style="display:flex;gap:6px">
+        <select id="aiModeSel" style="flex:1;padding:4px 7px;font-size:11px">
+          <option value="general">Local Coding &amp; Mesh Agent</option>
+          <option value="tutor">Kenyan CBC / KCSE Offline Tutor</option>
+          <option value="business">Business &amp; M-Pesa Builder</option>
+          <option value="factory">Micro-Factory Repair Tech</option>
+        </select>
+      </div>
+      <div class="chat-box" id="aiLog">
+        <div class="msg a">Local AI Cell online (${HEALTH ? HEALTH.llm_backend : 'offline'}). Ask anything offline or drop a GGUF in /opt/ce-os/models.</div>
+      </div>
+      <div style="display:flex;gap:5px">
+        <input id="aiPrompt" placeholder="Ask your local AI cell..." style="flex:1;padding:5px 8px;font-size:11px" onkeydown="if(event.key==='Enter')sendAi()" />
+        <button class="primary" onclick="sendAi()">Run</button>
+      </div>
+    `;
+  }
+  if (cell.kind === 'factory') {
+    const h = HEALTH || {};
+    const ms = (FACTORY && FACTORY.auto_matches) || [];
+    const pts = (FACTORY && FACTORY.parts) || [];
+    return `
+      <div class="item" style="border-color:rgba(52,211,153,0.45)">
+        <div class="item-top"><span>THIS DEVICE TRIAGE</span><span class="pass">GRADE ${h.grade || 'A'}</span></div>
+        <div style="font-family:var(--mono);font-size:10.5px">${h.passport_short || '...'} · ${h.hostname || ''} (${h.arch || ''})</div>
+        <div style="font-family:var(--mono);font-size:10px;color:var(--muted)">${h.cpu_cores || '?'}c · ${((h.ram_total_mb||0)/1024).toFixed(1)}GB RAM · ${h.disk_free_gb || '?'}GB Free</div>
+      </div>
+      <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">AUTO-MATCHED REPAIRS (${ms.length})</div>
+      ${ms.slice(0, 4).map(m => `
+        <div class="item">
+          <div class="item-top"><b>${m.chassis} (${m.serial})</b><span>${m.bin_code}</span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:11px;color:var(--muted)">Needs ${m.part_type} (${m.available_qty} in stock)</span>
+            <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pairPart('${m.unit_id}','${m.part_id}')">Pair</button>
+          </div>
+        </div>
+      `).join('') || '<div class="item" style="color:var(--emerald)">All Grade B laptops paired for PXE flash!</div>'}
+      <div style="font-family:var(--mono);font-size:10px;color:var(--muted)">Harvested Parts Bins: ${pts.reduce((a,b)=>a+b.qty,0)} tested parts ready</div>
+    `;
+  }
+  if (cell.kind === 'civic') {
+    return CIVIC.map(p => `
+      <div class="item">
+        <div class="item-top"><span class="tag">${p.ward}</span><span>${p.verifications} verified</span></div>
+        <b>${p.title}</b>
+        <div style="font-family:var(--mono);font-size:10px;color:var(--emerald)">KES ${p.disbursed_kes.toLocaleString()} / ${p.budget_kes.toLocaleString()} · #${p.entry_hash.slice(0,12)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span style="font-size:10.5px;color:var(--muted)">${p.milestone.slice(0,58)}...</span>
+          <button class="gold" style="padding:2px 7px;font-size:10px" onclick="verifyCivic('${p.id}')">Verify +1</button>
         </div>
       </div>
-    </div>
-  `).join('');
-}
-
-window.placeOrder = async function(id) {
-  const res = await fetch('/api/market/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listing_id: id, buyer: 'Nairobi Member' }) }).then(x => x.json());
-  if (res.ok) {
-    toast(`Escrow ${res.mpesa_ref}: KES ${res.seller_payout_kes.toLocaleString()} -> Seller (1% fee KES ${res.network_fee_kes})`);
-    loadMarket();
+    `).join('');
   }
-};
-
-document.querySelectorAll('.cat-btn').forEach(b => b.onclick = () => {
-  curCat = b.dataset.cat;
-  document.querySelectorAll('.cat-btn').forEach(x => x.classList.toggle('active', x === b));
-  loadMarket();
-});
-$('mSearch').oninput = () => loadMarket();
-$('btnTogglePost').onclick = () => { const f = $('postForm'); f.style.display = f.style.display === 'none' ? 'flex' : 'none'; };
-$('btnCreateListing').onclick = async () => {
-  const payload = { category: $('fCat').value, title: $('fTitle').value, location: $('fLoc').value, price_kes: Number($('fPrice').value || 0), seller: $('fSeller').value, description: $('fDesc').value };
-  const r = await fetch('/api/market/listings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then(x => x.json());
-  if (r.ok) { $('fTitle').value = ''; $('fDesc').value = ''; $('postForm').style.display = 'none'; toast('Published live to ce-os mesh marketplace!'); loadMarket(); }
-};
-
-async function loadCivic() {
-  const r = await fetch('/api/civic/projects').then(x => x.json());
-  $('civicGrid').innerHTML = (r.projects || []).map(p => `
-    <div class="card">
-      <div class="meta"><span class="tag">${p.category}</span><span>${p.ward}</span></div>
-      <h3>${p.title}</h3>
-      <div class="meta"><span>Budget: <b>KES ${p.budget_kes.toLocaleString()}</b></span><span>Disbursed: <b style="color:var(--emerald)">KES ${p.disbursed_kes.toLocaleString()}</b></span></div>
-      <div style="color:var(--muted);font-size:12px">${p.milestone}</div>
-      <div class="meta" style="font-size:9.5px;color:#64748b"><span>SHA256: ${p.entry_hash.slice(0, 22)}...</span><span>${p.verifications} citizen checks</span></div>
-      <div><button class="gold" onclick="verifyCivic('${p.id}')">Sign Citizen Verification (+1)</button></div>
-    </div>
-  `).join('');
-}
-window.verifyCivic = async function(id) {
-  const r = await fetch('/api/civic/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: id }) }).then(x => x.json());
-  if (r.ok) { toast(`Verified! New chain hash: ${r.entry_hash.slice(0,14)}...`); loadCivic(); }
-};
-
-async function loadFactory() {
-  const r = await fetch('/api/factory/state').then(x => x.json());
-  $('matchList').innerHTML = (r.auto_matches || []).length
-    ? r.auto_matches.map(m => `
-      <div style="display:flex;align-items:center;justify-content:space-between;background:#091020;border:1px solid var(--line);border-radius:7px;padding:8px">
-        <div><b>${m.chassis} (${m.serial})</b><div class="meta">Needs ${m.part_type} · Bin ${m.bin_code} (${m.available_qty} in stock)</div></div>
-        <button class="primary" onclick="pairPart('${m.unit_id}','${m.part_id}')">Assign Part</button>
+  if (cell.kind === 'schools') {
+    return `
+      <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span style="font-size:11px;color:var(--muted)">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
+      <div class="item"><div class="item-top"><span class="tag">BUILDERS GUILD</span><span>NAIROBI</span></div><b>Rust, Python &amp; Robotics Track</b><span style="font-size:11px;color:var(--muted)">Fork Emberwild, Harmony, and robot-disassembly directly offline.</span></div>
+      <div style="display:flex;gap:6px"><button class="cyan" onclick="focusCell('cell_ai')">Open AI Tutor Cell</button><button class="gold" onclick="setMarketCat('schools');focusCell('cell_market')">Order Lab Bundle</button></div>
+    `;
+  }
+  if (cell.kind === 'fleet') {
+    return `
+      <div style="font-family:var(--mono);font-size:10px;color:var(--cyan)">VERIFIED REAL HARDWARE, VM &amp; CONTAINER RUNS (${FLEET.length})</div>
+      ${FLEET.map(r => `
+        <div class="item">
+          <div class="item-top"><b>${r.node_name}</b><span class="pass">${r.status} · ${r.runtime_kind}</span></div>
+          <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">${r.provider} (${r.arch}) · Live ${r.live_boot_s}s · Install ${r.install_s}s · Disk ${r.disk_boot_s}s · ${r.ram_mb}MB RAM</div>
+          <div style="font-size:10.5px;color:var(--muted)">${r.summary}</div>
+        </div>
+      `).join('')}
+    `;
+  }
+  if (cell.kind === 'apps') {
+    return `
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+        <div class="item"><b>Emberwild 3D</b><span style="font-size:10.5px;color:var(--muted)">Open-source voxel world + Rust MP</span><a class="btn gold" href="https://play.ce-net.com/emberwild/" target="_blank">Play Live</a></div>
+        <div class="item"><b>Harmony DAW</b><span style="font-size:10.5px;color:var(--muted)">104 synths, orchestra &amp; Ableton roll</span><a class="btn primary" href="https://music.ce-net.com/" target="_blank">Make Music</a></div>
+        <div class="item"><b>ce-os Source</b><span style="font-size:10.5px;color:var(--muted)">MIT Linux ISO, Installer &amp; Bench</span><a class="btn cyan" href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank">GitHub Repo</a></div>
       </div>
-    `).join('')
-    : '<div class="meta">All Grade B units paired! Ready for 24-port PXE ce-os flashing.</div>';
-  $('partsList').innerHTML = (r.parts || []).map(p => `
-    <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;padding:5px 7px;background:#091020;border-radius:6px">
-      <span>${p.chassis} · <b>${p.part_type}</b> (${p.bin_code})</span>
-      <span style="color:var(--emerald)">${p.qty} pcs</span>
-    </div>
-  `).join('');
+    `;
+  }
+  if (cell.kind === 'datacenter') {
+    const p = DC_PLAN || { laptop_count: 100, total_ram_gb: 1600, usable_ram_gb: 1248, estimated_power_kw: 2.2, parallel_rings: 2, est_aggregate_tok_s: 27.6, concurrent_7b_agent_slots: 208, biggest_runnable_llm: { name: 'DeepSeek-R1 / V3 671B (MoE · 37B active)', quant: 'Q4_K_M' }, alice_diloco_training_tier: '1.5B–3B Specialist Cortices + LoRA' };
+    return `
+      <div style="display:flex;gap:5px;flex-wrap:wrap">
+        ${[10, 100, 1000, 10000].map(n => `<button class="${p.laptop_count===n?'primary':''}" style="padding:3px 8px;font-size:10.5px" onclick="loadDcPlan(${n})">${n.toLocaleString()} Laptops</button>`).join('')}
+      </div>
+      <div class="item" style="border-color:rgba(192,132,252,0.45)">
+        <div class="item-top"><span class="tag">${p.laptop_count.toLocaleString()}x 16GB NODES</span><span class="pass">${p.total_ram_gb.toLocaleString()} GB RAM · ${p.estimated_power_kw} kW</span></div>
+        <b>Biggest LLM: ${p.biggest_runnable_llm.name} (${p.biggest_runnable_llm.quant})</b>
+        <div style="font-family:var(--mono);font-size:10px;color:var(--cyan)">${p.parallel_rings} parallel rings · ~${p.est_aggregate_tok_s} agg tok/s · ${p.concurrent_7b_agent_slots.toLocaleString()} concurrent 7B agents</div>
+        <div style="font-size:10.5px;color:var(--muted)">ALICE DiLoCo: ${p.alice_diloco_training_tier}</div>
+      </div>
+    `;
+  }
+  let note = '';
+  try { note = JSON.parse(cell.payload_json || '{}').note || ''; } catch (_) {}
+  return `<div class="item"><div class="item-top"><span class="tag">${cell.kind}</span><span>PERSISTED IN STATE.STORE</span></div><b>${cell.title}</b><div style="color:var(--muted)">${note || cell.subtitle}</div></div>`;
 }
-window.pairPart = async function(uid, pid) {
-  const r = await fetch('/api/factory/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unit_id: uid, part_id: pid }) }).then(x => x.json());
-  if (r.ok) { toast(`Paired part -> ${uid} queued for reassembly!`); loadFactory(); }
+
+function renderCanvas() {
+  const plane = $('plane');
+  plane.querySelectorAll('.cell').forEach(e => e.remove());
+  const q = ($('cellSearch').value || '').trim().toLowerCase();
+
+  for (const c of CELLS) {
+    if (q && !(c.title.toLowerCase().includes(q) || c.uri.toLowerCase().includes(q) || c.subtitle.toLowerCase().includes(q))) continue;
+    const el = document.createElement('section');
+    el.className = 'cell' + (maxCellId === c.id ? ' maximized' : '');
+    el.dataset.id = c.id;
+    el.style.left = c.x + 'px';
+    el.style.top = c.y + 'px';
+    el.style.width = c.w + 'px';
+    el.style.height = c.h + 'px';
+    el.style.borderTop = `3px solid ${c.accent || '#38bdf8'}`;
+
+    const outLinks = LINKS.filter(l => l.src_id === c.id || l.dst_id === c.id);
+    const chips = outLinks.map(l => {
+      const otherId = l.src_id === c.id ? l.dst_id : l.src_id;
+      const other = CELLS.find(x => x.id === otherId);
+      return other ? `<span class="link-chip" onclick="focusCell('${other.id}')">${l.src_id===c.id?'→':'←'} ${other.title}</span>` : '';
+    }).join('');
+
+    el.innerHTML = `
+      <div class="cell-hdr">
+        <div><span class="cell-uri">${c.uri}</span><span class="cell-t">${c.title}</span></div>
+        <div style="display:flex;gap:4px"><button style="padding:2px 6px;font-size:10px" onclick="toggleMax('${c.id}')" title="Maximize / Restore Cell">⛶</button></div>
+      </div>
+      <div class="cell-body">${renderCellBody(c)}</div>
+      <div class="cell-foot">${chips || '<span>Standalone cell · drag header to arrange</span>'}</div>
+    `;
+
+    // Drag header to reposition cell on the spatial canvas!
+    const hdr = el.querySelector('.cell-hdr');
+    hdr.onmousedown = (ev) => {
+      if (ev.target.closest('button') || maxCellId === c.id) return;
+      focusCell(c.id);
+      const sx = ev.clientX, sy = ev.clientY, ox = c.x, oy = c.y;
+      const onMove = (m) => {
+        c.x = Math.max(8, Math.round(ox + (m.clientX - sx) / ZOOM));
+        c.y = Math.max(8, Math.round(oy + (m.clientY - sy) / ZOOM));
+        el.style.left = c.x + 'px'; el.style.top = c.y + 'px';
+        drawWires();
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        api('/api/cells/move', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: c.id, x: c.x, y: c.y }) });
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+
+    plane.appendChild(el);
+  }
+  drawWires();
+}
+
+window.setMarketCat = (cat) => { curMarketCat = cat; renderCanvas(); };
+window.orderItem = async (id) => {
+  const r = await api('/api/market/order', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ listing_id: id, buyer: 'Nairobi Member' }) });
+  if (r.ok) { toast(`M-Pesa Escrow ${r.mpesa_ref}: KES ${r.seller_payout_kes.toLocaleString()} -> Seller`); await refreshAll(); }
 };
-$('btnRefreshFactory').onclick = () => { loadHealth(); loadFactory(); toast('Re-scanned laptop hardware & parts graph'); };
-
-async function sendAi() {
-  const txt = $('aiInput').value.trim(); if (!txt) return;
-  $('aiInput').value = '';
-  const log = $('chatLog');
-  log.innerHTML += `<div class="msg user">${txt.replace(/</g,'&lt;')}</div>`;
-  const r = await fetch('/api/ai/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: txt, mode: $('aiMode').value }) }).then(x => x.json());
-  log.innerHTML += `<div class="msg ai">[${r.engine}] ${String(r.reply || '').replace(/</g,'&lt;')}</div>`;
+window.quickPostListing = async () => {
+  const title = prompt('What are you listing on the Nairobi ce-os Marketplace?');
+  if (!title) return;
+  const price = Number(prompt('Price in KES (0 for free/open):', '2500') || 0);
+  const r = await api('/api/market/listings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, category: curMarketCat === 'all' ? 'jobs' : curMarketCat, price_kes: price, seller: 'Nairobi Builder', location: 'Nairobi, Kenya' }) });
+  if (r.ok) { toast('Listing published to Marketplace Cell!'); await refreshAll(); }
+};
+window.verifyCivic = async (pid) => {
+  const r = await api('/api/civic/verify', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ project_id: pid }) });
+  if (r.ok) { toast(`Signed verification! Hash #${r.entry_hash.slice(0,12)}`); await refreshAll(); }
+};
+window.pairPart = async (uid, pid) => {
+  const r = await api('/api/factory/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ unit_id: uid, part_id: pid }) });
+  if (r.ok) { toast('Paired donor part to Grade B laptop!'); await refreshAll(); }
+};
+window.sendAi = async () => {
+  const inp = $('aiPrompt'), log = $('aiLog'), mode = $('aiModeSel')?.value || 'general';
+  const txt = (inp?.value || '').trim(); if (!txt) return;
+  inp.value = '';
+  log.innerHTML += `<div class="msg u">${txt.replace(/</g,'&lt;')}</div>`;
+  const r = await api('/api/ai/chat', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: txt, mode }) });
+  log.innerHTML += `<div class="msg a">[${r.engine}] ${String(r.reply||'').replace(/</g,'&lt;')}</div>`;
   log.scrollTop = log.scrollHeight;
-}
-$('btnAiSend').onclick = sendAi;
-$('aiInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendAi(); });
+};
 
-loadHealth(); loadMarket(); loadCivic(); loadFactory();
+window.closeSpawn = () => $('spawnModal').classList.remove('open');
+$('btnSpawnCell').onclick = () => {
+  $('ncLink').innerHTML = '<option value="">Link to existing cell...</option>' + CELLS.map(c => `<option value="${c.id}">${c.title} (${c.uri})</option>`).join('');
+  $('spawnModal').classList.add('open');
+};
+$('btnCreateCell').onclick = async () => {
+  const title = $('ncTitle').value.trim(); if (!title) return;
+  const r = await api('/api/cells', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, kind: $('ncKind').value, subtitle: $('ncSub').value, note: $('ncNote').value, link_to: $('ncLink').value, x: 668 + (CELLS.length % 3) * 40, y: 700 }) });
+  if (r.ok) { $('ncTitle').value = ''; $('ncSub').value = ''; $('ncNote').value = ''; closeSpawn(); toast(`Spawned ${r.uri}!`); await refreshAll(); focusCell(r.id); }
+};
+$('btnResetLayout').onclick = () => {
+  ZOOM = 1.0; $('plane').style.transform = 'scale(1)'; $('pZoom').textContent = '100%';
+  maxCellId = null; renderCanvas();
+};
+$('btnZoomIn').onclick = () => { ZOOM = Math.min(1.35, +(ZOOM + 0.1).toFixed(2)); $('plane').style.transform = `scale(${ZOOM})`; $('pZoom').textContent = Math.round(ZOOM*100)+'%'; };
+$('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)); $('plane').style.transform = `scale(${ZOOM})`; $('pZoom').textContent = Math.round(ZOOM*100)+'%'; };
+$('cellSearch').oninput = renderCanvas;
+window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
+
+let DC_PLAN = null;
+window.loadDcPlan = async (n) => {
+  const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');
+  if (r.ok) { DC_PLAN = r.plan; renderCanvas(); toast(`Datacenter sized for ${n.toLocaleString()} laptops -> ${r.plan.biggest_runnable_llm.name}`); }
+};
+
+async function refreshAll() {
+  const [h, c, m, cv, f, fl, dc] = await Promise.all([
+    api('/api/health'), api('/api/cells'), api('/api/market/listings'),
+    api('/api/civic/projects'), api('/api/factory/state'), api('/api/fleet/runs'),
+    api('/api/datacenter/plan?laptops=100&ram_gb=16')
+  ]);
+  HEALTH = h; CELLS = c.cells || []; LINKS = c.links || [];
+  MARKET = m.listings || []; CIVIC = cv.projects || []; FACTORY = f; FLEET = fl.runs || [];
+  if (dc && dc.plan) DC_PLAN = dc.plan;
+  $('pPassport').textContent = `${h.passport_short} · GRADE ${h.grade}`;
+  $('pHw').innerHTML = `<b>${h.hostname}</b> · ${h.cpu_cores}c · ${(h.ram_total_mb/1024).toFixed(1)}GB`;
+  $('pLlm').textContent = `AI: ${h.llm_backend}`;
+  renderCanvas();
+}
+refreshAll();
 </script>
 </body>
 </html>

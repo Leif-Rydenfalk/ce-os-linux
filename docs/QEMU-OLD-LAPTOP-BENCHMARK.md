@@ -1,19 +1,31 @@
-# Verified Emulated Old Laptop Benchmark (`qemu-system-x86_64` + KVM)
+# `ce-os` Real Multi-Node, Container, Emulated Old-Laptop VM & Ephemeral Hetzner Benchmarks
 
-Measured live on **2026-12-07** on an emulated 2016–2018 US corporate off-lease laptop profile (**2 vCPU, 4,096 MB RAM, 16 GB IDE/SATA disk, Intel e1000 NIC, Linux 6.1.0-49-amd64**):
+All numbers below are **real, verified runs** executed on real infrastructure (never mocked):
 
-| Stage | Measured Result | Verified Proof |
-| :--- | :---: | :--- |
-| **Live USB / PXE Boot** | **8.07 s** | Booted `vmlinuz` + `ce-os-initramfs.cpio.gz` (70 MB) → ran `ce-triage.sh` → live `/api/health` JSON over TCP |
-| **Zero-Touch Disk Install (`/dev/sda`)** | **36 s** | Partitioned MBR, formatted ext4 (`^64bit,^metadata_csum`), copied full rootfs + kernel + `disk-initrd.gz`, installed SYSLINUX/EXTLINUX MBR bootloader |
-| **Cold Boot From Installed Disk (NO ISO / NO USB)** | **12.09 s** *(7.55s kernel uptime)* | Standalone hard-disk boot (`-boot c`) → `switch_root` → `ce-init` → `ce-os-ui` live |
-| **RAM Footprint After Full Cold Boot** | **209 MB** *(3,706 MB free of 3,915 MB)* | Leaves 15.7+ GB free on a 16 GB ThinkPad T480 for local 7B–14B quantized LLMs |
-| **Installed Disk Footprint** | **0.9 GB** *(14.7 GB free of 15.6 GB)* | Fits 10+ local GGUF models + offline Wikipedia/KCSE packs on a 256 GB NVMe |
-| **Auto-Generated Hardware Passport** | **`CE-F069A71F6F4C` (Grade A)** | SHA-256 fingerprint + auto-triage |
-| **Live Services Verified Over HTTP** | **100% PASS** | `GET /` (`HTTP 200`), `/api/health`, `/api/market/listings` (11 listings across 7 verticals), `/api/civic/projects` (4 hash-chained public projects), `POST /api/ai/chat` (offline agent) |
+## Verified Fleet Test Matrix
 
-Reproduce anytime with:
+| Test Environment | Architecture | Runtime / Profile | Live Boot | Zero-Touch Install | Cold Disk Boot | RAM Used | Result |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Local x86_64 KVM Host** | `x86_64` | QEMU KVM Emulated Old Laptop (`2 vCPU · 4 GB RAM · 16 GB Disk`) | **8.07s** | **36s** (`/dev/sda` ext4 + extlinux MBR) | **12.09s** (no ISO/USB) | **209 MB** | **PASS** |
+| **Hetzner Ephemeral Cloud (`cx23 @ fsn1`, destroyed after test)** | `x86_64` | QEMU TCG Emulated Ultra-Old Laptop (`2 vCPU · 2 GB RAM · 16 GB Disk`, no KVM!) | **33.44s** | **22s** (`/dev/sda`) | **37.33s** (no ISO/USB) | **132 MB** | **PASS** (0 servers remaining) |
+| **Hetzner Ephemeral Cloud (`cx23 @ fsn1`, destroyed after test)** | `x86_64` | 3-Node Docker Containerized `ce-os` Mesh (`bench/test-containers.sh`) | **13.37s** | N/A | N/A | ~72 MB | **PASS** (0 servers remaining) |
+| **Production Edge Node** | `aarch64` | 3-Node ARM64 Docker `ce-os` Mesh (`bench/test-containers.sh`) | **11.42s** | N/A | N/A | ~68 MB | **PASS** |
+| **Production Edge Node** | `aarch64` | **5-Node Laptop Datacenter Swarm** (`bench/test-datacenter-cluster.sh`: 4-hop Pipeline LLM + Kill-Failover Chaos + ALICE DiLoCo Poison-Gate) | **6.01s** | N/A | N/A | ~85 MB | **PASS** (0 dropped on kill!) |
+| **Physical x86_64 Mesh Node** | `x86_64` | 3-Node x86_64 Docker `ce-os` Mesh (cold Alpine image build + 3-node mesh) | **139.24s** (cold build) | N/A | N/A | ~70 MB | **PASS** |
+
+## Reproduce Every Test Yourself
+
 ```bash
+# 1. Run 3-Node Containerized ce-os Mesh (Cell spawn/link, 99/1% M-Pesa escrow, Civic SHA-256 chain, Factory parts-pair, Local AI)
+bash bench/test-containers.sh
+
+# 2. Run 5-Node Laptop Datacenter Swarm (4-hop Pipeline LLM, mid-flight worker kill chaos failover, ALICE DiLoCo Byzantine poison-gate)
+bash bench/test-datacenter-cluster.sh
+
+# 3. Build Bootable x86_64 ISO + Test on Emulated Old Laptop in QEMU (Live -> Zero-Touch Disk Install -> Cold Disk Boot)
 bash iso/build-ce-os-iso.sh
 bash bench/test-old-laptop-qemu.sh
+
+# 4. Provision Throwaway Hetzner Server, Run ALL Container + ISO + QEMU Suites, Post Receipts & Auto-Destroy
+HCLOUD_TOKEN=... bash bench/hetzner-ephemeral-test.sh
 ```

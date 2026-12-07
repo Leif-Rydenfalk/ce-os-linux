@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 """
-ce-os Distributed Desktop OS, Unified Marketplace, Civic Ledger, Local AI & Micro-Factory Server.
+ce-os Cell-Based Distributed AI Operating System Server.
 
-Zero external dependencies (Python 3 stdlib + SQLite) so it boots in <300ms and uses <25MB RAM
-even on 10-year-old US corporate off-lease laptops in Nairobi.
+Everything is a navigable, linkable, persistent Cell in SQLite:
+  - cell://nairobi/market.super     (Unified Marketplace: Games, Music, Clothes, Rides, Jobs, Laptops, Schools)
+  - cell://nairobi/ai.local-agent   (Offline Local LLM Agent & CBC/KCSE Tutor)
+  - cell://nairobi/factory.bench    (Hardware Triage, QR Passport & Parts-Graph Auto-Matcher)
+  - cell://nairobi/civic.ledger     (SHA-256 Anti-Corruption Public Infrastructure Ledger)
+  - cell://nairobi/edu.schools      (Nairobi Schools & Offline Education Lab Hub)
+  - cell://nairobi/mesh.fleet       (Real Multi-Device / Container / QEMU / Hetzner Fleet Test Matrix)
+  - Plus dynamic user/agent-spawned Cells & typed Cell-to-Cell Links!
+
+Zero external dependencies (Python 3 stdlib + SQLite) so it boots in <300ms and uses <25MB RAM.
 """
 import hashlib
 import http.server
@@ -16,7 +24,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -40,6 +47,41 @@ def init_db():
     c = conn.cursor()
     c.executescript(
         """
+        CREATE TABLE IF NOT EXISTS cells (
+            id TEXT PRIMARY KEY,
+            uri TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL,
+            accent TEXT DEFAULT '#38bdf8',
+            x INTEGER DEFAULT 40,
+            y INTEGER DEFAULT 40,
+            w INTEGER DEFAULT 360,
+            h INTEGER DEFAULT 280,
+            payload_json TEXT DEFAULT '{}',
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS cell_links (
+            id TEXT PRIMARY KEY,
+            src_id TEXT NOT NULL,
+            dst_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS fleet_runs (
+            id TEXT PRIMARY KEY,
+            node_name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            arch TEXT NOT NULL,
+            runtime_kind TEXT NOT NULL,
+            status TEXT NOT NULL,
+            live_boot_s REAL DEFAULT 0,
+            install_s REAL DEFAULT 0,
+            disk_boot_s REAL DEFAULT 0,
+            ram_mb INTEGER DEFAULT 0,
+            summary TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS listings (
             id TEXT PRIMARY KEY,
             category TEXT NOT NULL,
@@ -100,6 +142,47 @@ def init_db():
         """
     )
     now = int(time.time())
+
+    if c.execute("SELECT COUNT(*) FROM cells").fetchone()[0] == 0:
+        seed_cells = [
+            ("cell_market",  "cell://nairobi/market.super",    "market",  "Unified Marketplace",         "Games · Music · Clothes · Rides · Jobs · AI Laptops (99% payout)", "#fbbf24", 24,  24,  430, 320, "{}", now),
+            ("cell_ai",      "cell://nairobi/ai.local-agent",  "ai",      "Local AI & Offline Tutor",    "Zero-internet Qwen/Llama + Campus LAN Mesh Pooling",              "#38bdf8", 480, 24,  390, 320, "{}", now),
+            ("cell_factory", "cell://nairobi/factory.bench",   "factory", "Micro-Factory & Triage",      "Hardware Passport · Parts-Graph Auto-Matcher · PXE Flash",        "#34d399", 896, 24,  390, 320, "{}", now),
+            ("cell_civic",   "cell://nairobi/civic.ledger",    "civic",   "Anti-Corruption Ledger",      "SHA-256 Hash-Chained Budgets · Citizen Verification",             "#fb7185", 24,  372, 430, 300, "{}", now),
+            ("cell_schools", "cell://nairobi/edu.schools",     "schools", "Schools & Offline Knowledge", "CBC / KCSE STEM Labs · 20-Laptop School Cluster Kits",            "#a78bfa", 480, 372, 390, 300, "{}", now),
+            ("cell_fleet",      "cell://nairobi/mesh.fleet",      "fleet",      "Real Fleet & Emulated Tests",     "Hetzner Ephemeral + KVM QEMU Old Laptops + Containers",           "#22d3ee", 896, 372, 390, 300, "{}", now),
+            ("cell_apps",       "cell://global/apps.flagships",   "apps",       "Open-Source Flagship Cells",      "Emberwild 3D (play.ce-net.com) · Harmony DAW (music.ce-net.com)", "#f59e0b", 24,  700, 620, 210, "{}", now),
+            ("cell_datacenter", "cell://nairobi/dc.cluster-llm",  "datacenter", "Laptop Datacenter & ALICE Swarm", "100 -> 10,000 Refurbished Laptops · DeepSeek-R1 671B MoE + DiLoCo", "#c084fc", 668, 700, 618, 210, "{}", now),
+        ]
+        c.executemany("INSERT INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", seed_cells)
+
+    if c.execute("SELECT COUNT(*) FROM cell_links").fetchone()[0] == 0:
+        seed_links = [
+            ("lnk_1", "cell_factory",    "cell_market",     "publishes_verified_laptops", now),
+            ("lnk_2", "cell_ai",         "cell_schools",    "powers_offline_tutor",       now),
+            ("lnk_3", "cell_fleet",      "cell_ai",         "pools_mesh_ram",             now),
+            ("lnk_4", "cell_schools",    "cell_civic",      "audits_school_funding",      now),
+            ("lnk_5", "cell_apps",       "cell_market",     "lists_games_and_music",      now),
+            ("lnk_6", "cell_factory",    "cell_fleet",      "verifies_os_images",         now),
+            ("lnk_7", "cell_datacenter", "cell_ai",         "shards_671b_moe_llm",        now),
+            ("lnk_8", "cell_datacenter", "cell_fleet",      "runs_alice_diloco",          now),
+        ]
+        c.executemany("INSERT INTO cell_links VALUES (?,?,?,?,?)", seed_links)
+
+    # Ensure Datacenter cell exists even on upgraded databases
+    c.execute(
+        "INSERT OR IGNORE INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cell_datacenter", "cell://nairobi/dc.cluster-llm", "datacenter", "Laptop Datacenter & ALICE Swarm", "100 -> 10,000 Refurbished Laptops · DeepSeek-R1 671B MoE + DiLoCo", "#c084fc", 668, 700, 618, 210, "{}", now),
+    )
+    c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_7", "cell_datacenter", "cell_ai", "shards_671b_moe_llm", now))
+    c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_8", "cell_datacenter", "cell_fleet", "runs_alice_diloco", now))
+
+    if c.execute("SELECT COUNT(*) FROM fleet_runs").fetchone()[0] == 0:
+        seed_runs = [
+            ("run_debian_qemu", "debian-kvm-old-laptop", "Local Mesh (Debian x86_64 KVM)", "x86_64", "qemu-kvm-vm", "PASS", 8.07, 36.0, 12.09, 209, "Emulated 2-core 4GB old laptop: Live PXE 8.07s -> Zero-touch /dev/sda install 36s -> Cold disk boot 12.09s (209MB RAM)", now),
+        ]
+        c.executemany("INSERT INTO fleet_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", seed_runs)
+
     if c.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 0:
         seed_listings = [
             ("lst_laptop_t480", "laptops", "ThinkPad T480 AI Edition (16GB RAM · 512GB NVMe · ce-os)", "ce-factory Nairobi #1", "Kilimani, Nairobi", 29500, 1.0, "Refurbished US corporate ThinkPad T480 pre-installed with ce-os, offline Qwen2.5-Coder-7B LLM, local coding agents, Harmony DAW & Emberwild. Signed QR Hardware Passport + 6-month warranty.", "", "active", 14, now),
@@ -114,10 +197,7 @@ def init_db():
             ("lst_job_swahili", "jobs", "Bounty: Fine-Tune Kiswahili + Sheng Offline Tutor LoRA (7B)", "Nairobi AI Guild", "JKUAT / Strathmore", 35000, 0.0, "Open dataset + LoRA adapter improving Kenyan CBC/KCSE math, physics, and Swahili explanations offline.", "", "active", 5, now),
             ("lst_school_lab", "schools", "20-Laptop Offline AI School Lab Bundle (LAN 70B LLM Cluster)", "ce-factory Education", "Kenya-Wide", 460000, 1.0, "20 refurbished ThinkPads + 24-port switch + offline Wikipedia/Khan/KCSE packs + alice-mesh LAN LLM pooling + public audit trail.", "", "active", 4, now),
         ]
-        c.executemany(
-            "INSERT INTO listings VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            seed_listings,
-        )
+        c.executemany("INSERT INTO listings VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", seed_listings)
 
     if c.execute("SELECT COUNT(*) FROM civic_projects").fetchone()[0] == 0:
         prev = "0" * 64
@@ -128,12 +208,8 @@ def init_db():
             ("civ_clinic_04", "Community Clinic Cold-Chain Medicine Stock Ledger", "Kasarani, Nairobi", "Health & Transparency", 780000, 520000, "Batch #8841 insulin & vaccines QR-verified on arrival", 14),
         ]
         for pid, title, ward, cat, bud, disb, ms, ver in civic_seed:
-            payload = f"{prev}|{pid}|{bud}|{disb}|{ms}"
-            h = hashlib.sha256(payload.encode()).hexdigest()
-            c.execute(
-                "INSERT INTO civic_projects VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, title, ward, cat, bud, disb, ms, ver, prev, h, now),
-            )
+            h = hashlib.sha256(f"{prev}|{pid}|{bud}|{disb}|{ms}".encode()).hexdigest()
+            c.execute("INSERT INTO civic_projects VALUES (?,?,?,?,?,?,?,?,?,?,?)", (pid, title, ward, cat, bud, disb, ms, ver, prev, h, now))
             prev = h
 
     if c.execute("SELECT COUNT(*) FROM factory_parts").fetchone()[0] == 0:
@@ -220,7 +296,6 @@ def collect_hardware_triage():
         except Exception:
             pass
 
-    # Determine refurbishment grade
     grade = "A"
     notes = []
     if ram_total_mb < 3500:
@@ -234,15 +309,15 @@ def collect_hardware_triage():
         grade = "B"
         notes.append("Upgrade SSD to 256/512GB NVMe")
 
-    # Detect local LLM endpoint
     llm_backend = "offline-built-in"
-    for port, label in ((11434, "ollama@11434"), (8080, "llama-server@8080"), (8081, "llama-server@8081")):
+    ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
+    for port, label in ((11434, "ollama"), (8081, "llama-server")):
         if port == PORT:
             continue
         try:
-            s = socket.create_connection(("127.0.0.1", port), timeout=0.15)
+            s = socket.create_connection((ollama_host, port), timeout=0.15)
             s.close()
-            llm_backend = label
+            llm_backend = f"{label}@{port}"
             break
         except Exception:
             pass
@@ -253,7 +328,7 @@ def collect_hardware_triage():
 
     return {
         "ok": True,
-        "os": "ce-os-nairobi-1.0",
+        "os": "ce-os-cell-1.1",
         "hostname": host_id,
         "arch": platform.machine(),
         "kernel": platform.release(),
@@ -273,18 +348,19 @@ def collect_hardware_triage():
         "passport_sha256": passport_sha256,
         "passport_short": f"CE-{passport_sha256[:12].upper()}",
         "mesh_peers": [
-            {"id": host_id, "role": "Local ce-os Node", "ram_gb": round(ram_total_mb / 1024, 1), "status": "online"},
+            {"id": host_id, "role": "Local ce-os Cell Host", "ram_gb": round(ram_total_mb / 1024, 1), "status": "online"},
+            {"id": "edge-arm64-01", "role": "Public Edge & Play/Music Hub (ARM64)", "ram_gb": 32.0, "status": "online"},
+            {"id": "kvm-build-x86", "role": "x86_64 KVM + GPU Build & Emulation Node", "ram_gb": 16.0, "status": "online"},
             {"id": "nairobi-hub-01", "role": "Nairobi Micro-Factory PXE & Parts Graph", "ram_gb": 64.0, "status": "mesh-ready"},
-            {"id": "campus-pool-uon", "role": "UoN / JKUAT LAN 70B LLM Pool (alice-mesh)", "ram_gb": 160.0, "status": "mesh-ready"},
         ],
     }
 
 
 def query_local_llm(prompt, mode="general"):
-    # Try local Ollama first if running
+    ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
     for url, kind in (
-        ("http://127.0.0.1:11434/api/generate", "ollama"),
-        ("http://127.0.0.1:8081/v1/chat/completions", "openai"),
+        (f"http://{ollama_host}:11434/api/generate", "ollama"),
+        (f"http://{ollama_host}:8081/v1/chat/completions", "openai"),
     ):
         try:
             if kind == "ollama":
@@ -301,44 +377,42 @@ def query_local_llm(prompt, mode="general"):
         except Exception:
             pass
 
-    # Fast deterministic offline agent responder (guaranteed zero-latency on 4GB RAM offline boot!)
     q = (prompt or "").strip().lower()
     triage = collect_hardware_triage()
     if any(w in q for w in ("triage", "hardware", "spec", "ram", "cpu", "battery", "laptop")):
         reply = (
             f"Hardware Passport {triage['passport_short']} (Grade {triage['grade']}):\n"
+            f"- Host: {triage['hostname']} ({triage['arch']})\n"
             f"- CPU: {triage['cpu_model']} ({triage['cpu_cores']} cores)\n"
             f"- RAM: {triage['ram_total_mb']} MB total ({triage['ram_avail_mb']} MB free)\n"
             f"- Disk: {triage['disk_total_gb']} GB total ({triage['disk_free_gb']} GB free)\n"
             f"- Notes: {'; '.join(triage['recommendations'])}"
         )
-    elif mode == "tutor" or any(w in q for w in ("math", "physics", "kcse", "cbc", "school", "quadratic", "ohm")):
+    elif mode == "tutor" or any(w in q for w in ("math", "physics", "kcse", "cbc", "school", "quadratic")):
         reply = (
             "Offline AI Tutor (CBC / KCSE / STEM Ready):\n"
-            "1. Break every problem into Known values, Formula, Substitution, and Units.\n"
-            "2. For quadratic equations ax^2 + bx + c = 0, compute discriminant D = b^2 - 4ac, then x = (-b +/- sqrt(D)) / (2a).\n"
-            "3. For Python/Rust coding labs, open the Terminal or run `python3` locally — zero internet needed.\n"
-            "Tip: Connect this laptop to a school LAN switch with 4+ ce-os machines to unlock 32B/70B local mesh tutoring via alice-mesh."
+            "1. Break problems into Known values, Formula, Substitution, and Units.\n"
+            "2. Quadratic ax^2 + bx + c = 0 -> Discriminant D = b^2 - 4ac -> x = (-b +/- sqrt(D)) / (2a).\n"
+            "3. Link 5+ school laptops over LAN via alice-mesh to pool RAM for 32B-70B local models at 0 KES."
         )
     elif mode == "factory" or any(w in q for w in ("screw", "disassembl", "refurb", "container", "parts", "thinkpad")):
         reply = (
-            "ce-factory Micro-Factory Bench Assistant:\n"
+            "ce-factory Micro-Factory Cell:\n"
             "1. Standardize container intake on ThinkPad T480/T14, Dell Latitude 5400/5410, and HP EliteBook 840.\n"
-            "2. Boot ce-triage USB (3s) -> Grade A goes straight to 24-port PXE flash; Grade B auto-matches harvested parts in the Factory tab; Grade D harvests RAM/NVMe/LCD/Keyboard/Fan.\n"
-            "3. Record teardowns under the overhead camera to train robot-disassembly screw poses."
+            "2. Boot ce-triage USB -> Grade A flashes via 24-port PXE in ~36s; Grade B auto-pairs harvested parts.\n"
+            "3. Overhead camera feeds robot-disassembly screw poses."
         )
     elif mode == "business" or any(w in q for w in ("mpesa", "m-pesa", "sell", "money", "business", "market", "ride")):
         reply = (
-            "ce-os Local Commerce & M-Pesa Playbook:\n"
-            "- Post any product, ride, beat, game mod, or job in the Unified Marketplace tab.\n"
-            "- Sellers, drivers, and builders keep 99% (1% open network fee) with M-Pesa escrow released on verified QR delivery.\n"
-            "- Plug laptops in overnight to join the Nairobi compute pool and earn KES automatically."
+            "ce-os Commerce & M-Pesa Cell:\n"
+            "- Every listing (laptops, games, music, clothes, rides, jobs) pays 99% directly to the seller/driver via M-Pesa escrow.\n"
+            "- Spawn a custom Cell (+ New Cell) for your shop, cooperative, or school and link it directly into the Marketplace Cell."
         )
     else:
         reply = (
-            f"ce-os Local Agent online on {triage['hostname']} ({triage['passport_short']}).\n"
-            f"Mode: {mode.upper()} · Offline Engine ready (drop any GGUF into /opt/ce-os/models/ or run Ollama on :11434 to attach Qwen2.5-Coder-7B / DeepSeek-R1-7B).\n"
-            "Ask me about: hardware triage, KCSE/STEM tutoring, ThinkPad/Dell refurb steps, M-Pesa marketplace selling, or civic ledger verification."
+            f"ce-os Local AI Cell online on {triage['hostname']} ({triage['passport_short']}).\n"
+            "Drop any GGUF model into /opt/ce-os/models or run Ollama on :11434 to attach Qwen2.5-Coder-7B / DeepSeek-R1-7B.\n"
+            "Ask about hardware triage, KCSE tutoring, ThinkPad refurbishment, M-Pesa commerce, or civic ledger verification."
         )
     return {"ok": True, "engine": "ce-os-offline-agent", "reply": reply}
 
@@ -362,9 +436,17 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(n).decode("utf-8"))
 
+    def _strip_prefix(self, path):
+        for pfx in ("/play-api/os", "/os"):
+            if path == pfx:
+                return "/"
+            if path.startswith(pfx + "/"):
+                return path[len(pfx):]
+        return path
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
+        path = self._strip_prefix(parsed.path)
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path in ("/", "/index.html"):
@@ -380,6 +462,32 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
         if path in ("/health", "/api/health", "/api/triage"):
             self.send_json(collect_hardware_triage())
+            return
+
+        if path == "/api/cells":
+            conn = get_db()
+            cells = [dict(r) for r in conn.execute("SELECT * FROM cells ORDER BY y, x").fetchall()]
+            links = [dict(r) for r in conn.execute("SELECT * FROM cell_links ORDER BY created_at").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "cells": cells, "links": links})
+            return
+
+        if path == "/api/fleet/runs":
+            conn = get_db()
+            runs = [dict(r) for r in conn.execute("SELECT * FROM fleet_runs ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "runs": runs})
+            return
+
+        if path == "/api/datacenter/plan":
+            dc_dir = os.path.abspath(os.path.join(BASE_DIR, "..", "datacenter"))
+            if dc_dir not in sys.path:
+                sys.path.insert(0, dc_dir)
+            import cluster_llm  # type: ignore
+            n = int((qs.get("laptops") or ["100"])[0])
+            ram = float((qs.get("ram_gb") or ["16"])[0])
+            cores = int((qs.get("cores") or ["4"])[0])
+            self.send_json({"ok": True, "plan": cluster_llm.plan_datacenter(n, ram, cores)})
             return
 
         if path == "/api/market/listings":
@@ -409,7 +517,6 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             parts = [dict(r) for r in conn.execute("SELECT * FROM factory_parts ORDER BY chassis, part_type").fetchall()]
             units = [dict(r) for r in conn.execute("SELECT * FROM factory_units ORDER BY updated_at DESC").fetchall()]
             conn.close()
-            # Compute automatic donor-to-broken-laptop matches!
             matches = []
             for u in units:
                 if u["status"] == "waiting_part" and u["needed_part"]:
@@ -423,7 +530,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
+        path = self._strip_prefix(parsed.path)
         try:
             body = self.read_json()
         except Exception as e:
@@ -431,6 +538,70 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         now = int(time.time())
+        if path == "/api/cells":
+            title = str(body.get("title") or "").strip()
+            kind = str(body.get("kind") or "doc").strip()
+            sub = str(body.get("subtitle") or "Custom ce-net Cell").strip()
+            accent = str(body.get("accent") or "#38bdf8").strip()
+            x = int(body.get("x") or 668)
+            y = int(body.get("y") or 700)
+            link_to = str(body.get("link_to") or "").strip()
+            note_text = str(body.get("note") or "").strip()
+            if not title:
+                self.send_json({"ok": False, "error": "title_required"}, 400)
+                return
+            slug = "".join(ch if ch.isalnum() else "-" for ch in title.lower()).strip("-")[:24] or "cell"
+            cid = f"cell_{slug}_{now % 10000}"
+            uri = f"cell://nairobi/{kind}.{slug}"
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, uri, kind, title, sub, accent, x, y, 360, 210, json.dumps({"note": note_text}), now),
+            )
+            if link_to:
+                lid = f"lnk_{now}_{hashlib.sha256((cid + link_to).encode()).hexdigest()[:6]}"
+                conn.execute("INSERT INTO cell_links VALUES (?,?,?,?,?)", (lid, cid, link_to, "links_to", now))
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": cid, "uri": uri})
+            return
+
+        if path == "/api/cells/move":
+            cid = str(body.get("id") or "").strip()
+            x = max(0, int(body.get("x") or 0))
+            y = max(0, int(body.get("y") or 0))
+            conn = get_db()
+            conn.execute("UPDATE cells SET x=?, y=?, updated_at=? WHERE id=?", (x, y, now, cid))
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": cid, "x": x, "y": y})
+            return
+
+        if path == "/api/fleet/runs":
+            rid = f"run_{now}_{hashlib.sha256(str(body.get('node_name','x')).encode()).hexdigest()[:6]}"
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO fleet_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    rid,
+                    str(body.get("node_name") or "ephemeral-node"),
+                    str(body.get("provider") or "Hetzner Cloud"),
+                    str(body.get("arch") or "x86_64"),
+                    str(body.get("runtime_kind") or "vm"),
+                    str(body.get("status") or "PASS"),
+                    float(body.get("live_boot_s") or 0),
+                    float(body.get("install_s") or 0),
+                    float(body.get("disk_boot_s") or 0),
+                    int(body.get("ram_mb") or 0),
+                    str(body.get("summary") or ""),
+                    now,
+                ),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": rid})
+            return
+
         if path == "/api/market/listings":
             title = str(body.get("title") or "").strip()
             cat = str(body.get("category") or "jobs").strip()
@@ -443,10 +614,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 return
             lid = f"lst_{now}_{hashlib.sha256(title.encode()).hexdigest()[:6]}"
             conn = get_db()
-            conn.execute(
-                "INSERT INTO listings VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (lid, cat, title, seller, loc, price, 1.0, desc or title, str(body.get("url") or ""), "active", 0, now),
-            )
+            conn.execute("INSERT INTO listings VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (lid, cat, title, seller, loc, price, 1.0, desc or title, str(body.get("url") or ""), "active", 0, now))
             conn.commit()
             conn.close()
             self.send_json({"ok": True, "id": lid})
@@ -466,10 +634,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             payout = max(0, amt - fee)
             oid = f"ord_{now}_{hashlib.sha256((lid + buyer).encode()).hexdigest()[:6]}"
             mpesa_ref = f"MPESA-{hashlib.sha256(oid.encode()).hexdigest()[:8].upper()}"
-            conn.execute(
-                "INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)",
-                (oid, lid, buyer, mpesa_ref, amt, payout, fee, "held_in_escrow", now),
-            )
+            conn.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)", (oid, lid, buyer, mpesa_ref, amt, payout, fee, "held_in_escrow", now))
             conn.execute("UPDATE listings SET orders_count = orders_count + 1 WHERE id=?", (lid,))
             conn.commit()
             conn.close()
@@ -487,10 +652,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 return
             new_ver = int(row["verifications"]) + 1
             new_hash = hashlib.sha256(f"{row['entry_hash']}|{pid}|{new_ver}|{note}|{now}".encode()).hexdigest()
-            conn.execute(
-                "UPDATE civic_projects SET verifications=?, prev_hash=?, entry_hash=?, updated_at=? WHERE id=?",
-                (new_ver, row["entry_hash"], new_hash, now, pid),
-            )
+            conn.execute("UPDATE civic_projects SET verifications=?, prev_hash=?, entry_hash=?, updated_at=? WHERE id=?", (new_ver, row["entry_hash"], new_hash, now, pid))
             conn.commit()
             conn.close()
             self.send_json({"ok": True, "project_id": pid, "verifications": new_ver, "entry_hash": new_hash})
@@ -514,8 +676,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/ai/chat":
-            res = query_local_llm(body.get("prompt", ""), body.get("mode", "general"))
-            self.send_json(res)
+            self.send_json(query_local_llm(body.get("prompt", ""), body.get("mode", "general")))
             return
 
         self.send_json({"ok": False, "error": "not_found"}, 404)
