@@ -8,7 +8,8 @@ COPY laptop /opt/ce-os/laptop
 COPY foreman_bridge /opt/ce-os/foreman_bridge
 COPY pods /opt/ce-os/pods
 COPY cells /opt/ce-os/cells
-RUN chmod +x /opt/ce-os/ce-os-ui/server.py /opt/ce-os/installer/*.sh /opt/ce-os/datacenter/cluster_llm.py /opt/ce-os/laptop/ce_laptop_setup.py
+COPY pxe /opt/ce-os/pxe
+RUN chmod +x /opt/ce-os/ce-os-ui/server.py /opt/ce-os/installer/*.sh /opt/ce-os/datacenter/cluster_llm.py /opt/ce-os/laptop/ce_laptop_setup.py /opt/ce-os/pxe/*.sh
 ENV CE_OS_PORT=8080 CE_OS_DATA=/var/lib/ce-os
 EXPOSE 8080
 CMD ["python3", "/opt/ce-os/ce-os-ui/server.py"]

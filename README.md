@@ -35,9 +35,11 @@ python3 laptop/ce_laptop_setup.py
 # Or 1-command full raw laptop setup (systemd + Foreman uplink + Hardware Passport)
 bash laptop/flash-raw-laptop.sh
 
-# Build & benchmark the zero-dependency Rust Solar Pod runtime (INT8 671B pipeline compressor + TCP ring + ALICE DiLoCo gate)
+# Build & benchmark the zero-dependency Rust Solar Pod runtime (INT8 671B pipeline + OpenAI :8081 gateway + TCP ALICE DiLoCo)
 cargo test --manifest-path pods/ce-pod-node-rs/Cargo.toml --release
 cargo run --manifest-path pods/ce-pod-node-rs/Cargo.toml --release -- all
+# Expose OpenAI-compatible /v1/chat/completions on :8081 (auto-discovered by ce-os Local AI Cell!)
+cargo run --manifest-path pods/ce-pod-node-rs/Cargo.toml --release -- openai-gateway 127.0.0.1:8081 local 5
 
 # Join any refurbished laptop to a Nairobi Solar Pod coordinator & TCP pipeline ring in 1 command
 bash laptop/join-pod.sh http://<pod-coordinator-ip>:8090

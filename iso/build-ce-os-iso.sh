@@ -36,7 +36,8 @@ cp -a "$ROOT_DIR/laptop" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/foreman_bridge" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/pods" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/cells" "$WORK_DIR/rootfs/opt/ce-os/"
-chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py" "$WORK_DIR/rootfs/opt/ce-os/laptop/ce_laptop_setup.py"
+cp -a "$ROOT_DIR/pxe" "$WORK_DIR/rootfs/opt/ce-os/"
+chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py" "$WORK_DIR/rootfs/opt/ce-os/laptop/ce_laptop_setup.py" "$WORK_DIR/rootfs/opt/ce-os/pxe/"*.sh
 cp "$KERNEL_SRC" "$WORK_DIR/rootfs/boot/vmlinuz"
 cp "$KERNEL_SRC" "$OUT_DIR/vmlinuz"
 
