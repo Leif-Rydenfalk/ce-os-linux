@@ -15,6 +15,7 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 const FRAME_MAGIC: u32 = 0x4345_5031; // "CEP1" ce-os Pod Pipeline v1 binary frame
+const DILOCO_MAGIC: u32 = 0x414C_4431; // "ALD1" ALICE DiLoCo v1 binary gradient frame
 
 /// INT8-quantized hidden-state activation packet transferred between laptop pipeline stages.
 #[derive(Debug, Clone)]
@@ -446,6 +447,118 @@ fn run_tcp_spec_bench(entry_addr: &str, k_tokens: usize, iters: usize, stages: u
     );
 }
 
+fn fnv1a_64_f32(v: &[f32]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &x in v {
+        for b in x.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+fn write_diloco_submission(stream: &mut TcpStream, sub: &WorkerDelta) -> std::io::Result<()> {
+    let name_bytes = sub.node_id.as_bytes();
+    let name_len = name_bytes.len().min(64) as u32;
+    let dim = sub.delta_int8.data.len() as u32;
+    let mut hdr = [0u8; 20];
+    hdr[0..4].copy_from_slice(&DILOCO_MAGIC.to_le_bytes());
+    hdr[4..8].copy_from_slice(&name_len.to_le_bytes());
+    hdr[8..12].copy_from_slice(&sub.local_steps.to_le_bytes());
+    hdr[12..16].copy_from_slice(&dim.to_le_bytes());
+    hdr[16..20].copy_from_slice(&sub.delta_int8.scale.to_le_bytes());
+    stream.write_all(&hdr)?;
+    stream.write_all(&name_bytes[..name_len as usize])?;
+    let raw: &[u8] = unsafe { std::slice::from_raw_parts(sub.delta_int8.data.as_ptr() as *const u8, sub.delta_int8.data.len()) };
+    stream.write_all(raw)?;
+    stream.flush()
+}
+
+fn read_diloco_submission(stream: &mut TcpStream) -> std::io::Result<WorkerDelta> {
+    let mut hdr = [0u8; 20];
+    stream.read_exact(&mut hdr)?;
+    let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    if magic != DILOCO_MAGIC {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad diloco magic"));
+    }
+    let name_len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+    let local_steps = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+    let dim = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
+    let scale = f32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+    let mut nbuf = vec![0u8; name_len];
+    stream.read_exact(&mut nbuf)?;
+    let node_id = String::from_utf8_lossy(&nbuf).to_string();
+    let mut raw = vec![0u8; dim];
+    stream.read_exact(&mut raw)?;
+    let data: Vec<i8> = raw.into_iter().map(|b| b as i8).collect();
+    Ok(WorkerDelta { node_id, local_steps, delta_int8: Int8Packet { scale, data } })
+}
+
+/// Real Networked TCP ALICE DiLoCo Coordinator: collects N INT8 gradient deltas from remote
+/// ARM64/x86_64 laptops, enforces the Byzantine L2-norm poison-gate, applies outer Nesterov momentum,
+/// and replies to every worker with the new checkpoint CID!
+fn run_diloco_coord(listen_addr: &str, expected_workers: usize, dim: usize) {
+    let listener = TcpListener::bind(listen_addr).expect("bind diloco coord");
+    eprintln!("[alice-diloco] Coordinator listening on {} expecting {} workers (dim={})", listen_addr, expected_workers, dim);
+    let t0 = Instant::now();
+    let mut subs = Vec::with_capacity(expected_workers);
+    let mut conns = Vec::with_capacity(expected_workers);
+
+    for conn in listener.incoming() {
+        let mut s = match conn {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let _ = s.set_nodelay(true);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        if let Ok(sub) = read_diloco_submission(&mut s) {
+            subs.push(sub);
+            conns.push(s);
+            if subs.len() >= expected_workers {
+                break;
+            }
+        }
+    }
+
+    let weights = vec![1.0f32; dim];
+    let momentum = vec![0.0f32; dim];
+    let res = diloco_merge_checked(&weights, &momentum, &subs, 5.0, 0.7, 0.9);
+    let cid_hex = format!("cid_alice_wan_{:016x}", fnv1a_64_f32(&res.updated_weights));
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let summary = format!(
+        "{{\"ok\":true,\"bench\":\"tcp_alice_diloco_round\",\"dim\":{},\"expected\":{},\"accepted\":{},\"rejected\":{},\"mean_l2_norm\":{:.4},\"checkpoint_cid\":\"{}\",\"round_ms\":{:.2}}}",
+        dim, expected_workers, res.accepted.len(), res.rejected.len(), res.mean_l2_norm, cid_hex, elapsed_ms
+    );
+    for mut c in conns {
+        let _ = c.write_all(summary.as_bytes());
+        let _ = c.flush();
+    }
+    println!("{}", summary);
+}
+
+/// Real Networked TCP ALICE DiLoCo Worker: computes H=50 local delta (or simulated Byzantine poison),
+/// compresses to INT8 (4x smaller x 50 steps = 200x WAN reduction!), submits over TCP, and reads new CID.
+fn run_diloco_worker(coord_addr: &str, node_id: &str, mode: &str, dim: usize) {
+    let delta: Vec<f32> = if mode == "poison" {
+        vec![25.0f32; dim] // Exploding Byzantine gradient!
+    } else {
+        (0..dim).map(|i| ((i as f32) * 0.011).sin() * 0.005).collect()
+    };
+    let sub = WorkerDelta {
+        node_id: node_id.to_string(),
+        local_steps: 50,
+        delta_int8: quantize_f32_to_i8(&delta),
+    };
+    let mut s = TcpStream::connect(coord_addr).expect("connect diloco coord");
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
+    write_diloco_submission(&mut s, &sub).expect("send diloco delta");
+    let mut reply = String::new();
+    let _ = s.read_to_string(&mut reply);
+    println!("[worker:{}] mode={} int8_bytes={} reply={}", node_id, mode, sub.delta_int8.data.len() + 20, reply.trim());
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
@@ -453,6 +566,19 @@ fn main() {
         "probe" => println!("{}", probe_hardware_json()),
         "bench" => run_pipeline_bench(),
         "diloco-test" => run_diloco_demo(),
+        "diloco-coord" => {
+            let listen = args.get(2).map(|s| s.as_str()).unwrap_or("0.0.0.0:29900");
+            let expected: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
+            let dim: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(16384);
+            run_diloco_coord(listen, expected, dim);
+        }
+        "diloco-worker" => {
+            let coord = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:29900");
+            let nid = args.get(3).map(|s| s.as_str()).unwrap_or("laptop-worker");
+            let mode = args.get(4).map(|s| s.as_str()).unwrap_or("honest");
+            let dim: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(16384);
+            run_diloco_worker(coord, nid, mode, dim);
+        }
         "worker" => {
             let listen = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
             let primary = args.get(3).map(|s| s.as_str()).unwrap_or("sink");
@@ -478,7 +604,7 @@ fn main() {
             run_diloco_demo();
         }
         _ => {
-            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|all|worker <listen> <next|sink>|ring-bench <entry> <iters> <stages>|spec-bench <entry> <k_tokens> <iters> <stages>]");
+            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|diloco-coord|diloco-worker|all|worker|ring-bench|spec-bench]");
             std::process::exit(2);
         }
     }
@@ -554,6 +680,28 @@ mod tests {
             let resp = read_int8_frame(&mut client).unwrap();
             assert_eq!(resp.data.len(), 7168);
         }
+    }
+
+    #[test]
+    fn tcp_alice_diloco_codec_roundtrip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_diloco_submission(&mut s).unwrap()
+        });
+        let delta: Vec<f32> = (0..1024).map(|i| ((i as f32) * 0.02).sin() * 0.01).collect();
+        let sub = WorkerDelta {
+            node_id: "thinkpad-t480-nairobi".into(),
+            local_steps: 50,
+            delta_int8: quantize_f32_to_i8(&delta),
+        };
+        let mut c = TcpStream::connect(addr).unwrap();
+        write_diloco_submission(&mut c, &sub).unwrap();
+        let got = h.join().unwrap();
+        assert_eq!(got.node_id, "thinkpad-t480-nairobi");
+        assert_eq!(got.local_steps, 50);
+        assert_eq!(got.delta_int8.data.len(), 1024);
     }
 
     #[test]
