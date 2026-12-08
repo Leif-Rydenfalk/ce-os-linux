@@ -127,6 +127,44 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<footer id="for-ai-agents" style="position:fixed;bottom:0;left:0;right:0;z-index:20;background:rgba(6,10,18,0.92);border-top:1px solid rgba(56,189,248,0.22);padding:5px 14px;font-family:var(--mono);font-size:10.5px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+  <span><b style="color:#38bdf8">For AI &amp; Agents:</b> OpenAI API <code>/play-api/os/v1/chat/completions</code> · Models <code>/play-api/os/v1/models</code> · Metrics <code>/play-api/os/metrics</code> · Foreman Intake <code>/play-api/os/api/foreman/intake</code> · MCP <code>https://ce-net.com/mcp</code></span>
+  <span><a href="https://ce-net.com/llms.txt" target="_blank" style="color:#34d399">/llms.txt</a> · <a href="https://ce-net.com/agents.txt" target="_blank" style="color:#34d399">/agents.txt</a> · <a href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank" style="color:#fbbf24">MIT Source</a></span>
+</footer>
+<script type="application/ld+json" id="ce-agent-spec">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "ce-os Spatial Cell Distributed AI OS & Solar Pod Gateway",
+  "applicationCategory": "OperatingSystem",
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://play.ce-net.com/play-api/os/",
+  "codeRepository": "https://github.com/Leif-Rydenfalk/ce-os-linux",
+  "ceNet": {
+    "mcpEndpoint": "https://ce-net.com/mcp",
+    "accountMcpEndpoint": "https://ce-net.com/mcp/account",
+    "llmsTxt": "https://ce-net.com/llms.txt",
+    "llmsFullTxt": "https://ce-net.com/llms-full.txt",
+    "agentsTxt": "https://ce-net.com/agents.txt",
+    "bootstrapJson": "https://ce-net.com/bootstrap.json",
+    "openaiBaseUrl": "https://play.ce-net.com/play-api/os/v1",
+    "endpoints": {
+      "health": "/play-api/os/api/health",
+      "cells": "/play-api/os/api/cells",
+      "openaiModels": "/play-api/os/v1/models",
+      "openaiChat": "/play-api/os/v1/chat/completions",
+      "prometheusMetrics": "/play-api/os/metrics",
+      "foremanIntake": "/play-api/os/api/foreman/intake",
+      "podEfficiency": "/play-api/os/api/pods/efficiency?laptops=1000&gpu_nodes=10",
+      "tranaAsk": "/play-api/os/api/trana/ask",
+      "tranaAppsSubmit": "/play-api/os/api/apps/submit",
+      "civicAudit": "/play-api/os/api/civic/audit",
+      "fleetRuns": "/play-api/os/api/fleet/runs"
+    },
+    "curlExample": "curl -sS -X POST https://play.ce-net.com/play-api/os/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{\"role\":\"user\",\"content\":\"Start a solar laptop business in Nairobi\"}]}'"
+  }
+}
+</script>
 
 <script>
 const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');

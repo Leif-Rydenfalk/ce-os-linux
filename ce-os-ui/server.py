@@ -667,6 +667,23 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "jobs": jobs})
             return
 
+        if path in ("/v1/models", "/metrics"):
+            ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
+            try:
+                req = urllib.request.Request(f"http://{ollama_host}:8081{path}", method="GET")
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+            except Exception as e:
+                self.send_json({"ok": False, "error": f"pod_gateway_offline: {e}"}, 503)
+                return
+
         if path == "/api/exchange/bounties":
             conn = get_db()
             rows = [dict(r) for r in conn.execute("SELECT * FROM compute_bounties ORDER BY created_at DESC LIMIT 30").fetchall()]
@@ -822,6 +839,29 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             conn.close()
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
+
+        if path == "/v1/chat/completions":
+            ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
+            try:
+                raw_in = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://{ollama_host}:8081/v1/chat/completions",
+                    data=raw_in,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+            except Exception as e:
+                self.send_json({"ok": False, "error": f"pod_gateway_offline: {e}"}, 503)
+                return
 
         if path == "/api/ai/chat":
             prompt_txt = str(body.get("prompt") or "")

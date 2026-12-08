@@ -632,6 +632,9 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     );
     let mut ring_cache: Option<TcpStream> = None;
     let mut req_id: u64 = 0;
+    let mut tokens_verified: u64 = 0;
+    let mut foreman_routes: u64 = 0;
+    let mut last_ring_ms: f64 = 0.0;
 
     for conn in listener.incoming() {
         let mut s = match conn {
@@ -652,6 +655,20 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
 
         if method == "GET" && path == "/health" {
             write_http_json(&mut s, "200 OK", &probe_hardware_json());
+            continue;
+        }
+        if method == "GET" && path == "/metrics" {
+            let prom = format!(
+                "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n",
+                req_id, tokens_verified, foreman_routes, last_ring_ms
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                prom.len(),
+                prom
+            );
+            let _ = s.write_all(resp.as_bytes());
+            let _ = s.flush();
             continue;
         }
         if method == "GET" && path == "/v1/models" {
@@ -680,6 +697,11 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
                 forward_once(ring_entry, &pkt, &mut ring_cache)
             };
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            last_ring_ms = elapsed_ms;
+            tokens_verified += k as u64;
+            if routed {
+                foreman_routes += 1;
+            }
             match ring_res {
                 Ok(out_pkt) => {
                     let sig = fnv1a_64_f32(&dequantize_i8_to_f32(&out_pkt)[..64]);
@@ -902,7 +924,7 @@ mod tests {
 
         // Also verify SSE streaming ("stream":true) for Cursor / Continue / OpenAI SDKs!
         let mut s2 = TcpStream::connect(&addr).unwrap();
-        let p2 = "{\"model\":\"deepseek-r1-671b-nairobi\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello Kenya Solar Pod\"}]}";
+        let p2 = "{\"model\":\"deepseek-r1-671b-nairobi\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Explain Newton second law F=ma\"}]}";
         let req2 = format!(
             "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             p2.len(),
@@ -914,6 +936,15 @@ mod tests {
         assert!(out2.contains("text/event-stream"), "got: {}", out2);
         assert!(out2.contains("chat.completion.chunk"), "got: {}", out2);
         assert!(out2.contains("data: [DONE]"), "got: {}", out2);
+
+        // Verify Prometheus /metrics reflects both requests (10 tokens verified, 1 Foreman route)!
+        let mut s3 = TcpStream::connect(&addr).unwrap();
+        s3.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out3 = String::new();
+        s3.read_to_string(&mut out3).unwrap();
+        assert!(out3.contains("ce_pod_requests_total 2"), "got: {}", out3);
+        assert!(out3.contains("ce_pod_tokens_verified_total 10"), "got: {}", out3);
+        assert!(out3.contains("ce_pod_foreman_routes_total 1"), "got: {}", out3);
     }
 
     #[test]
