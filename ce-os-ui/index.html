@@ -290,6 +290,71 @@ function renderCellBody(cell) {
       </div>
     `;
   }
+  if (cell.kind === 'foreman') {
+    return `
+      <div style="font-family:var(--mono);font-size:10px;color:var(--emerald)">ALL AI SYSTEMS ROUTE BUSINESS &amp; DEAL REQUESTS TO FOREMAN (ALWAYS YES)</div>
+      <div style="display:flex;gap:5px">
+        <input id="fmBizName" placeholder="Business name (e.g. Rift Solar Studio)" style="flex:1;padding:4px 7px;font-size:11px" />
+        <input id="fmBizIdea" placeholder="What do you want to sell/build?" style="flex:1.4;padding:4px 7px;font-size:11px" />
+        <button class="primary" style="padding:4px 8px;font-size:10.5px" onclick="launchForemanBiz()">Launch Site</button>
+      </div>
+      ${(FOREMAN_REQS || []).slice(0, 4).map(r => `
+        <div class="item" style="border-color:rgba(16,185,129,0.4)">
+          <div class="item-top"><span class="tag">${r.foreman_lane}</span><span class="pass">${r.decision}</span></div>
+          <b>${r.business_name}</b>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span style="font-size:10.5px;color:var(--muted)">${r.location} · KES ${Number(r.starter_offer_kes||0).toLocaleString()}</span>
+            <a class="btn cyan" style="padding:2px 7px;font-size:10px" href="${API_BASE}/sites/${r.site_slug}" target="_blank">Open Live Site</a>
+          </div>
+        </div>
+      `).join('')}
+    `;
+  }
+  if (cell.kind === 'pods') {
+    const ps = POD_STATE || {};
+    const eff = POD_EFF || {};
+    const fl = eff.fleet || {};
+    const ke = eff.kenya_sovereign_llm_training || {};
+    const m671 = (eff.inference_benchmarks || [])[0] || {};
+    return `
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        <button class="${ps.power_mode==='solar_grid'?'primary':''}" style="padding:2px 7px;font-size:10px" onclick="setPodMode('solar_grid')">Solar+Grid</button>
+        <button class="${ps.power_mode==='kplc_blackout_battery'?'gold':''}" style="padding:2px 7px;font-size:10px" onclick="setPodMode('kplc_blackout_battery')">Simulate KPLC Blackout</button>
+        <button class="${fl.laptops===100?'cyan':''}" style="padding:2px 7px;font-size:10px" onclick="loadPodEff(100,2)">100 Laptops</button>
+        <button class="${fl.laptops===1000?'cyan':''}" style="padding:2px 7px;font-size:10px" onclick="loadPodEff(1000,10)">1,000 Laptops</button>
+      </div>
+      <div class="item" style="border-color:rgba(245,158,11,0.45)">
+        <div class="item-top"><b>${ps.pod_id || 'pod-nairobi-kilimani-01'}</b><span class="pass">${ps.avg_battery_soc_pct || 100}% BAT · ${ps.est_blackout_ride_hours || 3.4}h UPS</span></div>
+        <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">${ps.power_source || 'SOLAR+GRID'} -> ${ps.scheduler_action || 'LIVE'}</div>
+        <div style="font-size:10.5px;color:var(--muted)">671B Inference: ${ps.inference_671b_active?'ONLINE':'OFF'} · ALICE Training: ${ps.alice_diloco_training_active?'ONLINE':'SHED FOR BATTERY'} · CAD: ${ps.chassis_cad || 'pods/solar_pod_100.scad'}</div>
+      </div>
+      <div class="item">
+        <div class="item-top"><span class="tag">${(fl.laptops||100).toLocaleString()} LAPTOPS + ${fl.gpu_draft_anchor_nodes||2} DRAFT GPUs</span><span>$${(fl.estimated_capex_usd||0).toLocaleString()} capex</span></div>
+        <b>671B MoE: ${m671.aggregate_cluster_tok_s_optimized || '?'} agg tok/s (${m671.parallel_rings || '?'} rings · ${m671.with_gpu_spec_draft_tok_s_per_ring || '?'} tok/s/ring)</b>
+        <div style="font-size:10.5px;color:var(--cyan)">Kenya Model: ${ke.recommended_kenya_model || 'Kenya-MoE-14B-A2B'} (~${ke.est_days_50b_tokens_14b_a2b || '?'}d for 50B tokens)</div>
+      </div>
+    `;
+  }
+  if (cell.kind === 'trana') {
+    return `
+      <div style="display:flex;gap:5px">
+        <input id="tranaGoal" placeholder="trana.ask: What do you want to achieve?" style="flex:1;padding:4px 7px;font-size:11px" />
+        <button class="cyan" style="padding:4px 8px;font-size:10.5px" onclick="askTrana()">Ask</button>
+      </div>
+      <div class="item"><div class="item-top"><span class="tag">TRANA SPACES (${(TRANA_SPACES||[]).length})</span><span class="pass">ALICE REWARDS: KES ${(ALICE_PAID||0).toLocaleString()}</span></div>
+        ${(TRANA_SPACES||[]).slice(0,2).map(s => `<div style="font-size:11px">• <b>${s.slug}</b>: ${s.goal.slice(0,55)}</div>`).join('')}
+      </div>
+      <div class="item"><div class="item-top"><span class="tag">TRANA.APPS (99% · html.review)</span><span>CIVIC AUDIT: ${AUDIT_FLAGS} flags</span></div>
+        ${(TRANA_APPS||[]).slice(0,2).map(a => `<div style="display:flex;justify-content:space-between;font-size:11px"><span>${a.title} (${a.review_status})</span><a class="btn primary" style="padding:1px 6px;font-size:9.5px" href="${API_BASE}/apps/${a.id}" target="_blank">Run</a></div>`).join('')}
+      </div>
+      <div class="item"><div class="item-top"><span class="tag">BODA 99% (${(LOGISTICS||[]).length})</span><span>COMPUTE EXCHANGE (${(BOUNTIES||[]).length})</span></div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">
+          <button class="gold" style="padding:2px 7px;font-size:10px" onclick="dispatchBoda()">Dispatch Boda 99%</button>
+          <button class="primary" style="padding:2px 7px;font-size:10px" onclick="claimFirstBounty()">Claim USD->KES Bounty</button>
+        </div>
+      </div>
+    `;
+  }
   let note = '';
   try { note = JSON.parse(cell.payload_json || '{}').note || ''; } catch (_) {}
   return `<div class="item"><div class="item-top"><span class="tag">${cell.kind}</span><span>PERSISTED IN STATE.STORE</span></div><b>${cell.title}</b><div style="color:var(--muted)">${note || cell.subtitle}</div></div>`;
@@ -402,21 +467,63 @@ $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)
 $('cellSearch').oninput = renderCanvas;
 window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
 
-let DC_PLAN = null;
+let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [];
 window.loadDcPlan = async (n) => {
   const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');
   if (r.ok) { DC_PLAN = r.plan; renderCanvas(); toast(`Datacenter sized for ${n.toLocaleString()} laptops -> ${r.plan.biggest_runnable_llm.name}`); }
 };
+window.launchForemanBiz = async () => {
+  const business_name = ($('fmBizName')?.value || '').trim() || 'Nairobi Open Venture';
+  const idea = ($('fmBizIdea')?.value || '').trim() || 'Local AI-powered business routed to Foreman';
+  const r = await api('/api/foreman/intake', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ business_name, idea, founder_name: 'Nairobi Founder', location: 'Nairobi, Kenya' }) });
+  if (r.ok) { toast(`Routed to ${r.foreman_lane}! Live site ready at /${r.site_path}`); await refreshAll(); }
+};
+window.setPodMode = async (mode) => {
+  const r = await api('/api/pods/state?mode=' + mode + '&laptops=100');
+  if (r.ok) { POD_STATE = r; renderCanvas(); toast(`Pod mode -> ${r.scheduler_action}`); }
+};
+window.loadPodEff = async (n, g) => {
+  const r = await api('/api/pods/efficiency?laptops=' + n + '&gpu_nodes=' + g);
+  if (r.ok) { POD_EFF = r.analysis; renderCanvas(); toast(`Benchmarked ${n.toLocaleString()} laptops + ${g} draft GPUs`); }
+};
+window.askTrana = async () => {
+  const goal = ($('tranaGoal')?.value || '').trim(); if (!goal) return;
+  const r = await api('/api/trana/ask', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ goal, owner: 'Nairobi Builder', category: 'business' }) });
+  if (r.ok) { toast(`Trana space created (${r.slug})${r.routed_to_foreman ? ' + routed to Foreman!' : ''}`); await refreshAll(); }
+};
+window.dispatchBoda = async () => {
+  const r = await api('/api/logistics/dispatch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'boda-parcel', origin: 'Westlands', destination: 'Kilimani', fare_kes: 350 }) });
+  if (r.ok) { toast(`Boda dispatched! Driver keeps KES ${r.driver_payout_kes} (99%) · QR #${r.qr_checkpoint_hash.slice(0,8)}`); await refreshAll(); }
+};
+window.claimFirstBounty = async () => {
+  const open = (BOUNTIES || []).find(b => b.status === 'open') || (BOUNTIES || [])[0];
+  if (!open) return;
+  const r = await api('/api/exchange/claim', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ bounty_id: open.id, pod_id: 'pod-nairobi-kilimani-01' }) });
+  if (r.ok) { toast(`Settled global bounty -> KES ${r.pod_owner_payout_kes.toLocaleString()} M-Pesa payout!`); await refreshAll(); }
+};
 
 async function refreshAll() {
-  const [h, c, m, cv, f, fl, dc] = await Promise.all([
+  const [h, c, m, cv, f, fl, dc, fm, ps, pe, ts, ta, ar, ca, lg, ex] = await Promise.all([
     api('/api/health'), api('/api/cells'), api('/api/market/listings'),
     api('/api/civic/projects'), api('/api/factory/state'), api('/api/fleet/runs'),
-    api('/api/datacenter/plan?laptops=100&ram_gb=16')
+    api('/api/datacenter/plan?laptops=100&ram_gb=16'),
+    api('/api/foreman/requests'), api('/api/pods/state?mode=solar_grid&laptops=100'),
+    api('/api/pods/efficiency?laptops=100&gpu_nodes=2'),
+    api('/api/trana/spaces'), api('/api/apps'), api('/api/alice/rewards'),
+    api('/api/civic/audit'), api('/api/logistics/jobs'), api('/api/exchange/bounties')
   ]);
   HEALTH = h; CELLS = c.cells || []; LINKS = c.links || [];
   MARKET = m.listings || []; CIVIC = cv.projects || []; FACTORY = f; FLEET = fl.runs || [];
   if (dc && dc.plan) DC_PLAN = dc.plan;
+  FOREMAN_REQS = (fm && fm.requests) || [];
+  if (ps && ps.ok) POD_STATE = ps;
+  if (pe && pe.analysis) POD_EFF = pe.analysis;
+  TRANA_SPACES = (ts && ts.spaces) || [];
+  TRANA_APPS = (ta && ta.apps) || [];
+  ALICE_PAID = (ar && ar.total_paid_kes) || 0;
+  AUDIT_FLAGS = (ca && ca.flagged_count) || 0;
+  LOGISTICS = (lg && lg.jobs) || [];
+  BOUNTIES = (ex && ex.bounties) || [];
   $('pPassport').textContent = `${h.passport_short} · GRADE ${h.grade}`;
   $('pHw').innerHTML = `<b>${h.hostname}</b> · ${h.cpu_cores}c · ${(h.ram_total_mb/1024).toFixed(1)}GB`;
   $('pLlm').textContent = `AI: ${h.llm_backend}`;

@@ -30,6 +30,17 @@ import urllib.request
 PORT = int(os.environ.get("CE_OS_PORT", "8080"))
 HOST = os.environ.get("CE_OS_HOST", "0.0.0.0")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(BASE_DIR, ".."))
+for _sub in ("cells", "foreman_bridge", "pods", "laptop", "datacenter"):
+    _p = os.path.join(REPO_ROOT, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import ecosystem as eco  # type: ignore
+import router as foreman_router  # type: ignore
+import pod_controller  # type: ignore
+import ce_laptop_setup  # type: ignore
+
 DATA_DIR = os.environ.get("CE_OS_DATA", os.path.join(BASE_DIR, "data"))
 DB_PATH = os.path.join(DATA_DIR, "ce_os.db")
 START_TS = time.time()
@@ -169,13 +180,29 @@ def init_db():
         ]
         c.executemany("INSERT INTO cell_links VALUES (?,?,?,?,?)", seed_links)
 
-    # Ensure Datacenter cell exists even on upgraded databases
+    # Ensure Datacenter, Foreman, Solar Pods & Trana/Ecosystem cells exist even on upgraded databases
     c.execute(
         "INSERT OR IGNORE INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("cell_datacenter", "cell://nairobi/dc.cluster-llm", "datacenter", "Laptop Datacenter & ALICE Swarm", "100 -> 10,000 Refurbished Laptops · DeepSeek-R1 671B MoE + DiLoCo", "#c084fc", 668, 700, 618, 210, "{}", now),
+        ("cell_datacenter", "cell://nairobi/dc.cluster-llm", "datacenter", "Laptop Datacenter & ALICE Swarm", "100 -> 10,000 Refurbished Laptops · DeepSeek-R1 671B MoE + DiLoCo", "#c084fc", 668, 700, 618, 220, "{}", now),
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cell_foreman", "cell://nairobi/foreman.intake", "foreman", "Foreman Business & Site Builder", "Start a Business -> Auto-Route to Foreman + Instant Live Storefront + Deal Closing", "#10b981", 24, 945, 420, 310, "{}", now),
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cell_pods", "cell://nairobi/pods.solar-dc", "pods", "Zero-UPS Solar Micro-DC Pods", "100 Salvaged Motherboards · Built-In Battery UPS · OpenSCAD CAD · 100/1000x Efficiency", "#f59e0b", 468, 945, 405, 310, "{}", now),
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cell_trana", "cell://nairobi/trana.ecosystem", "trana", "Trana Goals, Apps & 10-Idea Mesh", "trana.ask · html.review 99% App Store · Civic Audit · Boda 99% · Compute Exchange", "#38bdf8", 896, 945, 390, 310, "{}", now),
     )
     c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_7", "cell_datacenter", "cell_ai", "shards_671b_moe_llm", now))
     c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_8", "cell_datacenter", "cell_fleet", "runs_alice_diloco", now))
+    c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_9", "cell_ai", "cell_foreman", "routes_business_leads", now))
+    c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_10", "cell_trana", "cell_foreman", "closes_deals_and_sites", now))
+    c.execute("INSERT OR IGNORE INTO cell_links VALUES (?,?,?,?,?)", ("lnk_11", "cell_pods", "cell_datacenter", "hosts_100_laptop_pods", now))
+    eco.init_ecosystem_tables(conn)
 
     if c.execute("SELECT COUNT(*) FROM fleet_runs").fetchone()[0] == 0:
         seed_runs = [
@@ -526,6 +553,127 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "parts": parts, "units": units, "auto_matches": matches})
             return
 
+        # --- Raw AI Laptop Provisioning Profile ---
+        if path == "/api/laptop/profile":
+            self.send_json(ce_laptop_setup.profile_raw_laptop())
+            return
+
+        # --- Live Generated Entrepreneur Storefronts (/sites/<slug>) ---
+        if path.startswith("/sites/"):
+            slug = path[len("/sites/"):].strip("/")
+            conn = get_db()
+            row = conn.execute("SELECT site_html FROM foreman_requests WHERE site_slug=? ORDER BY created_at DESC LIMIT 1", (slug,)).fetchone()
+            conn.close()
+            if not row:
+                self.send_json({"ok": False, "error": "site_not_found", "slug": slug}, 404)
+                return
+            raw = row["site_html"].encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        # --- Sandboxed Trana Mini-Apps (/apps/<id>) ---
+        if path.startswith("/apps/"):
+            aid = path[len("/apps/"):].strip("/")
+            conn = get_db()
+            row = conn.execute("SELECT html_content, csp_header FROM trana_mini_apps WHERE id=?", (aid,)).fetchone()
+            conn.close()
+            if not row:
+                self.send_json({"ok": False, "error": "app_not_found"}, 404)
+                return
+            raw = row["html_content"].encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", row["csp_header"])
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        # --- Foreman Business Intake & Generated Sites ---
+        if path == "/api/foreman/requests":
+            conn = get_db()
+            rows = [dict(r) for r in conn.execute("SELECT id,business_name,founder_name,location,contact,idea,source_cell,foreman_lane,opportunity_kind,starter_offer_kes,decision,site_slug,playbook_json,status,created_at FROM foreman_requests ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "requests": rows})
+            return
+
+        # --- Idea 3: Solar Micro-Datacenter Pods & Efficiency Calculator ---
+        if path == "/api/pods/state":
+            mode = (qs.get("mode") or ["solar_grid"])[0]
+            n = int((qs.get("laptops") or ["100"])[0])
+            self.send_json(pod_controller.simulate_pod_state(mode, n))
+            return
+
+        if path == "/api/pods/efficiency":
+            n = int((qs.get("laptops") or ["100"])[0])
+            ram = float((qs.get("ram_gb") or ["16"])[0])
+            gpus = int((qs.get("gpu_nodes") or ["2"])[0])
+            quant = (qs.get("quant") or ["Q4_K_M"])[0]
+            self.send_json({"ok": True, "analysis": pod_controller.analyze_dc_efficiency(n, ram, gpus, quant)})
+            return
+
+        # --- Idea 1, 2, 5, 6, 7, 8, 9, 10 GET Endpoints ---
+        if path == "/api/trana/spaces":
+            conn = get_db()
+            rows = [dict(r) for r in conn.execute("SELECT * FROM trana_spaces ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "spaces": rows})
+            return
+
+        if path == "/api/apps":
+            conn = get_db()
+            rows = [dict(r) for r in conn.execute("SELECT id,space_slug,title,author,price_kes,review_status,review_notes,installs,created_at FROM trana_mini_apps ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "apps": rows})
+            return
+
+        if path == "/api/alice/rewards":
+            conn = get_db()
+            rows = [dict(r) for r in conn.execute("SELECT * FROM alice_rewards ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "rewards": rows, "total_paid_kes": sum(r["payout_kes"] for r in rows)})
+            return
+
+        if path == "/api/civic/audit":
+            conn = get_db()
+            res = eco.run_civic_audit(conn)
+            conn.close()
+            self.send_json(res)
+            return
+
+        if path == "/api/factory/federation":
+            conn = get_db()
+            shops = [dict(r) for r in conn.execute("SELECT * FROM federated_shops ORDER BY city, shop_name").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "shops": shops, "total_teardown_clips": sum(s["teardown_clips"] for s in shops)})
+            return
+
+        if path == "/api/schools/kits":
+            conn = get_db()
+            kits = [dict(r) for r in conn.execute("SELECT * FROM school_kits ORDER BY created_at DESC").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "kits": kits})
+            return
+
+        if path == "/api/logistics/jobs":
+            conn = get_db()
+            jobs = [dict(r) for r in conn.execute("SELECT * FROM logistics_jobs ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "jobs": jobs})
+            return
+
+        if path == "/api/exchange/bounties":
+            conn = get_db()
+            rows = [dict(r) for r in conn.execute("SELECT * FROM compute_bounties ORDER BY created_at DESC LIMIT 30").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "bounties": rows})
+            return
+
         self.send_json({"ok": False, "error": "not_found"}, 404)
 
     def do_POST(self):
@@ -676,7 +824,180 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/ai/chat":
-            self.send_json(query_local_llm(body.get("prompt", ""), body.get("mode", "general")))
+            prompt_txt = str(body.get("prompt") or "")
+            mode = str(body.get("mode") or "general")
+            res = query_local_llm(prompt_txt, mode)
+            # Core rule: ALL AI systems automatically route business/customer/site/deal requests to Foreman!
+            if mode == "business" or foreman_router.is_business_intent(prompt_txt):
+                conn = get_db()
+                fm = eco.submit_foreman_intake(
+                    conn,
+                    {
+                        "business_name": str(body.get("business_name") or f"Venture: {prompt_txt[:34]}"),
+                        "founder_name": str(body.get("founder_name") or "ce-os User"),
+                        "location": str(body.get("location") or "Nairobi, Kenya"),
+                        "idea": prompt_txt,
+                        "source_cell": "cell://nairobi/ai.local-agent",
+                    },
+                    DATA_DIR,
+                )
+                conn.close()
+                res["routed_to_foreman"] = True
+                res["foreman_ticket"] = fm
+                res["reply"] = (
+                    res.get("reply", "")
+                    + f"\n\n[ROUTED TO FOREMAN -> {fm['foreman_lane']} | {fm['decision']}]\n"
+                    + f"- Live Storefront Generated: /{fm['site_path']}\n"
+                    + f"- Ticket ID: {fm['ticket_id']} | Starter Offer: KES {fm['starter_offer_kes']:,} (99% payout)"
+                )
+            else:
+                res["routed_to_foreman"] = False
+            self.send_json(res)
+            return
+
+        # --- Foreman Business Intake + Instant Storefront Site Generator ---
+        if path == "/api/foreman/intake":
+            conn = get_db()
+            res = eco.submit_foreman_intake(conn, body, DATA_DIR)
+            conn.close()
+            self.send_json(res)
+            return
+
+        # --- Idea 1: trana.nairobi Goal -> Space + Auto-Foreman Route ---
+        if path == "/api/trana/ask":
+            goal = str(body.get("goal") or "").strip()
+            owner = str(body.get("owner") or "Nairobi Citizen").strip()
+            cat = str(body.get("category") or "business").strip()
+            escrow = max(0, int(body.get("escrow_kes") or 0))
+            if not goal:
+                self.send_json({"ok": False, "error": "goal_required"}, 400)
+                return
+            slug = foreman_router.make_slug(goal, now)
+            tid = f"trn_{now}_{hashlib.sha256(goal.encode()).hexdigest()[:6]}"
+            conn = get_db()
+            fm_ticket = None
+            if cat == "business" or foreman_router.is_business_intent(goal):
+                fm_ticket = eco.submit_foreman_intake(
+                    conn, {"business_name": goal[:40], "founder_name": owner, "idea": goal, "source_cell": f"cell://nairobi/trana.{slug}"}, DATA_DIR
+                )
+            conn.execute(
+                "INSERT INTO trana_spaces VALUES (?,?,?,?,?,?,?,?,?)",
+                (tid, slug, goal, owner, cat, escrow, fm_ticket["ticket_id"] if fm_ticket else "", "active", now),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": tid, "slug": slug, "routed_to_foreman": fm_ticket is not None, "foreman_ticket": fm_ticket})
+            return
+
+        # --- Idea 2: ALICE Overnight DiLoCo Round + Poison-Gate + M-Pesa Rewards ---
+        if path == "/api/alice/round":
+            conn = get_db()
+            res = eco.submit_alice_overnight_round(conn, body)
+            conn.close()
+            self.send_json(res, 200 if res.get("ok") else 400)
+            return
+
+        # --- Idea 4: ALICE Speculative-Edge Draft + Rack Verify ---
+        if path == "/api/speculative/infer":
+            conn = get_db()
+            res = eco.run_speculative_edge_infer(conn, body, DATA_DIR)
+            conn.close()
+            self.send_json(res)
+            return
+
+        # --- Idea 5: trana.apps Submit with Real html.review Security Gate ---
+        if path == "/api/apps/submit":
+            title = str(body.get("title") or "").strip()
+            space = str(body.get("space_slug") or "nairobi-commerce").strip()
+            author = str(body.get("author") or "Nairobi Dev").strip()
+            price = max(0, int(body.get("price_kes") or 0))
+            html_src = str(body.get("html") or "")
+            rev = eco.review_mini_app_html(html_src)
+            if not rev["passed"]:
+                self.send_json({"ok": False, "error": "html_review_refused", "violations": rev["violations"]}, 400)
+                return
+            aid = f"app_{now}_{hashlib.sha256((title + author).encode()).hexdigest()[:6]}"
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO trana_mini_apps VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (aid, space, title or "Mini App", author, price, html_src, rev["csp"], "PASS", "0 security violations", 1, now),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": aid, "app_path": f"apps/{aid}", "review": "PASS", "csp": rev["csp"]})
+            return
+
+        # --- Idea 7: Cross-Shop Federated Factory Part Transfer ---
+        if path == "/api/factory/federation/match":
+            chassis = str(body.get("chassis") or "ThinkPad T480")
+            part = str(body.get("part_type") or "IPS-1080p-LCD")
+            conn = get_db()
+            row = conn.execute("SELECT * FROM federated_shops WHERE chassis=? AND part_type=? AND qty > 0 ORDER BY qty DESC LIMIT 1", (chassis, part)).fetchone()
+            if not row:
+                conn.close()
+                self.send_json({"ok": False, "error": "no_federated_part_found"}, 404)
+                return
+            conn.execute("UPDATE federated_shops SET qty = qty - 1, teardown_clips = teardown_clips + 1 WHERE id=?", (row["id"],))
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "matched_shop": row["shop_name"], "city": row["city"], "chassis": chassis, "part_type": part, "remaining_qty": row["qty"] - 1})
+            return
+
+        # --- Idea 8: Provision 20-Laptop School-in-a-Box Kit ---
+        if path == "/api/schools/kits":
+            sname = str(body.get("school_name") or "Nairobi Community STEM High").strip()
+            county = str(body.get("county") or "Nairobi").strip()
+            laptops = max(5, int(body.get("laptops") or 20))
+            pooled = laptops * 16
+            model = "DeepSeek-R1-671B-IQ2 / Qwen3-235B-A22B" if pooled >= 256 else "Qwen3-30B-A3B"
+            kid = f"kit_{now}_{hashlib.sha256(sname.encode()).hexdigest()[:6]}"
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO school_kits VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (kid, sname, county, laptops, pooled, model, "Kiwix Wikipedia · Khan STEM · KCSE Past Papers · Offline Coding", "civ_school_01", "provisioned", now),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": kid, "school_name": sname, "laptops": laptops, "pooled_ram_gb": pooled, "cluster_model": model})
+            return
+
+        # --- Idea 9: 1%-Fee Boda/Parcel/SGR Logistics Dispatch ---
+        if path == "/api/logistics/dispatch":
+            kind = str(body.get("kind") or "boda-parcel")
+            orig = str(body.get("origin") or "CBD, Nairobi")
+            dest = str(body.get("destination") or "Kilimani, Nairobi")
+            fare = max(50, int(body.get("fare_kes") or 350))
+            fee = max(1, int(round(fare * 0.01)))
+            payout = fare - fee
+            rider = str(body.get("rider_name") or "Verified Nairobi Co-op Rider")
+            jid = f"log_{now}_{hashlib.sha256((orig + dest).encode()).hexdigest()[:6]}"
+            qr_h = hashlib.sha256(f"{jid}|{orig}|{dest}|{fare}|{now}".encode()).hexdigest()[:16]
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO logistics_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (jid, kind, orig, dest, fare, payout, fee, rider, qr_h, "escrow_dispatched", now),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "id": jid, "fare_kes": fare, "driver_payout_kes": payout, "network_fee_kes": fee, "qr_checkpoint_hash": qr_h})
+            return
+
+        # --- Idea 10: Global USD -> KES Compute Exchange Claim & Settle ---
+        if path == "/api/exchange/claim":
+            bid = str(body.get("bounty_id") or "").strip()
+            pod = str(body.get("pod_id") or "pod-nairobi-kilimani-01").strip()
+            conn = get_db()
+            row = conn.execute("SELECT * FROM compute_bounties WHERE id=?", (bid,)).fetchone()
+            if not row:
+                conn.close()
+                self.send_json({"ok": False, "error": "bounty_not_found"}, 404)
+                return
+            proof = hashlib.sha256(f"{bid}|{pod}|{now}".encode()).hexdigest()[:20]
+            owner_kes = int(round(int(row["payout_kes"]) * 0.95))
+            conn.execute("UPDATE compute_bounties SET assigned_pod=?, proof_sha256=?, status='settled_mpesa' WHERE id=?", (pod, proof, bid))
+            conn.commit()
+            conn.close()
+            self.send_json({"ok": True, "bounty_id": bid, "pod_id": pod, "proof_sha256": proof, "pod_owner_payout_kes": owner_kes, "status": "settled_mpesa"})
             return
 
         self.send_json({"ok": False, "error": "not_found"}, 404)

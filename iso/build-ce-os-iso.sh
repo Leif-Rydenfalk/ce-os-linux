@@ -32,7 +32,11 @@ mkdir -p "$WORK_DIR/rootfs/opt/ce-os" "$WORK_DIR/rootfs/boot" "$WORK_DIR/rootfs/
 cp -a "$ROOT_DIR/ce-os-ui" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/installer" "$WORK_DIR/rootfs/opt/ce-os/"
 cp -a "$ROOT_DIR/datacenter" "$WORK_DIR/rootfs/opt/ce-os/"
-chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py"
+cp -a "$ROOT_DIR/laptop" "$WORK_DIR/rootfs/opt/ce-os/"
+cp -a "$ROOT_DIR/foreman_bridge" "$WORK_DIR/rootfs/opt/ce-os/"
+cp -a "$ROOT_DIR/pods" "$WORK_DIR/rootfs/opt/ce-os/"
+cp -a "$ROOT_DIR/cells" "$WORK_DIR/rootfs/opt/ce-os/"
+chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py" "$WORK_DIR/rootfs/opt/ce-os/laptop/ce_laptop_setup.py"
 cp "$KERNEL_SRC" "$WORK_DIR/rootfs/boot/vmlinuz"
 cp "$KERNEL_SRC" "$OUT_DIR/vmlinuz"
 

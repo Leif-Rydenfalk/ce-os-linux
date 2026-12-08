@@ -18,6 +18,9 @@ Every program, document, and service is a draggable, zoomable, linkable **Cell**
 - `cell://nairobi/edu.schools` — 20-Laptop Offline School STEM Lab Hub
 - `cell://nairobi/mesh.fleet` — Real Multi-Node Container / QEMU / Hetzner Fleet Test Matrix
 - `cell://nairobi/dc.cluster-llm` — 100 → 10,000 Laptop Datacenter & ALICE LLM Swarm Planner
+- `cell://nairobi/foreman.intake` — Universal Foreman Business Intake, Instant Live Storefront Site Generator (`/sites/<slug>`) & Deal-Closing Router (all AI systems auto-route business requests!)
+- `cell://nairobi/pods.solar-dc` — Zero-UPS 100-Laptop Solar Micro-Datacenter Pod Controller + OpenSCAD 3D CAD (`pods/solar_pod_100.scad`) + KPLC Blackout Battery Ride-Through
+- `cell://nairobi/trana.ecosystem` — `trana.nairobi` Goals, `trana.apps` Zero-Tax `html.review` Sandboxed App Store, ALICE Rewards, Civic Auditor, Federated Micro-Factory, Boda 99% Logistics & Global Compute Exchange
 - `cell://global/apps.flagships` — Emberwild 3D (`play.ce-net.com`) & Harmony DAW (`music.ce-net.com`)
 - **`+ Spawn Cell`** & **`⌘K` Search** — Create & wire new custom Cells on the fly!
 
@@ -27,19 +30,25 @@ Every program, document, and service is a draggable, zoomable, linkable **Cell**
 python3 ce-os-ui/server.py
 # -> Open http://127.0.0.1:8080
 
-# Size a 100 or 10,000 laptop datacenter & biggest runnable open-weights LLM
-python3 datacenter/cluster_llm.py plan 100 16
-python3 datacenter/cluster_llm.py plan 10000 16
+# Profile a raw refurbished laptop & auto-select offline LLM tier + Foreman binding
+python3 laptop/ce_laptop_setup.py
 
-# Run 3-node Docker mesh & 5-node Datacenter Chaos + ALICE DiLoCo tests
+# Benchmark 100 vs 1,000 laptop datacenter LLM inference & Kenya-MoE distributed training
+python3 pods/pod_controller.py 100 2
+python3 pods/pod_controller.py 1000 10
+
+# Run full mesh tests (3-node containers, 5-node datacenter chaos + ALICE, and all 10 ideas + Foreman)
 bash bench/test-containers.sh
 bash bench/test-datacenter-cluster.sh
+bash bench/test-ecosystem-mesh.sh
 
 # Build bootable x86_64 ISO & test on emulated old laptop (Live -> Install -> Cold Disk Boot)
 bash iso/build-ce-os-iso.sh && bash bench/test-old-laptop-qemu.sh
 ```
 
-## Documentation & Blueprints
+## Documentation, CAD & Blueprints
+- [100-Laptop vs 1,000-Laptop Datacenter Performance, Efficiency & Training Kenya's Biggest LLM](docs/LAPTOP-DATACENTER-PERFORMANCE-AND-KENYA-LLM.md)
+- [Parametric 100-Laptop Zero-UPS Solar Micro-Datacenter Pod 3D CAD (OpenSCAD)](pods/solar_pod_100.scad)
 - [Real Hardware, Container, QEMU & Ephemeral Hetzner Benchmarks](docs/QEMU-OLD-LAPTOP-BENCHMARK.md)
 - [Nairobi Launch Trip, 100 → 10,000 Laptop Datacenter LLM Sizing & 10 Agentic / Trana / ALICE Ideas](docs/KENYA-TRIP-DATACENTER-AND-10-IDEAS.md)
 - [Nairobi Open-Source Container-to-Community Laptop Factory Plan](docs/NAIROBI-CIVILIZATION-PLAN.md)
