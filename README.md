@@ -35,9 +35,12 @@ python3 laptop/ce_laptop_setup.py
 # Or 1-command full raw laptop setup (systemd + Foreman uplink + Hardware Passport)
 bash laptop/flash-raw-laptop.sh
 
-# Build & benchmark the zero-dependency Rust Solar Pod runtime (INT8 671B pipeline compressor + ALICE DiLoCo gate)
+# Build & benchmark the zero-dependency Rust Solar Pod runtime (INT8 671B pipeline compressor + TCP ring + ALICE DiLoCo gate)
 cargo test --manifest-path pods/ce-pod-node-rs/Cargo.toml --release
 cargo run --manifest-path pods/ce-pod-node-rs/Cargo.toml --release -- all
+
+# Join any refurbished laptop to a Nairobi Solar Pod coordinator & TCP pipeline ring in 1 command
+bash laptop/join-pod.sh http://<pod-coordinator-ip>:8090
 
 # Benchmark 100 vs 1,000 laptop datacenter LLM inference & Kenya-MoE distributed training
 python3 pods/pod_controller.py 100 2
