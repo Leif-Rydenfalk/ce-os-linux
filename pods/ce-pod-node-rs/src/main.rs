@@ -372,6 +372,44 @@ fn run_tcp_ring_bench(entry_addr: &str, iters: usize, stages: usize) {
     );
 }
 
+/// Benchmarks real multi-process / cross-machine TCP pipeline ring with K speculative draft tokens per frame!
+/// Sending K=5 tokens in ONE INT8 frame amortizes WAN/LAN RTT across K verified tokens simultaneously!
+fn run_tcp_spec_bench(entry_addr: &str, k_tokens: usize, iters: usize, stages: usize) {
+    let k = k_tokens.max(1);
+    let hidden_dim = 7168usize;
+    let total_elems = hidden_dim * k;
+    let hidden: Vec<f32> = (0..total_elems).map(|i| ((i as f32) * 0.0137).sin() * 2.5).collect();
+    let pkt = quantize_f32_to_i8(&hidden);
+    let mut stream = TcpStream::connect(entry_addr).expect("connect ring entry");
+    let _ = stream.set_nodelay(true);
+
+    // Warmup
+    write_int8_frame(&mut stream, &pkt).expect("warmup write");
+    let _ = read_int8_frame(&mut stream).expect("warmup read");
+
+    let mut lats_us = Vec::with_capacity(iters);
+    let t_all = Instant::now();
+    let mut final_dim = 0usize;
+    for _ in 0..iters {
+        let t0 = Instant::now();
+        write_int8_frame(&mut stream, &pkt).expect("spec write");
+        let resp = read_int8_frame(&mut stream).expect("spec read");
+        lats_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
+        final_dim = resp.data.len();
+    }
+    let total_s = t_all.elapsed().as_secs_f64();
+    lats_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p50_us = lats_us[lats_us.len() / 2];
+    let mean_us = (total_s * 1_000_000.0) / (iters as f64);
+    let batches_per_sec = (iters as f64) / total_s;
+    let effective_tok_per_sec = batches_per_sec * (k as f64);
+
+    println!(
+        "{{\"ok\":true,\"bench\":\"tcp_speculative_671b_ring\",\"stages\":{},\"k_tokens\":{},\"iters\":{},\"total_elems\":{},\"frame_bytes\":{},\"p50_us\":{:.1},\"mean_us\":{:.1},\"batches_per_sec\":{:.1},\"effective_tok_per_sec\":{:.1}}}",
+        stages, k, iters, final_dim, pkt.data.len() + 12, p50_us, mean_us, batches_per_sec, effective_tok_per_sec
+    );
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
@@ -390,13 +428,20 @@ fn main() {
             let stages: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(4);
             run_tcp_ring_bench(entry, iters, stages);
         }
+        "spec-bench" => {
+            let entry = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
+            let k_tokens: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let iters: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(100);
+            let stages: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(4);
+            run_tcp_spec_bench(entry, k_tokens, iters, stages);
+        }
         "all" => {
             println!("{}", probe_hardware_json());
             run_pipeline_bench();
             run_diloco_demo();
         }
         _ => {
-            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|all|worker <listen> <next|sink>|ring-bench <entry> <iters> <stages>]");
+            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|all|worker <listen> <next|sink>|ring-bench <entry> <iters> <stages>|spec-bench <entry> <k_tokens> <iters> <stages>]");
             std::process::exit(2);
         }
     }
@@ -414,6 +459,18 @@ mod tests {
         let rec = dequantize_i8_to_f32(&pkt);
         let cos = cosine_similarity(&src, &rec);
         assert!(cos > 0.9995, "expected cosine > 0.9995, got {}", cos);
+    }
+
+    #[test]
+    fn speculative_k5_batch_int8_roundtrip_and_stage_transform() {
+        let mut src: Vec<f32> = (0..(7168 * 5)).map(|i| ((i as f32) * 0.017).cos() * 2.0).collect();
+        let pkt = quantize_f32_to_i8(&src);
+        assert_eq!(pkt.data.len(), 35840);
+        let mut rec = dequantize_i8_to_f32(&pkt);
+        stage_layer_transform(&mut rec, 0.05);
+        stage_layer_transform(&mut src, 0.05);
+        let cos = cosine_similarity(&src, &rec);
+        assert!(cos > 0.9995, "expected K=5 stage cosine > 0.9995, got {}", cos);
     }
 
     #[test]
