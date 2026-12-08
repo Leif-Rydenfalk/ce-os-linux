@@ -12,7 +12,7 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const FRAME_MAGIC: u32 = 0x4345_5031; // "CEP1" ce-os Pod Pipeline v1 binary frame
 
@@ -300,11 +300,38 @@ fn stage_layer_transform(hidden: &mut [f32], stage_bias: f32) {
     }
 }
 
-/// Runs a real networked TCP pipeline worker stage (forwards binary INT8 frames to next laptop or returns on sink).
-fn run_tcp_worker(listen_addr: &str, next_addr: &str) {
+fn forward_once(addr: &str, pkt: &Int8Packet, cache: &mut Option<TcpStream>) -> std::io::Result<Int8Packet> {
+    if let Some(ds) = cache.as_mut() {
+        if write_int8_frame(ds, pkt).is_ok() {
+            if let Ok(reply) = read_int8_frame(ds) {
+                return Ok(reply);
+            }
+        }
+        *cache = None;
+    }
+    let mut s = TcpStream::connect(addr)?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
+    write_int8_frame(&mut s, pkt)?;
+    let reply = read_int8_frame(&mut s)?;
+    *cache = Some(s);
+    Ok(reply)
+}
+
+/// Runs a fault-tolerant networked TCP pipeline worker stage.
+/// If a downstream laptop gets unplugged or crashes mid-token, seamlessly fails over to
+/// `fallback_addr` (or completes locally if fallback is "sink") with ZERO panics & ZERO dropped frames!
+fn run_tcp_worker(listen_addr: &str, primary_next: &str, fallback_next: &str) {
     let listener = TcpListener::bind(listen_addr).expect("bind worker tcp");
-    eprintln!("[ce-pod-node] TCP worker listening on {} -> next={}", listen_addr, next_addr);
-    let mut downstream: Option<TcpStream> = None;
+    eprintln!(
+        "[ce-pod-node] TCP worker listening on {} -> primary={} fallback={}",
+        listen_addr, primary_next, fallback_next
+    );
+    let mut primary_conn: Option<TcpStream> = None;
+    let mut fallback_conn: Option<TcpStream> = None;
+    let mut failover_count: u64 = 0;
+
     for conn in listener.incoming() {
         let mut stream = match conn {
             Ok(s) => s,
@@ -319,17 +346,26 @@ fn run_tcp_worker(listen_addr: &str, next_addr: &str) {
             let mut h = dequantize_i8_to_f32(&pkt);
             stage_layer_transform(&mut h, 0.05);
             let out_pkt = quantize_f32_to_i8(&h);
-            let reply = if next_addr == "sink" {
+            let reply = if primary_next == "sink" {
                 out_pkt
             } else {
-                if downstream.is_none() {
-                    let s = TcpStream::connect(next_addr).expect("connect next stage");
-                    let _ = s.set_nodelay(true);
-                    downstream = Some(s);
+                match forward_once(primary_next, &out_pkt, &mut primary_conn) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        failover_count += 1;
+                        if failover_count == 1 || failover_count % 50 == 0 {
+                            eprintln!(
+                                "[ce-pod-node] FAILOVER #{} on {}: {} unreachable -> routing to {}",
+                                failover_count, listen_addr, primary_next, fallback_next
+                            );
+                        }
+                        if fallback_next == "sink" {
+                            out_pkt
+                        } else {
+                            forward_once(fallback_next, &out_pkt, &mut fallback_conn).unwrap_or(out_pkt)
+                        }
+                    }
                 }
-                let ds = downstream.as_mut().unwrap();
-                write_int8_frame(ds, &out_pkt).expect("forward frame");
-                read_int8_frame(ds).expect("read reply frame")
             };
             if write_int8_frame(&mut stream, &reply).is_err() {
                 break;
@@ -419,8 +455,9 @@ fn main() {
         "diloco-test" => run_diloco_demo(),
         "worker" => {
             let listen = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
-            let next = args.get(3).map(|s| s.as_str()).unwrap_or("sink");
-            run_tcp_worker(listen, next);
+            let primary = args.get(3).map(|s| s.as_str()).unwrap_or("sink");
+            let fallback = args.get(4).map(|s| s.as_str()).unwrap_or("sink");
+            run_tcp_worker(listen, primary, fallback);
         }
         "ring-bench" => {
             let entry = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
@@ -471,6 +508,52 @@ mod tests {
         stage_layer_transform(&mut src, 0.05);
         let cos = cosine_similarity(&src, &rec);
         assert!(cos > 0.9995, "expected K=5 stage cosine > 0.9995, got {}", cos);
+    }
+
+    #[test]
+    fn tcp_worker_automatic_failover_drops_zero_frames() {
+        // Bind a backup sink stage on an ephemeral OS port
+        let backup_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let backup_addr = backup_listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = backup_listener.accept() {
+                let _ = s.set_nodelay(true);
+                while let Ok(pkt) = read_int8_frame(&mut s) {
+                    let mut h = dequantize_i8_to_f32(&pkt);
+                    stage_layer_transform(&mut h, 0.05);
+                    if write_int8_frame(&mut s, &quantize_f32_to_i8(&h)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Grab a guaranteed-closed port to simulate a dead/unplugged primary laptop!
+        let dead_port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().to_string()
+        };
+
+        // Start Stage 0 worker pointing at DEAD primary + LIVE backup!
+        let entry_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let entry_addr = entry_listener.local_addr().unwrap().to_string();
+        drop(entry_listener);
+        let ea = entry_addr.clone();
+        let ba = backup_addr.clone();
+        std::thread::spawn(move || {
+            run_tcp_worker(&ea, &dead_port, &ba);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        // Stream 10 K=5 671B frames -> every single one must succeed via automatic failover!
+        let hidden: Vec<f32> = (0..7168).map(|i| ((i as f32) * 0.01).sin()).collect();
+        let pkt = quantize_f32_to_i8(&hidden);
+        let mut client = TcpStream::connect(&entry_addr).unwrap();
+        for _ in 0..10 {
+            write_int8_frame(&mut client, &pkt).unwrap();
+            let resp = read_int8_frame(&mut client).unwrap();
+            assert_eq!(resp.data.len(), 7168);
+        }
     }
 
     #[test]

@@ -42,6 +42,10 @@ cargo run --manifest-path pods/ce-pod-node-rs/Cargo.toml --release -- all
 # Join any refurbished laptop to a Nairobi Solar Pod coordinator & TCP pipeline ring in 1 command
 bash laptop/join-pod.sh http://<pod-coordinator-ip>:8090
 
+# Launch the 24-port Nairobi Micro-Factory PXE flashing server (zero USB sticks!)
+bash pxe/start-pxe-bench.sh --check
+sudo IFACE=eth0 bash pxe/start-pxe-bench.sh
+
 # Benchmark 100 vs 1,000 laptop datacenter LLM inference & Kenya-MoE distributed training
 python3 pods/pod_controller.py 100 2
 python3 pods/pod_controller.py 1000 10
