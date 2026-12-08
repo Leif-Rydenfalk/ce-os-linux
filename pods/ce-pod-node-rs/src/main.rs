@@ -596,8 +596,33 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
+fn write_http_sse(stream: &mut TcpStream, req_id: u64, msg: &str) {
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(hdr.as_bytes());
+    let words: Vec<&str> = msg.split_inclusive(' ').collect();
+    for (idx, chunk) in words.iter().enumerate() {
+        let ev = format!(
+            "data: {{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}},\"finish_reason\":null}}]}}\n\n",
+            req_id,
+            json_escape(chunk)
+        );
+        if stream.write_all(ev.as_bytes()).is_err() {
+            return;
+        }
+        if idx % 4 == 0 {
+            let _ = stream.flush();
+        }
+    }
+    let done = format!(
+        "data: {{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n",
+        req_id
+    );
+    let _ = stream.write_all(done.as_bytes());
+    let _ = stream.flush();
+}
+
 /// Zero-dependency OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health)
-/// backed directly by our real Rust CEP1 INT8 K=5 multi-node TCP Pipeline Ring!
+/// Supports BOTH JSON and SSE streaming ("stream":true) backed by real Rust CEP1 INT8 K=5 rings!
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
@@ -638,6 +663,7 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
             req_id += 1;
             let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("");
             let routed = has_business_intent(body_str);
+            let want_stream = body_str.contains("\"stream\":true") || body_str.contains("\"stream\": true");
             let t0 = Instant::now();
             // Encode prompt into a real K-token DeepSeek-R1 671B hidden_dim=7168 INT8 batch!
             let total_elems = 7168 * k;
@@ -668,20 +694,24 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
                             k, elapsed_ms, ring_entry, sig, out_pkt.data.len() + 12
                         )
                     };
-                    let resp_json = format!(
-                        "{{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":16,\"completion_tokens\":{},\"total_tokens\":{}}},\"ce_pod\":{{\"ring\":\"{}\",\"k_tokens\":{},\"ring_ms\":{:.2},\"int8_bytes\":{},\"routed_to_foreman\":{},\"arch\":\"{}\"}}}}",
-                        req_id,
-                        json_escape(&msg),
-                        k,
-                        16 + k,
-                        json_escape(ring_entry),
-                        k,
-                        elapsed_ms,
-                        out_pkt.data.len() + 12,
-                        routed,
-                        env::consts::ARCH
-                    );
-                    write_http_json(&mut s, "200 OK", &resp_json);
+                    if want_stream {
+                        write_http_sse(&mut s, req_id, &msg);
+                    } else {
+                        let resp_json = format!(
+                            "{{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":16,\"completion_tokens\":{},\"total_tokens\":{}}},\"ce_pod\":{{\"ring\":\"{}\",\"k_tokens\":{},\"ring_ms\":{:.2},\"int8_bytes\":{},\"routed_to_foreman\":{},\"arch\":\"{}\"}}}}",
+                            req_id,
+                            json_escape(&msg),
+                            k,
+                            16 + k,
+                            json_escape(ring_entry),
+                            k,
+                            elapsed_ms,
+                            out_pkt.data.len() + 12,
+                            routed,
+                            env::consts::ARCH
+                        );
+                        write_http_json(&mut s, "200 OK", &resp_json);
+                    }
                 }
                 Err(e) => {
                     let err_json = format!("{{\"error\":\"ring_unavailable: {}\"}}", json_escape(&e.to_string()));
@@ -869,6 +899,21 @@ mod tests {
         assert!(out.contains("200 OK"), "got: {}", out);
         assert!(out.contains("\"chat.completion\""), "got: {}", out);
         assert!(out.contains("\"routed_to_foreman\":true"), "got: {}", out);
+
+        // Also verify SSE streaming ("stream":true) for Cursor / Continue / OpenAI SDKs!
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        let p2 = "{\"model\":\"deepseek-r1-671b-nairobi\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello Kenya Solar Pod\"}]}";
+        let req2 = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            p2.len(),
+            p2
+        );
+        s2.write_all(req2.as_bytes()).unwrap();
+        let mut out2 = String::new();
+        s2.read_to_string(&mut out2).unwrap();
+        assert!(out2.contains("text/event-stream"), "got: {}", out2);
+        assert!(out2.contains("chat.completion.chunk"), "got: {}", out2);
+        assert!(out2.contains("data: [DONE]"), "got: {}", out2);
     }
 
     #[test]

@@ -25,7 +25,9 @@ WPID=$!
 RUST_BIN="$SRC_DIR/pods/ce-pod-node-rs/target/release/ce-pod-node"
 if [ -x "$RUST_BIN" ]; then
   echo "[join-pod] Starting native Rust INT8 pipeline worker on 0.0.0.0:${TCP_PORT} -> ${NEXT_STAGE}"
-  "$RUST_BIN" worker "0.0.0.0:${TCP_PORT}" "$NEXT_STAGE" &
+  "$RUST_BIN" worker "0.0.0.0:${TCP_PORT}" "$NEXT_STAGE" sink &
+  echo "[join-pod] Exposing OpenAI-compatible gateway on http://127.0.0.1:8081 (auto-discovered by ce-os!)"
+  "$RUST_BIN" openai-gateway "127.0.0.1:8081" "127.0.0.1:${TCP_PORT}" 5 &
 fi
 
 wait "$WPID"
