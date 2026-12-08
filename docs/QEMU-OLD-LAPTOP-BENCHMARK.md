@@ -12,6 +12,8 @@ All numbers below are **real, verified runs** executed on real infrastructure (n
 | **Production Edge Node** | `aarch64` | 3-Node ARM64 Docker `ce-os` Mesh (`bench/test-containers.sh`) | **11.42s** | N/A | N/A | ~68 MB | **PASS** |
 | **Production Edge Node** | `aarch64` | **5-Node Laptop Datacenter Swarm** (`bench/test-datacenter-cluster.sh`: 4-hop Pipeline LLM + Kill-Failover Chaos + ALICE DiLoCo Poison-Gate) | **6.01s** | N/A | N/A | ~85 MB | **PASS** (0 dropped on kill!) |
 | **Physical x86_64 Mesh Node** | `x86_64` | 3-Node x86_64 Docker `ce-os` Mesh (cold Alpine image build + 3-node mesh) | **139.24s** (cold build) | N/A | N/A | ~70 MB | **PASS** |
+| **Native Rust `ce-pod-node-rs` (ARM64 Edge)** | `aarch64` | DeepSeek-R1 671B (`hidden_dim=7168`) INT8 Pipeline Compressor + ALICE DiLoCo Poison-Gate (`cargo test --release`) | **40.96 µs/hop** (`24,411 hops/s`) | N/A | N/A | <4 MB | **PASS** (`4.00×` comp · `0.999992` cos sim · 3/1 poison gate) |
+| **Native Rust `ce-pod-node-rs` (x86_64 2-Core 3.7 GB Laptop Profile)** | `x86_64` | DeepSeek-R1 671B (`hidden_dim=7168`) INT8 Pipeline Compressor + ALICE DiLoCo Poison-Gate (`cargo test --release`) | **96.76 µs/hop** (`10,335 hops/s`) | N/A | N/A | <4 MB | **PASS** (`4.00×` comp · `0.999992` cos sim · 3/1 poison gate) |
 
 ## Reproduce Every Test Yourself
 

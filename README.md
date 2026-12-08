@@ -32,6 +32,12 @@ python3 ce-os-ui/server.py
 
 # Profile a raw refurbished laptop & auto-select offline LLM tier + Foreman binding
 python3 laptop/ce_laptop_setup.py
+# Or 1-command full raw laptop setup (systemd + Foreman uplink + Hardware Passport)
+bash laptop/flash-raw-laptop.sh
+
+# Build & benchmark the zero-dependency Rust Solar Pod runtime (INT8 671B pipeline compressor + ALICE DiLoCo gate)
+cargo test --manifest-path pods/ce-pod-node-rs/Cargo.toml --release
+cargo run --manifest-path pods/ce-pod-node-rs/Cargo.toml --release -- all
 
 # Benchmark 100 vs 1,000 laptop datacenter LLM inference & Kenya-MoE distributed training
 python3 pods/pod_controller.py 100 2
