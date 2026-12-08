@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# join-pod.sh — 1-Command Script for ANY Refurbished Laptop to Join a Nairobi Solar Micro-Datacenter Pod!
+# Registers the laptop with the Pod Coordinator (datacenter/cluster_llm.py) and optionally starts
+# the native Rust TCP pipeline worker (ce-pod-node) for low-latency INT8 671B/400B MoE hops.
+set -euo pipefail
+
+COORD_URL="${1:-${CE_DC_COORDINATOR_URL:-http://127.0.0.1:8090}}"
+WORKER_PORT="${CE_DC_PORT:-8091}"
+TCP_PORT="${CE_POD_TCP_PORT:-9101}"
+NEXT_STAGE="${CE_POD_NEXT_STAGE:-sink}"
+SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+MY_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo 127.0.0.1)"
+
+echo "[join-pod] Profiling laptop hardware & joining Solar Pod coordinator: $COORD_URL"
+python3 "$SRC_DIR/laptop/ce_laptop_setup.py" "${CE_OS_DATA:-$HOME/.local/share/ce-os}" >/dev/null
+
+CE_DC_ROLE=worker \
+CE_DC_NODE_ID="$(hostname)" \
+CE_DC_PORT="$WORKER_PORT" \
+CE_DC_ADVERTISE_URL="http://${MY_IP}:${WORKER_PORT}" \
+CE_DC_COORDINATOR_URL="$COORD_URL" \
+python3 "$SRC_DIR/datacenter/cluster_llm.py" &
+WPID=$!
+
+RUST_BIN="$SRC_DIR/pods/ce-pod-node-rs/target/release/ce-pod-node"
+if [ -x "$RUST_BIN" ]; then
+  echo "[join-pod] Starting native Rust INT8 pipeline worker on 0.0.0.0:${TCP_PORT} -> ${NEXT_STAGE}"
+  "$RUST_BIN" worker "0.0.0.0:${TCP_PORT}" "$NEXT_STAGE" &
+fi
+
+wait "$WPID"

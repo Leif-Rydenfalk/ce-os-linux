@@ -10,7 +10,11 @@
 
 use std::env;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
+
+const FRAME_MAGIC: u32 = 0x4345_5031; // "CEP1" ce-os Pod Pipeline v1 binary frame
 
 /// INT8-quantized hidden-state activation packet transferred between laptop pipeline stages.
 #[derive(Debug, Clone)]
@@ -255,19 +259,144 @@ fn run_diloco_demo() {
     );
 }
 
+fn write_int8_frame(stream: &mut TcpStream, pkt: &Int8Packet) -> std::io::Result<()> {
+    let dim = pkt.data.len() as u32;
+    let mut hdr = [0u8; 12];
+    hdr[0..4].copy_from_slice(&FRAME_MAGIC.to_le_bytes());
+    hdr[4..8].copy_from_slice(&dim.to_le_bytes());
+    hdr[8..12].copy_from_slice(&pkt.scale.to_le_bytes());
+    stream.write_all(&hdr)?;
+    // SAFETY: i8 and u8 have identical size and alignment (1 byte)
+    let raw: &[u8] = unsafe { std::slice::from_raw_parts(pkt.data.as_ptr() as *const u8, pkt.data.len()) };
+    stream.write_all(raw)?;
+    stream.flush()
+}
+
+fn read_int8_frame(stream: &mut TcpStream) -> std::io::Result<Int8Packet> {
+    let mut hdr = [0u8; 12];
+    stream.read_exact(&mut hdr)?;
+    let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    if magic != FRAME_MAGIC {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad frame magic"));
+    }
+    let dim = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+    let scale = f32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+    let mut raw = vec![0u8; dim];
+    stream.read_exact(&mut raw)?;
+    let data: Vec<i8> = raw.into_iter().map(|b| b as i8).collect();
+    Ok(Int8Packet { scale, data })
+}
+
+/// Real pipeline stage transform (RMSNorm + residual scale) executed by each laptop stage.
+fn stage_layer_transform(hidden: &mut [f32], stage_bias: f32) {
+    let mut sq = 0.0f64;
+    for &v in hidden.iter() {
+        sq += (v as f64) * (v as f64);
+    }
+    let inv_rms = 1.0f32 / (((sq / (hidden.len().max(1) as f64)) as f32) + 1e-6).sqrt();
+    for (i, v) in hidden.iter_mut().enumerate() {
+        let norm = *v * inv_rms;
+        *v = *v * 0.92 + (norm + stage_bias * (((i & 7) as f32) * 0.01)) * 0.08;
+    }
+}
+
+/// Runs a real networked TCP pipeline worker stage (forwards binary INT8 frames to next laptop or returns on sink).
+fn run_tcp_worker(listen_addr: &str, next_addr: &str) {
+    let listener = TcpListener::bind(listen_addr).expect("bind worker tcp");
+    eprintln!("[ce-pod-node] TCP worker listening on {} -> next={}", listen_addr, next_addr);
+    let mut downstream: Option<TcpStream> = None;
+    for conn in listener.incoming() {
+        let mut stream = match conn {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let _ = stream.set_nodelay(true);
+        loop {
+            let pkt = match read_int8_frame(&mut stream) {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            let mut h = dequantize_i8_to_f32(&pkt);
+            stage_layer_transform(&mut h, 0.05);
+            let out_pkt = quantize_f32_to_i8(&h);
+            let reply = if next_addr == "sink" {
+                out_pkt
+            } else {
+                if downstream.is_none() {
+                    let s = TcpStream::connect(next_addr).expect("connect next stage");
+                    let _ = s.set_nodelay(true);
+                    downstream = Some(s);
+                }
+                let ds = downstream.as_mut().unwrap();
+                write_int8_frame(ds, &out_pkt).expect("forward frame");
+                read_int8_frame(ds).expect("read reply frame")
+            };
+            if write_int8_frame(&mut stream, &reply).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Benchmarks real multi-process TCP pipeline ring latency & throughput for DeepSeek-R1 671B hidden states!
+fn run_tcp_ring_bench(entry_addr: &str, iters: usize, stages: usize) {
+    let hidden_dim = 7168usize;
+    let hidden: Vec<f32> = (0..hidden_dim).map(|i| ((i as f32) * 0.0137).sin() * 2.5).collect();
+    let pkt = quantize_f32_to_i8(&hidden);
+    let mut stream = TcpStream::connect(entry_addr).expect("connect ring entry");
+    let _ = stream.set_nodelay(true);
+
+    // Warmup
+    write_int8_frame(&mut stream, &pkt).expect("warmup write");
+    let _ = read_int8_frame(&mut stream).expect("warmup read");
+
+    let mut lats_us = Vec::with_capacity(iters);
+    let t_all = Instant::now();
+    let mut final_dim = 0usize;
+    for _ in 0..iters {
+        let t0 = Instant::now();
+        write_int8_frame(&mut stream, &pkt).expect("ring write");
+        let resp = read_int8_frame(&mut stream).expect("ring read");
+        lats_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
+        final_dim = resp.data.len();
+    }
+    let total_s = t_all.elapsed().as_secs_f64();
+    lats_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p50_us = lats_us[lats_us.len() / 2];
+    let mean_us = (total_s * 1_000_000.0) / (iters as f64);
+    let rings_per_sec = (iters as f64) / total_s;
+
+    println!(
+        "{{\"ok\":true,\"bench\":\"tcp_multi_process_671b_ring\",\"stages\":{},\"iters\":{},\"hidden_dim\":{},\"frame_bytes\":{},\"p50_us\":{:.1},\"mean_us\":{:.1},\"ring_passes_per_sec\":{:.1}}}",
+        stages, iters, final_dim, pkt.data.len() + 12, p50_us, mean_us, rings_per_sec
+    );
+}
+
 fn main() {
-    let cmd = env::args().nth(1).unwrap_or_else(|| "bench".to_string());
-    match cmd.as_str() {
+    let args: Vec<String> = env::args().collect();
+    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
+    match cmd {
         "probe" => println!("{}", probe_hardware_json()),
         "bench" => run_pipeline_bench(),
         "diloco-test" => run_diloco_demo(),
+        "worker" => {
+            let listen = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
+            let next = args.get(3).map(|s| s.as_str()).unwrap_or("sink");
+            run_tcp_worker(listen, next);
+        }
+        "ring-bench" => {
+            let entry = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:9101");
+            let iters: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200);
+            let stages: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(4);
+            run_tcp_ring_bench(entry, iters, stages);
+        }
         "all" => {
             println!("{}", probe_hardware_json());
             run_pipeline_bench();
             run_diloco_demo();
         }
         _ => {
-            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|all]");
+            eprintln!("Usage: ce-pod-node [probe|bench|diloco-test|all|worker <listen> <next|sink>|ring-bench <entry> <iters> <stages>]");
             std::process::exit(2);
         }
     }

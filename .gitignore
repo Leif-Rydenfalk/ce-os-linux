@@ -5,3 +5,5 @@ __pycache__/
 *.qcow2
 *.iso
 *.log
+target/
+pods/ce-pod-node-arm64
