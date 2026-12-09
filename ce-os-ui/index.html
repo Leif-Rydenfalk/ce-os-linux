@@ -400,7 +400,7 @@ function renderCellBody(cell) {
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/agent-spec" target="_blank">Agent JSON</a>
           </div>
         </div>
-        <div style="font-size:10px;color:var(--cyan);margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
+        <div style="font-size:10px;color:var(--cyan);margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · Fed: ${POD_METRICS.fed || 0} laptops · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
         <img src="${API_BASE}/v1/pod/topology-svg?n=${POD_METRICS.nodes}&m=${POD_METRICS.pm}" alt="Live Solar Pod CEP1 Ring Topology" style="width:100%;height:auto;max-height:115px;object-fit:contain;margin-top:5px;border-radius:6px;border:1px solid rgba(56,189,248,0.22);background:#090d16" />
       </div>
     `;
@@ -557,7 +557,7 @@ async function loadPodMetrics() {
     if (r.ok) {
       const txt = await r.text();
       const g = (k) => { const m = txt.match(new RegExp(k + '\\s+([0-9.]+)')); return m ? m[1] : '0'; };
-      POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total'), nodes: g('ce_pod_active_nodes'), cram: g('ce_pod_cluster_ram_gb'), pm: g('ce_pod_power_mode') };
+      POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total'), nodes: g('ce_pod_active_nodes'), cram: g('ce_pod_cluster_ram_gb'), pm: g('ce_pod_power_mode'), fed: g('ce_pod_federated_laptops') };
     }
     if (cr && cr.ok) POD_CLUSTER = await cr.json();
   } catch (_) {}

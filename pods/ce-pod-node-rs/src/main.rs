@@ -814,16 +814,20 @@ fn build_scale_plan_json(laptops: u64, ram_gb: u64, gpu_draft: u64) -> String {
     let pods_100 = ((n as f64) / 100.0).ceil() as u64;
     let rings_671b = (usable_ram_gb / 435.0).floor() as u64;
     let draft_gpus = gpu_draft.max(if n >= 100 { n / 50 } else { 0 });
-    let single_ring_tok_s = if draft_gpus >= rings_671b.max(1) && draft_gpus > 0 { 16.5 } else { 5.8 };
-    let agg_671b_tok_s = (rings_671b as f64) * single_ring_tok_s;
+    let gpu_rings = rings_671b.min(draft_gpus);
+    let cpu_rings = rings_671b.saturating_sub(gpu_rings);
+    let single_ring_tok_s = if gpu_rings > 0 { 16.5 } else { 5.8 };
+    let agg_671b_tok_s = (gpu_rings as f64) * 16.5 + (cpu_rings as f64) * 5.8;
+    // With llama-server --parallel 4 --cont-batching (4x on GPU-draft rings, 2x on CPU-only rings):
+    let batched_agg_671b_tok_s = (gpu_rings as f64) * 66.0 + (cpu_rings as f64) * 11.6;
     let power_kw = (n as f64) * 0.022 + (draft_gpus as f64) * 0.25;
     let battery_ups_kwh = (n as f64) * 0.055; // ~55Wh built-in battery per refurbished ThinkPad
     let blackout_hours = if power_kw > 0.01 { (battery_ups_kwh / power_kw).min(6.0) } else { 3.4 };
     let kenya_model = if n >= 500 { "Kenya-MoE-30B-A3B (Swahili/Sheng/STEM)" } else { "Kenya-MoE-14B-A2B (Swahili/CBC/STEM)" };
     let diloco_days_50b = (1200.0 / (n as f64)).max(1.2);
     let est_capex_usd = n * 165 + draft_gpus * 450;
-    let est_cost_per_1m_usd = if agg_671b_tok_s > 0.1 {
-        let monthly_toks_m = agg_671b_tok_s * 0.40 * 86400.0 * 30.0 / 1_000_000.0;
+    let est_cost_per_1m_usd = if batched_agg_671b_tok_s > 0.1 {
+        let monthly_toks_m = batched_agg_671b_tok_s * 0.40 * 86400.0 * 30.0 / 1_000_000.0;
         let monthly_amort_usd = (est_capex_usd as f64) / 36.0;
         (monthly_amort_usd / monthly_toks_m).max(0.02)
     } else {
@@ -831,8 +835,8 @@ fn build_scale_plan_json(laptops: u64, ram_gb: u64, gpu_draft: u64) -> String {
     };
     let est_monthly_rev_kes = ((n as f64) * 3200.0) as u64;
     format!(
-        "{{\"ok\":true,\"laptops\":{},\"ram_gb_per_laptop\":{},\"solar_pods_100\":{},\"total_ram_gb\":{},\"usable_ram_gb\":{:.1},\"gpu_draft_anchors\":{},\"parallel_671b_rings\":{},\"single_ring_tok_s\":{:.1},\"aggregate_671b_tok_s\":{:.1},\"est_power_kw\":{:.2},\"builtin_battery_ups_kwh\":{:.1},\"kplc_blackout_ride_hours\":{:.1},\"est_capex_usd\":{},\"est_cost_per_1m_tokens_usd\":{:.3},\"est_monthly_compute_rev_kes\":{},\"kenya_sovereign_model\":\"{}\",\"diloco_est_days_50b_tokens\":{:.1},\"arch\":\"{}\"}}",
-        n, ram, pods_100, total_ram_gb, usable_ram_gb, draft_gpus, rings_671b, single_ring_tok_s, agg_671b_tok_s, power_kw, battery_ups_kwh, blackout_hours, est_capex_usd, est_cost_per_1m_usd, est_monthly_rev_kes, kenya_model, diloco_days_50b, env::consts::ARCH
+        "{{\"ok\":true,\"laptops\":{},\"ram_gb_per_laptop\":{},\"solar_pods_100\":{},\"total_ram_gb\":{},\"usable_ram_gb\":{:.1},\"gpu_draft_anchors\":{},\"parallel_671b_rings\":{},\"gpu_draft_rings\":{},\"single_ring_tok_s\":{:.1},\"aggregate_671b_tok_s\":{:.1},\"batched_aggregate_671b_tok_s\":{:.1},\"est_power_kw\":{:.2},\"builtin_battery_ups_kwh\":{:.1},\"kplc_blackout_ride_hours\":{:.1},\"est_capex_usd\":{},\"est_cost_per_1m_tokens_usd\":{:.3},\"est_monthly_compute_rev_kes\":{},\"kenya_sovereign_model\":\"{}\",\"diloco_est_days_50b_tokens\":{:.1},\"arch\":\"{}\"}}",
+        n, ram, pods_100, total_ram_gb, usable_ram_gb, draft_gpus, rings_671b, gpu_rings, single_ring_tok_s, agg_671b_tok_s, batched_agg_671b_tok_s, power_kw, battery_ups_kwh, blackout_hours, est_capex_usd, est_cost_per_1m_usd, est_monthly_rev_kes, kenya_model, diloco_days_50b, env::consts::ARCH
     )
 }
 
@@ -846,6 +850,59 @@ struct FederatedPod {
     power_mode: String,
     diloco_round: u64,
     last_seen_epoch: u64,
+}
+
+fn save_federation_atomic(path: &str, pods: &[FederatedPod]) -> std::io::Result<()> {
+    let mut out = String::new();
+    for p in pods {
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{:.1}|{}|{}|{}\n",
+            sanitize_tsv(&p.pod_id),
+            sanitize_tsv(&p.location),
+            sanitize_tsv(&p.gateway_url),
+            p.laptops,
+            p.usable_ram_gb,
+            sanitize_tsv(&p.power_mode),
+            p.diloco_round,
+            p.last_seen_epoch
+        ));
+    }
+    let tmp = format!("{}.tmp", path);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(out.as_bytes())?;
+    let _ = f.sync_all();
+    drop(f);
+    fs::rename(&tmp, path)
+}
+
+fn load_federation(path: &str) -> Vec<FederatedPod> {
+    let txt = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let mut pods = Vec::new();
+    for line in txt.lines() {
+        let p: Vec<&str> = line.trim().split('|').collect();
+        if p.len() >= 8 {
+            pods.push(FederatedPod {
+                pod_id: p[0].to_string(),
+                location: p[1].to_string(),
+                gateway_url: p[2].to_string(),
+                laptops: p[3].parse().unwrap_or(100),
+                usable_ram_gb: p[4].parse().unwrap_or(1248.0),
+                power_mode: p[5].to_string(),
+                diloco_round: p[6].parse().unwrap_or(0),
+                last_seen_epoch: p[7].parse().unwrap_or(0),
+            });
+        }
+    }
+    pods.sort_by(|a, b| a.pod_id.cmp(&b.pod_id));
+    pods
 }
 
 /// Runs a real live 4-stage multi-socket TCP CEP1 INT8 K=5 speculative ring benchmark on ephemeral loopback ports.
@@ -1298,6 +1355,7 @@ fn handle_openai_client(
     peers_path: Option<&str>,
     admin_token: Option<&str>,
     fed_pods: &Arc<Mutex<Vec<FederatedPod>>>,
+    fed_path: Option<&str>,
 ) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, query_str, body_str, auth_hdr) = match read_http_request(&mut s) {
@@ -1534,18 +1592,49 @@ fn handle_openai_client(
             pods.push(fp);
         }
         pods.sort_by(|a, b| a.pod_id.cmp(&b.pod_id));
+        let persisted = match fed_path {
+            Some(p) => save_federation_atomic(p, &pods).is_ok(),
+            None => false,
+        };
         let total_laptops: u64 = pods.iter().map(|p| p.laptops).sum();
         let total_ram: f64 = pods.iter().map(|p| p.usable_ram_gb).sum();
         let count = pods.len();
         drop(pods);
         metrics.federated_laptops.store(total_laptops, Ordering::Relaxed);
         let out = format!(
-            "{{\"ok\":true,\"pod_id\":\"{}\",\"federated_pods\":{},\"total_laptops\":{},\"total_usable_ram_gb\":{:.1},\"parallel_671b_rings\":{}}}",
+            "{{\"ok\":true,\"pod_id\":\"{}\",\"federated_pods\":{},\"total_laptops\":{},\"total_usable_ram_gb\":{:.1},\"parallel_671b_rings\":{},\"persisted\":{}}}",
             json_escape(&pod_id),
             count,
             total_laptops,
             total_ram,
-            (total_ram / 435.0).floor() as u64
+            (total_ram / 435.0).floor() as u64,
+            persisted
+        );
+        write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/federation/prune" {
+        if !is_admin_authorized(admin_token, auth_hdr.as_deref()) {
+            write_http_json(&mut s, "401 Unauthorized", "{\"ok\":false,\"error\":\"admin_token_required\"}");
+            return;
+        }
+        let max_age_secs = extract_json_u64_field(&body_str, "max_age_secs", 300);
+        let cutoff = now_epoch_secs().saturating_sub(max_age_secs);
+        let mut pods = fed_pods.lock().unwrap();
+        let before = pods.len();
+        pods.retain(|p| p.last_seen_epoch >= cutoff);
+        let pruned = before.saturating_sub(pods.len());
+        let persisted = match fed_path {
+            Some(p) => save_federation_atomic(p, &pods).is_ok(),
+            None => false,
+        };
+        let total_laptops: u64 = pods.iter().map(|p| p.laptops).sum();
+        let remaining = pods.len();
+        drop(pods);
+        metrics.federated_laptops.store(total_laptops, Ordering::Relaxed);
+        let out = format!(
+            "{{\"ok\":true,\"max_age_secs\":{},\"pruned\":{},\"remaining_pods\":{},\"total_laptops\":{},\"persisted\":{}}}",
+            max_age_secs, pruned, remaining, total_laptops, persisted
         );
         write_http_json(&mut s, "200 OK", &out);
         return;
@@ -1997,6 +2086,7 @@ fn run_openai_gateway_ext(
     ckpt_path: Option<String>,
     peers_path: Option<String>,
     admin_token: Option<String>,
+    fed_path: Option<String>,
 ) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
@@ -2008,14 +2098,19 @@ fn run_openai_gateway_ext(
         Some(p) => load_peers(p),
         None => Vec::new(),
     };
+    let init_fed = match fed_path.as_deref() {
+        Some(p) => load_federation(p),
+        None => Vec::new(),
+    };
     let init_nodes = init_peers.len() as u64;
     let init_ram: u64 = init_peers.iter().map(|p| p.ram_mb).sum();
+    let init_fed_laptops: u64 = init_fed.iter().map(|p| p.laptops).sum();
     let init_rounds = init_diloco.round;
     let init_acc = init_diloco.total_accepted;
     let init_rej = init_diloco.total_rejected;
     let diloco_state = Arc::new(Mutex::new(init_diloco));
     let cluster_peers: Arc<Mutex<Vec<ClusterPeer>>> = Arc::new(Mutex::new(init_peers));
-    let fed_pods: Arc<Mutex<Vec<FederatedPod>>> = Arc::new(Mutex::new(Vec::new()));
+    let fed_pods: Arc<Mutex<Vec<FederatedPod>>> = Arc::new(Mutex::new(init_fed));
     let metrics = Arc::new(GatewayMetrics {
         req_count: AtomicU64::new(0),
         tokens_verified: AtomicU64::new(0),
@@ -2027,11 +2122,11 @@ fn run_openai_gateway_ext(
         power_mode: AtomicU64::new(0),
         active_nodes: AtomicU64::new(init_nodes),
         cluster_ram_mb: AtomicU64::new(init_ram),
-        federated_laptops: AtomicU64::new(0),
+        federated_laptops: AtomicU64::new(init_fed_laptops),
     });
     eprintln!(
-        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={}, admin_auth={})",
-        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds, init_nodes, admin_token.is_some()
+        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={}, fed_laptops={}, admin_auth={})",
+        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds, init_nodes, init_fed_laptops, admin_token.is_some()
     );
 
     for conn in listener.incoming() {
@@ -2044,12 +2139,13 @@ fn run_openai_gateway_ext(
         let cp = ckpt_path.clone();
         let pp = peers_path.clone();
         let at = admin_token.clone();
+        let fpath = fed_path.clone();
         let m = Arc::clone(&metrics);
         let ds = Arc::clone(&diloco_state);
         let peers = Arc::clone(&cluster_peers);
         let fp = Arc::clone(&fed_pods);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref(), at.as_deref(), &fp);
+            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref(), at.as_deref(), &fp, fpath.as_deref());
         });
     }
 }
@@ -2063,12 +2159,12 @@ fn run_openai_gateway_full(
     ckpt_path: Option<String>,
     peers_path: Option<String>,
 ) {
-    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, ckpt_path, peers_path, None);
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, ckpt_path, peers_path, None, None);
 }
 
 #[cfg(test)]
 fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
-    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, None, None, None);
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, None, None, None, None);
 }
 
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
@@ -2076,7 +2172,8 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let cp = env::var("CE_POD_CHECKPOINT_PATH").ok().filter(|v| !v.trim().is_empty());
     let pp = env::var("CE_POD_PEERS_PATH").ok().filter(|v| !v.trim().is_empty());
     let at = env::var("CE_POD_ADMIN_TOKEN").ok().filter(|v| !v.trim().is_empty());
-    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, up, cp, pp, at);
+    let fp = env::var("CE_POD_FEDERATION_PATH").ok().filter(|v| !v.trim().is_empty());
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, up, cp, pp, at, fp);
 }
 
 /// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
@@ -3059,7 +3156,7 @@ mod tests {
         drop(probe);
         let a = addr.clone();
         std::thread::spawn(move || {
-            run_openai_gateway_ext(&a, "local", 5, None, None, None, Some("pod-secret-42".into()));
+            run_openai_gateway_ext(&a, "local", 5, None, None, None, Some("pod-secret-42".into()), None);
         });
         std::thread::sleep(Duration::from_millis(80));
 
@@ -3208,5 +3305,60 @@ mod tests {
         let mut prom = String::new();
         sm.read_to_string(&mut prom).unwrap();
         assert!(prom.contains("ce_pod_federated_laptops 350"), "got: {}", prom);
+    }
+
+    #[test]
+    fn scale_plan_models_partial_gpu_draft_rings_and_batched_economics() {
+        let p = build_scale_plan_json(1000, 16, 20);
+        // 28 total 671B rings -> 20 GPU-draft rings (16.5 / 66.0 batched) + 8 CPU rings (5.8 / 11.6 batched)
+        assert!(p.contains("\"gpu_draft_rings\":20"), "got: {}", p);
+        assert!(p.contains("\"aggregate_671b_tok_s\":376.4"), "got: {}", p);
+        assert!(p.contains("\"batched_aggregate_671b_tok_s\":1412.8"), "got: {}", p);
+    }
+
+    #[test]
+    fn pod_federation_persists_across_cold_restart_and_prunes_stale_pods() {
+        let ffile = std::env::temp_dir().join(format!("ce_pod_fed_test_{}.tsv", std::process::id()));
+        let fpath = ffile.to_string_lossy().to_string();
+        let seed = vec![
+            FederatedPod { pod_id: "stale-pod".into(), location: "Old".into(), gateway_url: "http://x".into(), laptops: 50, usable_ram_gb: 624.0, power_mode: "solar_grid".into(), diloco_round: 1, last_seen_epoch: 100 },
+        ];
+        save_federation_atomic(&fpath, &seed).unwrap();
+
+        let p1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a1 = p1.local_addr().unwrap().to_string();
+        drop(p1);
+        let a1c = a1.clone();
+        let fp1 = fpath.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_ext(&a1c, "local", 5, None, None, None, None, Some(fp1));
+        });
+
+        let mut s = connect_retry(&a1);
+        let payload = "{\"pod_id\":\"fresh-kilimani\",\"location\":\"Kilimani\",\"laptops\":100}";
+        let req = format!("POST /v1/pod/federate HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut r = String::new();
+        s.read_to_string(&mut r).unwrap();
+        assert!(r.contains("\"persisted\":true") && r.contains("\"total_laptops\":150"), "got: {}", r);
+
+        // Cold restart reading the same federation file -> must reload both pods, then prune stale one!
+        let p2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a2 = p2.local_addr().unwrap().to_string();
+        drop(p2);
+        let a2c = a2.clone();
+        let fp2 = fpath.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_ext(&a2c, "local", 5, None, None, None, None, Some(fp2));
+        });
+
+        let mut sp = connect_retry(&a2);
+        let ppayload = "{\"max_age_secs\":300}";
+        let preq = format!("POST /v1/pod/federation/prune HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", ppayload.len(), ppayload);
+        sp.write_all(preq.as_bytes()).unwrap();
+        let mut pout = String::new();
+        sp.read_to_string(&mut pout).unwrap();
+        assert!(pout.contains("\"pruned\":1") && pout.contains("\"remaining_pods\":1") && pout.contains("\"total_laptops\":100"), "got: {}", pout);
+        let _ = fs::remove_file(&fpath);
     }
 }
