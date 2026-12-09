@@ -691,6 +691,14 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "bounties": rows})
             return
 
+        if path == "/api/rag/docs":
+            conn = get_db()
+            eco.ensure_rag_seed(conn)
+            rows = [dict(r) for r in conn.execute("SELECT id, pack, title, content, created_at FROM rag_docs ORDER BY created_at DESC LIMIT 50").fetchall()]
+            conn.close()
+            self.send_json({"ok": True, "docs": rows})
+            return
+
         self.send_json({"ok": False, "error": "not_found"}, 404)
 
     def do_POST(self):
@@ -1023,6 +1031,20 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # --- Idea 10: Global USD -> KES Compute Exchange Claim & Settle ---
+        if path == "/api/rag/index":
+            conn = get_db()
+            res = eco.rag_index_doc(conn, body)
+            conn.close()
+            self.send_json(res, 200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/rag/search":
+            conn = get_db()
+            res = eco.rag_search_docs(conn, str(body.get("query") or ""), int(body.get("top_k") or 3))
+            conn.close()
+            self.send_json(res)
+            return
+
         if path == "/api/exchange/claim":
             bid = str(body.get("bounty_id") or "").strip()
             pod = str(body.get("pod_id") or "pod-nairobi-kilimani-01").strip()

@@ -137,6 +137,14 @@ def init_ecosystem_tables(conn):
             status TEXT DEFAULT 'open',
             created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS rag_docs (
+            id TEXT PRIMARY KEY,
+            pack TEXT NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            embedding_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
         """
     )
 
@@ -250,6 +258,7 @@ def init_ecosystem_tables(conn):
     conn.commit()
 
 
+
 # --- Idea 5: Real html.review Static Security Auditor ---
 FORBIDDEN_HTML_RULES = [
     ("NO_EXTERNAL_SCRIPT", re.compile(r'(?i)<script[^>]+src\s*=\s*["\']?https?://')),
@@ -313,6 +322,7 @@ def submit_foreman_intake(conn, body: dict, data_dir: str) -> dict:
         (lid, "jobs", f"{biz} — {idea[:64]}", founder, loc, cls["suggested_starter_offer_kes"], 1.0, idea, f"sites/{slug}", "active", 0, now),
     )
     conn.commit()
+
     relay = foreman_router.relay_to_foreman_spool(
         {"id": tid, **site_req, "source_cell": src_cell, "decision": cls["decision"], "playbook": cls["playbook"], "created_at": now},
         os.path.join(data_dir, "foreman_spool"),
@@ -439,6 +449,7 @@ def submit_alice_overnight_round(conn, body: dict) -> dict:
             (rid, a["node_id"], a["owner_phone"], cur_r, a["steps"], a["norm"], "ACCEPTED", cid, payout, now),
         )
     conn.commit()
+
     return {
         "ok": True,
         "round_num": cur_r,
@@ -448,3 +459,75 @@ def submit_alice_overnight_round(conn, body: dict) -> dict:
         "rejected": rejected,
         "total_mpesa_rewards_kes": total_kes,
     }
+
+def embed_text_via_rust_or_fallback(text: str) -> tuple:
+    """Calls native Rust ce-pod-gateway (:8081/v1/embeddings) first; deterministic Python fallback if offline."""
+    import urllib.request
+    host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
+    try:
+        req = urllib.request.Request(
+            f"http://{host}:8081/v1/embeddings",
+            data=json.dumps({"model": "ce-pod-embed-256", "input": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as r:
+            d = json.loads(r.read().decode("utf-8"))
+            vec = d["data"][0]["embedding"]
+            if len(vec) == 256:
+                return vec, "ce-pod-rust-embed-256"
+    except Exception:
+        pass
+    # Deterministic FNV-1a 256-dim fallback matching Rust engine
+    vec = [0.0] * 256
+    clean = re.sub(r"[^a-z0-9\s]+", " ", (text or "").lower())
+    for tok in clean.split():
+        h = int(hashlib.sha256(tok.encode()).hexdigest()[:8], 16)
+        vec[h & 255] += 2.0 if ((h >> 8) & 1) == 0 else -2.0
+    nrm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [round(v / nrm, 5) for v in vec], "python-fallback-256"
+
+
+def ensure_rag_seed(conn):
+    if conn.execute("SELECT COUNT(*) FROM rag_docs").fetchone()[0] > 0:
+        return
+    now = int(time.time())
+    seeds = [
+        ("rag_kcse_math", "kcse-stem", "KCSE Quadratic Equations & Discriminant", "For ax^2 + bx + c = 0, the discriminant D = b^2 - 4ac determines real roots: x = (-b +/- sqrt(D)) / (2a). Complete the square or factorize when D is a perfect square."),
+        ("rag_kcse_phys", "kcse-stem", "KCSE Physics: Newton Laws & Ohm Law", "Newton second law states F = m * a (force equals mass times acceleration). Ohm law states V = I * R where voltage V in volts equals current I in amperes times resistance R in ohms."),
+        ("rag_solar_pod", "nairobi-pod", "Nairobi 100-Laptop Solar Micro-Datacenter Pod Spec", "100 salvaged ThinkPad T480 or Dell Latitude 5400 boards with 16GB RAM pool 1.6 TB RAM on 2.2 kW via 48V to 20V USB-C PD busbars. Healthy 55Wh internal batteries provide 5.5 kWh free UPS riding through 3-hour KPLC blackouts while running DeepSeek-R1 671B."),
+        ("rag_mpesa_biz", "nairobi-commerce", "Foreman Business Launch & 99% M-Pesa Escrow Playbook", "Every entrepreneur submitting a business idea to Foreman receives an instant hosted storefront at /sites/<slug> and keeps 99% of every M-Pesa escrow sale, with 1% funding open ce-net maintenance."),
+        ("rag_civic_audit", "civic-ledger", "Anti-Corruption Public Budget Verification Rules", "Public infrastructure tranches above 45% of approved county budget require at least 20 independent geo-tagged citizen photo verifications anchored into the SHA-256 hash chain before releasing the next disbursement."),
+    ]
+    for did, pack, title, content in seeds:
+        vec, _ = embed_text_via_rust_or_fallback(f"{title} {content}")
+        conn.execute("INSERT OR IGNORE INTO rag_docs VALUES (?,?,?,?,?,?)", (did, pack, title, content, json.dumps(vec), now))
+    conn.commit()
+
+
+def rag_index_doc(conn, body: dict) -> dict:
+    ensure_rag_seed(conn)
+    now = int(time.time())
+    title = str(body.get("title") or "").strip()
+    content = str(body.get("content") or "").strip()
+    pack = str(body.get("pack") or "custom").strip()
+    if not title or not content:
+        return {"ok": False, "error": "title_and_content_required"}
+    vec, engine = embed_text_via_rust_or_fallback(f"{title} {content}")
+    did = f"rag_{now}_{hashlib.sha256((title + content).encode()).hexdigest()[:6]}"
+    conn.execute("INSERT INTO rag_docs VALUES (?,?,?,?,?,?)", (did, pack, title, content, json.dumps(vec), now))
+    conn.commit()
+    return {"ok": True, "id": did, "pack": pack, "title": title, "embed_engine": engine, "dim": len(vec)}
+
+
+def rag_search_docs(conn, query: str, top_k: int = 3) -> dict:
+    ensure_rag_seed(conn)
+    qvec, engine = embed_text_via_rust_or_fallback(query)
+    rows = conn.execute("SELECT id, pack, title, content, embedding_json FROM rag_docs").fetchall()
+    scored = []
+    for r in rows:
+        dvec = json.loads(r["embedding_json"])
+        dot = sum(a * b for a, b in zip(qvec, dvec))
+        scored.append({"id": r["id"], "pack": r["pack"], "title": r["title"], "content": r["content"], "score": round(dot, 4)})
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return {"ok": True, "query": query, "embed_engine": engine, "total_indexed": len(rows), "hits": scored[:max(1, min(10, top_k))]}

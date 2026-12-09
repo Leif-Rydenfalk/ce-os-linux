@@ -738,6 +738,13 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
         None => return,
     };
 
+    if method == "OPTIONS" {
+        let pre = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = s.write_all(pre.as_bytes());
+        let _ = s.flush();
+        return;
+    }
+
     if method == "GET" && path == "/health" {
         write_http_json(&mut s, "200 OK", &probe_hardware_json());
         return;
@@ -1319,6 +1326,30 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         assert!(out.contains("200 OK") && out.contains("\"embedding\"") && out.contains("ce-pod-embed-256"), "got: {}", out);
+    }
+
+    #[test]
+    fn openai_gateway_handles_cors_preflight_and_404_cleanly() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway(&a, "local", 5);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.write_all(b"OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("204 No Content") && out.contains("Access-Control-Allow-Origin: *"), "got: {}", out);
+
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        s2.write_all(b"GET /v1/unknown HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out2 = String::new();
+        s2.read_to_string(&mut out2).unwrap();
+        assert!(out2.contains("404 Not Found"), "got: {}", out2);
     }
 
     #[test]
