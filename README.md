@@ -48,6 +48,9 @@ bash laptop/join-pod.sh http://<pod-coordinator-ip>:8090
 bash pxe/start-pxe-bench.sh --check
 sudo IFACE=eth0 bash pxe/start-pxe-bench.sh
 
+# Generate & launch a real distributed llama.cpp-rpc cluster across 36/100/1,000 laptops
+bash datacenter/launch-llamacpp-pod.sh --dry-run 36 /opt/ce-os/models/DeepSeek-R1-671B-Q4_K_M.gguf
+
 # Benchmark 100 vs 1,000 laptop datacenter LLM inference & Kenya-MoE distributed training
 python3 pods/pod_controller.py 100 2
 python3 pods/pod_controller.py 1000 10

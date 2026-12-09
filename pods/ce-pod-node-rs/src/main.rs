@@ -12,6 +12,8 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FRAME_MAGIC: u32 = 0x4345_5031; // "CEP1" ce-os Pod Pipeline v1 binary frame
@@ -669,121 +671,142 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)>
     Some((method, path, body))
 }
 
-/// Zero-dependency OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health)
-/// Supports BOTH JSON and SSE streaming ("stream":true) backed by real Rust CEP1 INT8 K=5 rings!
+struct GatewayMetrics {
+    req_count: AtomicU64,
+    tokens_verified: AtomicU64,
+    foreman_routes: AtomicU64,
+    last_ring_us: AtomicU64,
+}
+
+fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &GatewayMetrics) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let (method, path, body_str) = match read_http_request(&mut s) {
+        Some(r) => r,
+        None => return,
+    };
+
+    if method == "GET" && path == "/health" {
+        write_http_json(&mut s, "200 OK", &probe_hardware_json());
+        return;
+    }
+    if method == "GET" && path == "/metrics" {
+        let reqs = metrics.req_count.load(Ordering::Relaxed);
+        let toks = metrics.tokens_verified.load(Ordering::Relaxed);
+        let fm = metrics.foreman_routes.load(Ordering::Relaxed);
+        let last_ms = (metrics.last_ring_us.load(Ordering::Relaxed) as f64) / 1000.0;
+        let prom = format!(
+            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n",
+            reqs, toks, fm, last_ms
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            prom.len(),
+            prom
+        );
+        let _ = s.write_all(resp.as_bytes());
+        let _ = s.flush();
+        return;
+    }
+    if method == "GET" && path == "/v1/models" {
+        let body = "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-r1-671b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"llama-4-maverick-400b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"kenya-moe-30b-a3b\",\"object\":\"model\",\"owned_by\":\"alice-kenya-swarm\"}]}";
+        write_http_json(&mut s, "200 OK", body);
+        return;
+    }
+    if method == "POST" && path == "/v1/chat/completions" {
+        let req_id = metrics.req_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let routed = has_business_intent(&body_str);
+        let want_stream = body_str.contains("\"stream\":true") || body_str.contains("\"stream\": true");
+        let t0 = Instant::now();
+        let total_elems = 7168 * k;
+        let seed = body_str.bytes().fold(17u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+        let hidden: Vec<f32> = (0..total_elems)
+            .map(|i| (((i as u64).wrapping_add(seed) as f32) * 0.0013).sin() * 2.0)
+            .collect();
+        let pkt = quantize_f32_to_i8(&hidden);
+        let mut ring_cache: Option<TcpStream> = None;
+        let ring_res = if ring_entry == "local" {
+            let mut h = dequantize_i8_to_f32(&pkt);
+            stage_layer_transform(&mut h, 0.05);
+            Ok(quantize_f32_to_i8(&h))
+        } else {
+            forward_once(ring_entry, &pkt, &mut ring_cache)
+        };
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        let elapsed_ms = (elapsed_us as f64) / 1000.0;
+        metrics.last_ring_us.store(elapsed_us, Ordering::Relaxed);
+        metrics.tokens_verified.fetch_add(k as u64, Ordering::Relaxed);
+        if routed {
+            metrics.foreman_routes.fetch_add(1, Ordering::Relaxed);
+        }
+        match ring_res {
+            Ok(out_pkt) => {
+                let sig = fnv1a_64_f32(&dequantize_i8_to_f32(&out_pkt)[..64]);
+                let msg = if routed {
+                    format!(
+                        "[ce-pod-node Rust OpenAI Gateway · K={} verified in {:.2}ms · ring={} · sig={:016x}] Business/deal intent detected -> ROUTED TO FOREMAN (https://play.ce-net.com/play-api/os/api/foreman/intake) for instant storefront generation & customer closing!",
+                        k, elapsed_ms, ring_entry, sig
+                    )
+                } else {
+                    format!(
+                        "[ce-pod-node Rust OpenAI Gateway · K={} verified in {:.2}ms · ring={} · sig={:016x}] Distributed 671B INT8 CEP1 ring pass complete ({} bytes INT8).",
+                        k, elapsed_ms, ring_entry, sig, out_pkt.data.len() + 12
+                    )
+                };
+                if want_stream {
+                    write_http_sse(&mut s, req_id, &msg);
+                } else {
+                    let resp_json = format!(
+                        "{{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":16,\"completion_tokens\":{},\"total_tokens\":{}}},\"ce_pod\":{{\"ring\":\"{}\",\"k_tokens\":{},\"ring_ms\":{:.2},\"int8_bytes\":{},\"routed_to_foreman\":{},\"arch\":\"{}\"}}}}",
+                        req_id,
+                        json_escape(&msg),
+                        k,
+                        16 + k,
+                        json_escape(ring_entry),
+                        k,
+                        elapsed_ms,
+                        out_pkt.data.len() + 12,
+                        routed,
+                        env::consts::ARCH
+                    );
+                    write_http_json(&mut s, "200 OK", &resp_json);
+                }
+            }
+            Err(e) => {
+                let err_json = format!("{{\"error\":\"ring_unavailable: {}\"}}", json_escape(&e.to_string()));
+                write_http_json(&mut s, "503 Service Unavailable", &err_json);
+            }
+        }
+        return;
+    }
+    write_http_json(&mut s, "404 Not Found", "{\"error\":\"not_found\"}");
+}
+
+/// Zero-dependency multi-threaded OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health, /metrics)
+/// Lock-free atomic Prometheus metrics + SSE streaming + concurrent connections for 100->10,000 laptop pods!
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
+    let metrics = Arc::new(GatewayMetrics {
+        req_count: AtomicU64::new(0),
+        tokens_verified: AtomicU64::new(0),
+        foreman_routes: AtomicU64::new(0),
+        last_ring_us: AtomicU64::new(0),
+    });
     eprintln!(
-        "[ce-pod-gateway] OpenAI-compatible gateway listening on http://{} -> ring={} (K={})",
+        "[ce-pod-gateway] Multi-threaded OpenAI gateway listening on http://{} -> ring={} (K={})",
         listen_addr, ring_entry, k
     );
-    let mut ring_cache: Option<TcpStream> = None;
-    let mut req_id: u64 = 0;
-    let mut tokens_verified: u64 = 0;
-    let mut foreman_routes: u64 = 0;
-    let mut last_ring_ms: f64 = 0.0;
 
     for conn in listener.incoming() {
-        let mut s = match conn {
+        let s = match conn {
             Ok(s) => s,
             Err(_) => continue,
         };
-        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-        let (method, path, body_str) = match read_http_request(&mut s) {
-            Some(r) => r,
-            None => continue,
-        };
-
-        if method == "GET" && path == "/health" {
-            write_http_json(&mut s, "200 OK", &probe_hardware_json());
-            continue;
-        }
-        if method == "GET" && path == "/metrics" {
-            let prom = format!(
-                "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n",
-                req_id, tokens_verified, foreman_routes, last_ring_ms
-            );
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                prom.len(),
-                prom
-            );
-            let _ = s.write_all(resp.as_bytes());
-            let _ = s.flush();
-            continue;
-        }
-        if method == "GET" && path == "/v1/models" {
-            let body = "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-r1-671b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"llama-4-maverick-400b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"kenya-moe-30b-a3b\",\"object\":\"model\",\"owned_by\":\"alice-kenya-swarm\"}]}";
-            write_http_json(&mut s, "200 OK", body);
-            continue;
-        }
-        if method == "POST" && path == "/v1/chat/completions" {
-            req_id += 1;
-            let routed = has_business_intent(&body_str);
-            let want_stream = body_str.contains("\"stream\":true") || body_str.contains("\"stream\": true");
-            let t0 = Instant::now();
-            // Encode prompt into a real K-token DeepSeek-R1 671B hidden_dim=7168 INT8 batch!
-            let total_elems = 7168 * k;
-            let seed = body_str.bytes().fold(17u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
-            let hidden: Vec<f32> = (0..total_elems)
-                .map(|i| (((i as u64).wrapping_add(seed) as f32) * 0.0013).sin() * 2.0)
-                .collect();
-            let pkt = quantize_f32_to_i8(&hidden);
-            let ring_res = if ring_entry == "local" {
-                let mut h = dequantize_i8_to_f32(&pkt);
-                stage_layer_transform(&mut h, 0.05);
-                Ok(quantize_f32_to_i8(&h))
-            } else {
-                forward_once(ring_entry, &pkt, &mut ring_cache)
-            };
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            last_ring_ms = elapsed_ms;
-            tokens_verified += k as u64;
-            if routed {
-                foreman_routes += 1;
-            }
-            match ring_res {
-                Ok(out_pkt) => {
-                    let sig = fnv1a_64_f32(&dequantize_i8_to_f32(&out_pkt)[..64]);
-                    let msg = if routed {
-                        format!(
-                            "[ce-pod-node Rust OpenAI Gateway · K={} verified in {:.2}ms · ring={} · sig={:016x}] Business/deal intent detected -> ROUTED TO FOREMAN (https://play.ce-net.com/play-api/os/api/foreman/intake) for instant storefront generation & customer closing!",
-                            k, elapsed_ms, ring_entry, sig
-                        )
-                    } else {
-                        format!(
-                            "[ce-pod-node Rust OpenAI Gateway · K={} verified in {:.2}ms · ring={} · sig={:016x}] Distributed 671B INT8 CEP1 ring pass complete ({} bytes INT8).",
-                            k, elapsed_ms, ring_entry, sig, out_pkt.data.len() + 12
-                        )
-                    };
-                    if want_stream {
-                        write_http_sse(&mut s, req_id, &msg);
-                    } else {
-                        let resp_json = format!(
-                            "{{\"id\":\"chatcmpl-cepod-{}\",\"object\":\"chat.completion\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":16,\"completion_tokens\":{},\"total_tokens\":{}}},\"ce_pod\":{{\"ring\":\"{}\",\"k_tokens\":{},\"ring_ms\":{:.2},\"int8_bytes\":{},\"routed_to_foreman\":{},\"arch\":\"{}\"}}}}",
-                            req_id,
-                            json_escape(&msg),
-                            k,
-                            16 + k,
-                            json_escape(ring_entry),
-                            k,
-                            elapsed_ms,
-                            out_pkt.data.len() + 12,
-                            routed,
-                            env::consts::ARCH
-                        );
-                        write_http_json(&mut s, "200 OK", &resp_json);
-                    }
-                }
-                Err(e) => {
-                    let err_json = format!("{{\"error\":\"ring_unavailable: {}\"}}", json_escape(&e.to_string()));
-                    write_http_json(&mut s, "503 Service Unavailable", &err_json);
-                }
-            }
-            continue;
-        }
-        write_http_json(&mut s, "404 Not Found", "{\"error\":\"not_found\"}");
+        let ring = ring_entry.to_string();
+        let m = Arc::clone(&metrics);
+        std::thread::spawn(move || {
+            handle_openai_client(s, &ring, k, &m);
+        });
     }
 }
 
@@ -986,6 +1009,45 @@ mod tests {
         assert!(out3.contains("ce_pod_requests_total 2"), "got: {}", out3);
         assert!(out3.contains("ce_pod_tokens_verified_total 10"), "got: {}", out3);
         assert!(out3.contains("ce_pod_foreman_routes_total 1"), "got: {}", out3);
+    }
+
+    #[test]
+    fn openai_gateway_handles_16_concurrent_clients_lock_free() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway(&a, "local", 5);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut handles = Vec::new();
+        for idx in 0..16 {
+            let target = addr.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut s = TcpStream::connect(&target).unwrap();
+                let payload = format!("{{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{{\"role\":\"user\",\"content\":\"Math question #{}\"}}]}} ", idx);
+                let req = format!(
+                    "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                s.write_all(req.as_bytes()).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                assert!(out.contains("200 OK"), "client {} got: {}", idx, out);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let mut sm = TcpStream::connect(&addr).unwrap();
+        sm.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut prom = String::new();
+        sm.read_to_string(&mut prom).unwrap();
+        assert!(prom.contains("ce_pod_requests_total 16"), "got: {}", prom);
+        assert!(prom.contains("ce_pod_tokens_verified_total 80"), "got: {}", prom);
     }
 
     #[test]
