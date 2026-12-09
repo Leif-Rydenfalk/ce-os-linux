@@ -2423,6 +2423,93 @@ fn build_discovered_ring_plan(peers: &[(String, String, String, usize, u64, u16)
     )
 }
 
+fn http_call_raw(addr: &str, method: &str, path: &str, body: Option<&str>) -> std::io::Result<String> {
+    let mut s = TcpStream::connect(addr)?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(4)));
+    let req = match body {
+        Some(b) => format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method, path, addr, b.len(), b
+        ),
+        None => format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            method, path, addr
+        ),
+    };
+    s.write_all(req.as_bytes())?;
+    s.flush()?;
+    let mut raw = String::new();
+    s.read_to_string(&mut raw)?;
+    Ok(raw)
+}
+
+fn federate_self_to_hub(hub_addr: &str, pod_id: &str, location: &str, laptops: u64, gateway_url: &str) -> std::io::Result<String> {
+    let (_, _, bat_status) = local_ram_and_battery();
+    let power_mode = if bat_status.eq_ignore_ascii_case("Discharging") {
+        "kplc_blackout_battery"
+    } else {
+        "solar_grid"
+    };
+    let payload = format!(
+        "{{\"pod_id\":\"{}\",\"location\":\"{}\",\"gateway_url\":\"{}\",\"laptops\":{},\"power_mode\":\"{}\",\"diloco_round\":1}}",
+        json_escape(pod_id),
+        json_escape(location),
+        json_escape(gateway_url),
+        laptops.max(1),
+        power_mode
+    );
+    http_call_raw(hub_addr, "POST", "/v1/pod/federate", Some(&payload))
+}
+
+/// Pure-Rust zero-dependency 16-check live gateway verifier (`ce-pod-node verify-gateway <host:port>`).
+fn verify_gateway_live(addr: &str) -> (usize, usize, String) {
+    let t0 = Instant::now();
+    let checks: Vec<(&str, &str, &str, Option<&str>, &str)> = vec![
+        ("health", "GET", "/health", None, "ce-pod-node-rs"),
+        ("models", "GET", "/v1/models", None, "deepseek-r1-671b-nairobi"),
+        ("chat_json", "POST", "/v1/chat/completions", Some("{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{\"role\":\"user\",\"content\":\"Start a business website in Nairobi\"}]}"), "\"routed_to_foreman\":true"),
+        ("chat_sse", "POST", "/v1/chat/completions", Some("{\"model\":\"deepseek-r1-671b-nairobi\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"), "data: [DONE]"),
+        ("completions_fim", "POST", "/v1/completions", Some("{\"model\":\"deepseek-r1-671b-nairobi\",\"prompt\":\"fn main() {\"}"), "\"text_completion\""),
+        ("embeddings_256", "POST", "/v1/embeddings", Some("{\"model\":\"ce-pod-embed-256\",\"input\":\"Nairobi Solar Pod\"}"), "ce-pod-embed-256"),
+        ("diloco_status", "GET", "/v1/diloco/status", None, "\"checkpoint_cid\""),
+        ("pod_power", "GET", "/v1/pod/power", None, "\"inference_671b_active\":true"),
+        ("pod_cluster", "GET", "/v1/pod/cluster", None, "\"recommended_llm\""),
+        ("pod_topology_svg", "GET", "/v1/pod/topology-svg", None, "image/svg+xml"),
+        ("pod_federation", "GET", "/v1/pod/federation", None, "\"federated_pods\""),
+        ("pod_federation_svg", "GET", "/v1/pod/federation-svg", None, "Kenya Solar Pod Federation"),
+        ("pod_scale_plan_1000", "GET", "/v1/pod/scale-plan?laptops=1000&ram_gb=16&gpu_draft=20", None, "\"parallel_671b_rings\":28"),
+        ("pod_benchmark", "GET", "/v1/pod/benchmark", None, "\"compression_x\":4.00"),
+        ("pod_launch_and_env", "GET", "/v1/pod/env-export", None, "export CE_POD_NODES="),
+        ("pod_agent_spec_metrics", "GET", "/v1/pod/agent-spec", None, "\"pod_federation_svg\""),
+    ];
+    let mut passed = 0usize;
+    let mut failed = Vec::new();
+    for (name, method, path, body, expect) in &checks {
+        match http_call_raw(addr, method, path, *body) {
+            Ok(resp) if resp.contains("200 OK") && resp.contains(expect) => {
+                passed += 1;
+            }
+            Ok(_) => failed.push(format!("\"{}\"", name)),
+            Err(_) => failed.push(format!("\"{}:conn_err\"", name)),
+        }
+    }
+    let total = checks.len();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let summary = format!(
+        "{{\"ok\":{},\"target\":\"{}\",\"passed\":{},\"total\":{},\"elapsed_ms\":{:.2},\"failed\":[{}],\"arch\":\"{}\"}}",
+        passed == total,
+        json_escape(addr),
+        passed,
+        total,
+        elapsed_ms,
+        failed.join(","),
+        env::consts::ARCH
+    );
+    (passed, total, summary)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
@@ -2491,6 +2578,34 @@ fn main() {
                     Err(e) => eprintln!("[ce-pod-node] heartbeat retry ({}): {}", gw, e),
                 }
                 std::thread::sleep(Duration::from_secs(every_s));
+            }
+        }
+        "federate-self" => {
+            let hub = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8081");
+            let pid = args.get(3).map(|s| s.as_str()).unwrap_or("pod-nairobi-01");
+            let loc = args.get(4).map(|s| s.as_str()).unwrap_or("Nairobi, Kenya");
+            let laps: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(100);
+            let url = args.get(6).map(|s| s.as_str()).unwrap_or("https://play.ce-net.com/play-api/os");
+            match federate_self_to_hub(hub, pid, loc, laps, url) {
+                Ok(raw) => {
+                    if let Some((_, body)) = raw.split_once("\r\n\r\n") {
+                        println!("{}", body.trim());
+                    } else {
+                        println!("{}", raw.trim());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string()));
+                    std::process::exit(1);
+                }
+            }
+        }
+        "verify-gateway" => {
+            let target = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8081");
+            let (passed, total, summary) = verify_gateway_live(target);
+            println!("{}", summary);
+            if passed != total {
+                std::process::exit(1);
             }
         }
         "openai-gateway" => {
@@ -3541,5 +3656,36 @@ mod tests {
         ];
         let svg = render_federation_svg(&pods);
         assert!(svg.contains("Kenya Solar Pod Federation (2 pods") && svg.contains("200 laptops") && svg.contains("pod-kilimani-01") && svg.contains("BATTERY UPS"));
+    }
+
+    #[test]
+    fn federate_self_cli_registers_solar_pod_into_kenya_hub() {
+        let p = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = p.local_addr().unwrap().to_string();
+        drop(p);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        let _ = connect_retry(&addr);
+
+        let raw = federate_self_to_hub(&addr, "pod-westlands-04", "Westlands, Nairobi", 120, "https://play.ce-net.com/play-api/os").unwrap();
+        assert!(raw.contains("200 OK") && raw.contains("\"total_laptops\":120"), "got: {}", raw);
+    }
+
+    #[test]
+    fn verify_gateway_cli_passes_all_16_live_checks_against_local_pod() {
+        let p = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = p.local_addr().unwrap().to_string();
+        drop(p);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        let _ = connect_retry(&addr);
+
+        let (passed, total, summary) = verify_gateway_live(&addr);
+        assert_eq!(passed, total, "failed checks: {}", summary);
+        assert_eq!(total, 16);
     }
 }
