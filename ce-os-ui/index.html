@@ -388,10 +388,11 @@ function renderCellBody(cell) {
       <div class="item" style="border-color:rgba(56,189,248,0.4)">
         <div class="item-top"><span class="tag">LIVE RUST GATEWAY (/v1 + /metrics + DiLoCo)</span><span class="pass">${POD_METRICS.last_ms} ms</span></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · Toks: ${POD_METRICS.toks} · DiLoCo R${POD_METRICS.d_rounds} (${POD_METRICS.d_rej} poison blocked)</span>
+          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · Toks: ${POD_METRICS.toks} · DiLoCo R${POD_METRICS.d_rounds} (${POD_METRICS.d_rej} poison) · Nodes: ${POD_METRICS.nodes} (${POD_METRICS.cram}GB)</span>
           <div style="display:flex;gap:4px">
             <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping K=5</button>
-            <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE Round</button>
+            <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE</button>
+            <button class="cyan" style="padding:2px 7px;font-size:10px" onclick="registerDemoNode()">+ Join Node</button>
           </div>
         </div>
       </div>
@@ -529,7 +530,7 @@ $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)
 $('cellSearch').oninput = renderCanvas;
 window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
 
-let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0', d_rounds: 0, d_rej: 0 }, RAG_HITS = [];
+let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0', d_rounds: 0, d_rej: 0, nodes: 0, cram: '0.0' }, RAG_HITS = [];
 window.searchOfflineRag = async () => {
   const q = ($('ragQuery')?.value || '').trim() || 'Newton force Ohm law';
   const r = await api('/api/rag/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, top_k: 2 }) });
@@ -549,9 +550,16 @@ async function loadPodMetrics() {
     if (!r.ok) return;
     const txt = await r.text();
     const g = (k) => { const m = txt.match(new RegExp(k + '\\s+([0-9.]+)')); return m ? m[1] : '0'; };
-    POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total') };
+    POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total'), nodes: g('ce_pod_active_nodes'), cram: g('ce_pod_cluster_ram_gb') };
   } catch (_) {}
 }
+window.registerDemoNode = async () => {
+  const n = Number(POD_METRICS.nodes || 0) + 1;
+  const r = await api('/v1/pod/register', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ node_id: `nairobi-t480-${String(n).padStart(2,'0')}`, ip: `10.77.50.${10 + n}`, arch: 'x86_64', cores: 4, ram_mb: 16384, tcp_port: 9101, battery_pct: 94 }) });
+  await loadPodMetrics();
+  renderCanvas();
+  if (r.ok) toast(`Joined node #${r.discovered} -> ${r.usable_ram_gb}GB usable · Auto LLM: ${r.recommended_llm}`);
+};
 window.pingRustPod = async () => {
   const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });
   await loadPodMetrics();

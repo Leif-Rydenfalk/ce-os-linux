@@ -22,7 +22,9 @@ CE_DC_COORDINATOR_URL="$COORD_URL" \
 python3 "$SRC_DIR/datacenter/cluster_llm.py" &
 WPID=$!
 
-RUST_BIN="$SRC_DIR/pods/ce-pod-node-rs/target/release/ce-pod-node"
+RUST_BIN="${CE_POD_BIN:-$SRC_DIR/pods/ce-pod-node-rs/target/release/ce-pod-node}"
+[ -x "$RUST_BIN" ] || RUST_BIN="$SRC_DIR/pods/ce-pod-node-$(uname -m)"
+[ -x "$RUST_BIN" ] || RUST_BIN="$SRC_DIR/pods/ce-pod-node-arm64"
 if [ -x "$RUST_BIN" ]; then
   RAM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 16384)
   echo "[join-pod] Starting zero-config UDP Pod auto-discovery beacon on 0.0.0.0:29950"
@@ -31,6 +33,10 @@ if [ -x "$RUST_BIN" ]; then
   "$RUST_BIN" worker "0.0.0.0:${TCP_PORT}" "$NEXT_STAGE" sink &
   echo "[join-pod] Exposing OpenAI-compatible gateway on http://127.0.0.1:8081 (auto-discovered by ce-os!)"
   "$RUST_BIN" openai-gateway "127.0.0.1:8081" "127.0.0.1:${TCP_PORT}" 5 &
+  if [ -n "${CE_POD_GATEWAY_ADDR:-}" ]; then
+    echo "[join-pod] Registering self into Solar Pod gateway: $CE_POD_GATEWAY_ADDR"
+    "$RUST_BIN" register-self "$CE_POD_GATEWAY_ADDR" "$(hostname)" "$MY_IP" "$TCP_PORT" || true
+  fi
 fi
 
 wait "$WPID"
