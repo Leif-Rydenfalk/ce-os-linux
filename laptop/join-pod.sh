@@ -24,6 +24,9 @@ WPID=$!
 
 RUST_BIN="$SRC_DIR/pods/ce-pod-node-rs/target/release/ce-pod-node"
 if [ -x "$RUST_BIN" ]; then
+  RAM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 16384)
+  echo "[join-pod] Starting zero-config UDP Pod auto-discovery beacon on 0.0.0.0:29950"
+  "$RUST_BIN" discover-beacon 0.0.0.0:29950 "$(hostname)" "$TCP_PORT" "$RAM_MB" &
   echo "[join-pod] Starting native Rust INT8 pipeline worker on 0.0.0.0:${TCP_PORT} -> ${NEXT_STAGE}"
   "$RUST_BIN" worker "0.0.0.0:${TCP_PORT}" "$NEXT_STAGE" sink &
   echo "[join-pod] Exposing OpenAI-compatible gateway on http://127.0.0.1:8081 (auto-discovered by ce-os!)"

@@ -871,6 +871,60 @@ fn scan_udp_peers(target_addr: &str, timeout_ms: u64) -> Vec<(String, String, St
     peers
 }
 
+/// Auto-selects the biggest runnable open-weights LLM and builds exact CEP1 ring + llama.cpp-rpc topology
+/// directly from UDP-discovered Solar Pod laptops!
+fn build_discovered_ring_plan(peers: &[(String, String, String, usize, u64, u16)]) -> String {
+    let total_ram_mb: u64 = peers.iter().map(|p| p.4).sum();
+    let usable_ram_gb = ((total_ram_mb as f64) / 1024.0) * 0.78;
+    let total_cores: usize = peers.iter().map(|p| p.3).sum();
+    let model = if usable_ram_gb >= 440.0 {
+        "DeepSeek-R1-671B-Q4_K_M (MoE 37B active)"
+    } else if usable_ram_gb >= 270.0 {
+        "Llama-4-Maverick-400B-Q4_K_M (MoE 17B active)"
+    } else if usable_ram_gb >= 164.0 {
+        "Qwen3-235B-A22B-Q4_K_M (MoE 22B active)"
+    } else if usable_ram_gb >= 24.0 {
+        "Qwen3-30B-A3B-Q4_K_M (MoE 3B active)"
+    } else {
+        "Qwen2.5-Coder-7B-Q4_K_M (Edge Local)"
+    };
+    let rpc_list: String = peers
+        .iter()
+        .map(|p| format!("{}:50052", p.1))
+        .collect::<Vec<_>>()
+        .join(",");
+    let n = peers.len();
+    let stages: Vec<String> = peers
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let primary = if i + 1 < n {
+                format!("{}:{}", peers[i + 1].1, peers[i + 1].5)
+            } else {
+                "sink".to_string()
+            };
+            let fallback = if i + 2 < n {
+                format!("{}:{}", peers[i + 2].1, peers[i + 2].5)
+            } else {
+                "sink".to_string()
+            };
+            format!(
+                "{{\"stage\":{},\"node_id\":\"{}\",\"listen\":\"0.0.0.0:{}\",\"primary_next\":\"{}\",\"fallback_next\":\"{}\"}}",
+                i, json_escape(&p.0), p.5, json_escape(&primary), json_escape(&fallback)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"ok\":true,\"discovered\":{},\"total_cores\":{},\"usable_ram_gb\":{:.1},\"recommended_llm\":\"{}\",\"llamacpp_rpc\":\"{}\",\"cep1_ring\":[{}]}}",
+        n,
+        total_cores,
+        usable_ram_gb,
+        json_escape(model),
+        json_escape(&rpc_list),
+        stages.join(",")
+    )
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
@@ -900,6 +954,12 @@ fn main() {
                 })
                 .collect();
             println!("{{\"ok\":true,\"discovered\":{},\"peers\":[{}]}}", peers.len(), items.join(","));
+        }
+        "discover-plan" => {
+            let target = args.get(2).map(|s| s.as_str()).unwrap_or("255.255.255.255:29950");
+            let ms: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(500);
+            let peers = scan_udp_peers(target, ms);
+            println!("{}", build_discovered_ring_plan(&peers));
         }
         "openai-gateway" => {
             let listen = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8081");
@@ -1149,6 +1209,19 @@ mod tests {
         assert_eq!(peers[0].0, "thinkpad-t480-slot01");
         assert_eq!(peers[0].4, 16384);
         assert_eq!(peers[0].5, 9101);
+    }
+
+    #[test]
+    fn discover_plan_auto_selects_671b_and_emits_failover_ring() {
+        // Simulate 40 discovered 16GB Nairobi ThinkPads (~499 GB usable RAM -> DeepSeek-R1 671B!)
+        let peers: Vec<(String, String, String, usize, u64, u16)> = (0..40)
+            .map(|i| (format!("t480-{:02}", i), format!("10.77.50.{}", 51 + i), "x86_64".into(), 4, 16384, 9101))
+            .collect();
+        let plan = build_discovered_ring_plan(&peers);
+        assert!(plan.contains("DeepSeek-R1-671B-Q4_K_M"), "got: {}", plan);
+        assert!(plan.contains("\"primary_next\":\"10.77.50.52:9101\""), "got: {}", plan);
+        assert!(plan.contains("\"fallback_next\":\"10.77.50.53:9101\""), "got: {}", plan);
+        assert!(plan.contains("10.77.50.51:50052,10.77.50.52:50052"), "got: {}", plan);
     }
 
     #[test]
