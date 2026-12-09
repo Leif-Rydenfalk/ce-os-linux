@@ -393,6 +393,7 @@ function renderCellBody(cell) {
             <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping K=5</button>
             <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE</button>
             <button class="cyan" style="padding:2px 7px;font-size:10px" onclick="registerDemoNode()">+ Join Node</button>
+            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch .sh</a>
           </div>
         </div>
         <div style="font-size:10px;color:var(--cyan);margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
