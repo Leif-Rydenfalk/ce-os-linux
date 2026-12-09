@@ -797,6 +797,65 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn sanitize_tsv(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '|' || c == '\n' || c == '\r' || c == '\t' { '_' } else { c })
+        .collect()
+}
+
+fn save_peers_atomic(path: &str, peers: &[ClusterPeer]) -> std::io::Result<()> {
+    let mut out = String::new();
+    for p in peers {
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}\n",
+            sanitize_tsv(&p.node_id),
+            sanitize_tsv(&p.ip),
+            sanitize_tsv(&p.arch),
+            p.cores,
+            p.ram_mb,
+            p.tcp_port,
+            p.battery_pct,
+            p.last_seen_epoch
+        ));
+    }
+    let tmp = format!("{}.tmp", path);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(out.as_bytes())?;
+    let _ = f.sync_all();
+    drop(f);
+    fs::rename(&tmp, path)
+}
+
+fn load_peers(path: &str) -> Vec<ClusterPeer> {
+    let txt = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let mut peers = Vec::new();
+    for line in txt.lines() {
+        let p: Vec<&str> = line.trim().split('|').collect();
+        if p.len() >= 8 {
+            peers.push(ClusterPeer {
+                node_id: p[0].to_string(),
+                ip: p[1].to_string(),
+                arch: p[2].to_string(),
+                cores: p[3].parse().unwrap_or(4),
+                ram_mb: p[4].parse().unwrap_or(16384),
+                tcp_port: p[5].parse().unwrap_or(9101),
+                battery_pct: p[6].parse().unwrap_or(100),
+                last_seen_epoch: p[7].parse().unwrap_or(0),
+            });
+        }
+    }
+    peers.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    peers
+}
+
 fn local_ram_and_battery() -> (u64, u32) {
     let mut ram_mb: u64 = 16384;
     if let Ok(mem) = fs::read_to_string("/proc/meminfo") {
@@ -978,6 +1037,7 @@ fn handle_openai_client(
     diloco_state: &Arc<Mutex<DiLoCoState>>,
     ckpt_path: Option<&str>,
     cluster_peers: &Arc<Mutex<Vec<ClusterPeer>>>,
+    peers_path: Option<&str>,
 ) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, body_str) = match read_http_request(&mut s) {
@@ -1028,6 +1088,11 @@ fn handle_openai_client(
         let ram_mb = extract_json_u64_field(&body_str, "ram_mb", 16384).clamp(512, 1_048_576);
         let tcp_port = extract_json_u64_field(&body_str, "tcp_port", 9101).clamp(1024, 65535) as u16;
         let battery_pct = extract_json_u64_field(&body_str, "battery_pct", 100).clamp(0, 100) as u32;
+        let bat_status = extract_json_str_field(&body_str, "battery_status", "AC");
+        let auto_shed = battery_pct <= 25 && bat_status.eq_ignore_ascii_case("Discharging");
+        if auto_shed {
+            metrics.power_mode.store(1, Ordering::Relaxed);
+        }
         let peer = ClusterPeer {
             node_id: node_id.clone(),
             ip,
@@ -1045,6 +1110,10 @@ fn handle_openai_client(
             peers.push(peer);
         }
         peers.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        let persisted = match peers_path {
+            Some(p) => save_peers_atomic(p, &peers).is_ok(),
+            None => false,
+        };
         let count = peers.len() as u64;
         let sum_ram: u64 = peers.iter().map(|p| p.ram_mb).sum();
         metrics.active_nodes.store(count, Ordering::Relaxed);
@@ -1055,7 +1124,37 @@ fn handle_openai_client(
             .collect();
         drop(peers);
         let plan_json = build_discovered_ring_plan(&tuples);
-        write_http_json(&mut s, "200 OK", &plan_json);
+        let trimmed = plan_json.trim_end_matches('}');
+        let out = format!(
+            "{},\"persisted\":{},\"auto_shed_triggered\":{}}}",
+            trimmed, persisted, auto_shed
+        );
+        write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/deregister" {
+        let node_id = extract_json_str_field(&body_str, "node_id", "");
+        let mut peers = cluster_peers.lock().unwrap();
+        let before = peers.len();
+        peers.retain(|p| p.node_id != node_id);
+        let removed = before.saturating_sub(peers.len());
+        let persisted = match peers_path {
+            Some(p) => save_peers_atomic(p, &peers).is_ok(),
+            None => false,
+        };
+        let count = peers.len() as u64;
+        let sum_ram: u64 = peers.iter().map(|p| p.ram_mb).sum();
+        metrics.active_nodes.store(count, Ordering::Relaxed);
+        metrics.cluster_ram_mb.store(sum_ram, Ordering::Relaxed);
+        drop(peers);
+        let out = format!(
+            "{{\"ok\":true,\"node_id\":\"{}\",\"removed\":{},\"remaining\":{},\"persisted\":{}}}",
+            json_escape(&node_id),
+            removed,
+            count,
+            persisted
+        );
+        write_http_json(&mut s, "200 OK", &out);
         return;
     }
     if method == "GET" && path == "/v1/pod/cluster" {
@@ -1323,6 +1422,7 @@ fn run_openai_gateway_full(
     k_tokens: usize,
     upstream_llm: Option<String>,
     ckpt_path: Option<String>,
+    peers_path: Option<String>,
 ) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
@@ -1330,11 +1430,17 @@ fn run_openai_gateway_full(
         Some(p) => load_checkpoint(p, 4096),
         None => (DiLoCoState::new(4096), false),
     };
+    let init_peers = match peers_path.as_deref() {
+        Some(p) => load_peers(p),
+        None => Vec::new(),
+    };
+    let init_nodes = init_peers.len() as u64;
+    let init_ram: u64 = init_peers.iter().map(|p| p.ram_mb).sum();
     let init_rounds = init_diloco.round;
     let init_acc = init_diloco.total_accepted;
     let init_rej = init_diloco.total_rejected;
     let diloco_state = Arc::new(Mutex::new(init_diloco));
-    let cluster_peers: Arc<Mutex<Vec<ClusterPeer>>> = Arc::new(Mutex::new(Vec::new()));
+    let cluster_peers: Arc<Mutex<Vec<ClusterPeer>>> = Arc::new(Mutex::new(init_peers));
     let metrics = Arc::new(GatewayMetrics {
         req_count: AtomicU64::new(0),
         tokens_verified: AtomicU64::new(0),
@@ -1344,12 +1450,12 @@ fn run_openai_gateway_full(
         diloco_accepted: AtomicU64::new(init_acc),
         diloco_rejected: AtomicU64::new(init_rej),
         power_mode: AtomicU64::new(0),
-        active_nodes: AtomicU64::new(0),
-        cluster_ram_mb: AtomicU64::new(0),
+        active_nodes: AtomicU64::new(init_nodes),
+        cluster_ram_mb: AtomicU64::new(init_ram),
     });
     eprintln!(
-        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={})",
-        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds
+        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={})",
+        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds, init_nodes
     );
 
     for conn in listener.incoming() {
@@ -1360,24 +1466,26 @@ fn run_openai_gateway_full(
         let ring = ring_entry.to_string();
         let up = upstream_llm.clone();
         let cp = ckpt_path.clone();
+        let pp = peers_path.clone();
         let m = Arc::clone(&metrics);
         let ds = Arc::clone(&diloco_state);
         let peers = Arc::clone(&cluster_peers);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers);
+            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref());
         });
     }
 }
 
 #[cfg(test)]
 fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
-    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, upstream_llm, None);
+    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, upstream_llm, None, None);
 }
 
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let up = env::var("CE_POD_UPSTREAM_LLM").ok().filter(|v| !v.trim().is_empty());
     let cp = env::var("CE_POD_CHECKPOINT_PATH").ok().filter(|v| !v.trim().is_empty());
-    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, up, cp);
+    let pp = env::var("CE_POD_PEERS_PATH").ok().filter(|v| !v.trim().is_empty());
+    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, up, cp, pp);
 }
 
 /// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
@@ -1966,7 +2074,7 @@ mod tests {
         let a = addr.clone();
         let c = ckpt_s.clone();
         std::thread::spawn(move || {
-            run_openai_gateway_full(&a, "local", 5, None, Some(c));
+            run_openai_gateway_full(&a, "local", 5, None, Some(c), None);
         });
         std::thread::sleep(Duration::from_millis(80));
 
@@ -2007,7 +2115,7 @@ mod tests {
         drop(probe);
         let a = addr.clone();
         std::thread::spawn(move || {
-            run_openai_gateway_full(&a, "local", 5, None, None);
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
         });
         std::thread::sleep(Duration::from_millis(80));
 
@@ -2046,7 +2154,7 @@ mod tests {
         drop(probe);
         let a = addr.clone();
         std::thread::spawn(move || {
-            run_openai_gateway_full(&a, "local", 5, None, None);
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
         });
         std::thread::sleep(Duration::from_millis(80));
 
@@ -2092,7 +2200,7 @@ mod tests {
         drop(probe);
         let a = addr.clone();
         std::thread::spawn(move || {
-            run_openai_gateway_full(&a, "local", 5, None, None);
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
         });
         std::thread::sleep(Duration::from_millis(80));
 
@@ -2104,5 +2212,92 @@ mod tests {
         let mut out = String::new();
         sc.read_to_string(&mut out).unwrap();
         assert!(out.contains("kilimani-thinkpad-01"), "got: {}", out);
+    }
+
+    #[test]
+    fn cluster_peers_persist_across_restart_and_deregister_cleanly() {
+        let pfile = std::env::temp_dir().join(format!("ce_pod_peers_test_{}.tsv", std::process::id()));
+        let ppath = pfile.to_string_lossy().to_string();
+        let _ = fs::remove_file(&ppath);
+
+        let probe1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = probe1.local_addr().unwrap().to_string();
+        drop(probe1);
+        let a1 = addr1.clone();
+        let pp1 = ppath.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a1, "local", 5, None, None, Some(pp1));
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        for (nid, ip) in [("node-a", "10.77.50.1"), ("node-b", "10.77.50.2")] {
+            let mut s = TcpStream::connect(&addr1).unwrap();
+            let payload = format!("{{\"node_id\":\"{}\",\"ip\":\"{}\",\"arch\":\"x86_64\",\"cores\":4,\"ram_mb\":16384,\"tcp_port\":9101,\"battery_pct\":95}}", nid, ip);
+            let req = format!("POST /v1/pod/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            assert!(resp.contains("\"persisted\":true"), "got: {}", resp);
+        }
+
+        // Start a brand-new gateway instance reading the same peers file (simulating cold restart!)
+        let probe2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = probe2.local_addr().unwrap().to_string();
+        drop(probe2);
+        let a2 = addr2.clone();
+        let pp2 = ppath.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a2, "local", 5, None, None, Some(pp2));
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut sc = TcpStream::connect(&addr2).unwrap();
+        sc.write_all(b"GET /v1/pod/cluster HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        sc.read_to_string(&mut out).unwrap();
+        assert!(out.contains("\"discovered\":2") && out.contains("node-a") && out.contains("node-b"), "got: {}", out);
+
+        // Deregister node-b cleanly and verify remaining == 1
+        let mut sd = TcpStream::connect(&addr2).unwrap();
+        let dp = "{\"node_id\":\"node-b\"}";
+        let dreq = format!("POST /v1/pod/deregister HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", dp.len(), dp);
+        sd.write_all(dreq.as_bytes()).unwrap();
+        let mut dout = String::new();
+        sd.read_to_string(&mut dout).unwrap();
+        assert!(dout.contains("\"removed\":1") && dout.contains("\"remaining\":1"), "got: {}", dout);
+
+        let reloaded = load_peers(&ppath);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].node_id, "node-a");
+        let _ = fs::remove_file(&ppath);
+    }
+
+    #[test]
+    fn low_battery_discharging_peer_auto_triggers_kplc_blackout_shedding() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut s = TcpStream::connect(&addr).unwrap();
+        let payload = "{\"node_id\":\"kibera-t480-07\",\"ip\":\"10.77.50.77\",\"arch\":\"x86_64\",\"cores\":4,\"ram_mb\":16384,\"tcp_port\":9101,\"battery_pct\":20,\"battery_status\":\"Discharging\"}";
+        let req = format!("POST /v1/pod/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("\"auto_shed_triggered\":true"), "got: {}", out);
+
+        // DiLoCo must now be automatically shed (503)!
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        let p2 = "{\"node_id\":\"kibera-t480-07\",\"workers\":2}";
+        let r2 = format!("POST /v1/diloco/round HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p2.len(), p2);
+        s2.write_all(r2.as_bytes()).unwrap();
+        let mut o2 = String::new();
+        s2.read_to_string(&mut o2).unwrap();
+        assert!(o2.contains("503 Service Unavailable") && o2.contains("training_shed_for_kplc_blackout"), "got: {}", o2);
     }
 }

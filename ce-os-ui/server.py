@@ -878,7 +878,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
 
-        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power", "/v1/pod/register"):
+        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power", "/v1/pod/register", "/v1/pod/deregister"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 raw_in = json.dumps(body).encode("utf-8")
