@@ -24,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -675,7 +676,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "jobs": jobs})
             return
 
-        if path in ("/v1/models", "/v1/diloco/status", "/metrics"):
+        if path in ("/v1/models", "/v1/diloco/status", "/v1/pod/power", "/metrics"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 req = urllib.request.Request(f"http://{ollama_host}:8081{path}", method="GET")
@@ -877,7 +878,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
 
-        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round"):
+        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 raw_in = json.dumps(body).encode("utf-8")
@@ -887,26 +888,36 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=15.0) as resp:
-                    ctype = resp.headers.get("Content-Type", "application/json")
-                    if "text/event-stream" in ctype.lower():
+                try:
+                    with urllib.request.urlopen(req, timeout=15.0) as resp:
+                        ctype = resp.headers.get("Content-Type", "application/json")
+                        if "text/event-stream" in ctype.lower():
+                            self.send_response(resp.status)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Cache-Control", "no-cache")
+                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            while True:
+                                chunk = resp.readline()
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            self.close_connection = True
+                            return
+                        raw = resp.read()
                         self.send_response(resp.status)
                         self.send_header("Content-Type", ctype)
-                        self.send_header("Cache-Control", "no-cache")
                         self.send_header("Access-Control-Allow-Origin", "*")
-                        self.send_header("Connection", "close")
+                        self.send_header("Content-Length", str(len(raw)))
                         self.end_headers()
-                        while True:
-                            chunk = resp.readline()
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            self.wfile.flush()
-                        self.close_connection = True
+                        self.wfile.write(raw)
                         return
-                    raw = resp.read()
-                    self.send_response(resp.status)
-                    self.send_header("Content-Type", ctype)
+                except urllib.error.HTTPError as he:
+                    raw = he.read()
+                    self.send_response(he.code)
+                    self.send_header("Content-Type", he.headers.get("Content-Type", "application/json"))
                     self.send_header("Access-Control-Allow-Origin", "*")
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()

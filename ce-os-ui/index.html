@@ -563,6 +563,7 @@ window.runRustDilocoRound = async () => {
   await loadPodMetrics();
   renderCanvas();
   if (r.ok) toast(`ALICE Round #${r.round} persisted=${r.persisted} · ${r.accepted} honest / ${r.rejected} poison blocked · ${r.checkpoint_cid.slice(0,22)}`);
+  else toast(`KPLC Blackout Shedding: ${r.error || 'training paused'} (671B inference stays LIVE · ckpt ${(r.checkpoint_cid||'').slice(0,18)})`);
 };
 window.loadDcPlan = async (n) => {
   const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');
@@ -575,8 +576,11 @@ window.launchForemanBiz = async () => {
   if (r.ok) { toast(`Routed to ${r.foreman_lane}! Live site ready at /${r.site_path}`); await refreshAll(); }
 };
 window.setPodMode = async (mode) => {
-  const r = await api('/api/pods/state?mode=' + mode + '&laptops=100');
-  if (r.ok) { POD_STATE = r; renderCanvas(); toast(`Pod mode -> ${r.scheduler_action}`); }
+  const [r] = await Promise.all([
+    api('/api/pods/state?mode=' + mode + '&laptops=100'),
+    api('/v1/pod/power', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ mode }) }).catch(() => null),
+  ]);
+  if (r.ok) { POD_STATE = r; await loadPodMetrics(); renderCanvas(); toast(`Live Rust Pod mode -> ${r.scheduler_action}`); }
 };
 window.loadPodEff = async (n, g) => {
   const r = await api('/api/pods/efficiency?laptops=' + n + '&gpu_nodes=' + g);

@@ -786,6 +786,7 @@ struct GatewayMetrics {
     diloco_rounds: AtomicU64,
     diloco_accepted: AtomicU64,
     diloco_rejected: AtomicU64,
+    power_mode: AtomicU64, // 0 = solar_grid, 1 = kplc_blackout_battery
 }
 
 /// Fast deterministic 256-dim L2-normalized character 3-gram + token embedding for offline RAG & school search.
@@ -929,9 +930,10 @@ fn handle_openai_client(
         let dr = metrics.diloco_rounds.load(Ordering::Relaxed);
         let da = metrics.diloco_accepted.load(Ordering::Relaxed);
         let dx = metrics.diloco_rejected.load(Ordering::Relaxed);
+        let pm = metrics.power_mode.load(Ordering::Relaxed);
         let prom = format!(
-            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n# HELP ce_pod_diloco_rounds_total Total blackout-resumable ALICE DiLoCo rounds merged\n# TYPE ce_pod_diloco_rounds_total counter\nce_pod_diloco_rounds_total {}\n# HELP ce_pod_diloco_accepted_total Honest worker gradient deltas accepted\n# TYPE ce_pod_diloco_accepted_total counter\nce_pod_diloco_accepted_total {}\n# HELP ce_pod_diloco_rejected_total Byzantine or low-step gradient deltas rejected\n# TYPE ce_pod_diloco_rejected_total counter\nce_pod_diloco_rejected_total {}\n",
-            reqs, toks, fm, last_ms, dr, da, dx
+            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n# HELP ce_pod_diloco_rounds_total Total blackout-resumable ALICE DiLoCo rounds merged\n# TYPE ce_pod_diloco_rounds_total counter\nce_pod_diloco_rounds_total {}\n# HELP ce_pod_diloco_accepted_total Honest worker gradient deltas accepted\n# TYPE ce_pod_diloco_accepted_total counter\nce_pod_diloco_accepted_total {}\n# HELP ce_pod_diloco_rejected_total Byzantine or low-step gradient deltas rejected\n# TYPE ce_pod_diloco_rejected_total counter\nce_pod_diloco_rejected_total {}\n# HELP ce_pod_power_mode Active power mode (0=solar_grid, 1=kplc_blackout_battery)\n# TYPE ce_pod_power_mode gauge\nce_pod_power_mode {}\n",
+            reqs, toks, fm, last_ms, dr, da, dx, pm
         );
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -940,6 +942,33 @@ fn handle_openai_client(
         );
         let _ = s.write_all(resp.as_bytes());
         let _ = s.flush();
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/power" {
+        let pm = metrics.power_mode.load(Ordering::Relaxed);
+        let mode_str = if pm == 1 { "kplc_blackout_battery" } else { "solar_grid" };
+        let body = format!(
+            "{{\"ok\":true,\"power_mode\":\"{}\",\"inference_671b_active\":true,\"alice_diloco_training_active\":{},\"policy\":\"{}\",\"arch\":\"{}\"}}",
+            mode_str,
+            pm == 0,
+            if pm == 1 { "SHED_TRAINING_KEEP_671B_INFERENCE_LIVE" } else { "FULL_CAPACITY_INFERENCE_AND_ALICE_DILOCO" },
+            env::consts::ARCH
+        );
+        write_http_json(&mut s, "200 OK", &body);
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/power" {
+        let req_mode = extract_json_str_field(&body_str, "mode", "solar_grid");
+        let blackout = req_mode.contains("blackout") || req_mode.contains("battery");
+        metrics.power_mode.store(if blackout { 1 } else { 0 }, Ordering::Relaxed);
+        let mode_str = if blackout { "kplc_blackout_battery" } else { "solar_grid" };
+        let body = format!(
+            "{{\"ok\":true,\"power_mode\":\"{}\",\"inference_671b_active\":true,\"alice_diloco_training_active\":{},\"policy\":\"{}\"}}",
+            mode_str,
+            !blackout,
+            if blackout { "SHED_TRAINING_KEEP_671B_INFERENCE_LIVE" } else { "FULL_CAPACITY_INFERENCE_AND_ALICE_DILOCO" }
+        );
+        write_http_json(&mut s, "200 OK", &body);
         return;
     }
     if method == "GET" && path == "/v1/diloco/status" {
@@ -959,6 +988,16 @@ fn handle_openai_client(
         return;
     }
     if method == "POST" && path == "/v1/diloco/round" {
+        if metrics.power_mode.load(Ordering::Relaxed) == 1 {
+            let st = diloco_state.lock().unwrap();
+            let err_json = format!(
+                "{{\"ok\":false,\"error\":\"training_shed_for_kplc_blackout\",\"power_mode\":\"kplc_blackout_battery\",\"inference_671b_active\":true,\"preserved_round\":{},\"checkpoint_cid\":\"{}\"}}",
+                st.round,
+                st.cid()
+            );
+            write_http_json(&mut s, "503 Service Unavailable", &err_json);
+            return;
+        }
         let t0 = Instant::now();
         let node_prefix = extract_json_str_field(&body_str, "node_id", "nairobi-t480");
         let honest_workers = extract_json_u64_field(&body_str, "workers", 3).clamp(1, 32) as usize;
@@ -1154,6 +1193,7 @@ fn run_openai_gateway_full(
         diloco_rounds: AtomicU64::new(init_rounds),
         diloco_accepted: AtomicU64::new(init_acc),
         diloco_rejected: AtomicU64::new(init_rej),
+        power_mode: AtomicU64::new(0),
     });
     eprintln!(
         "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={})",
@@ -1786,5 +1826,44 @@ mod tests {
         s3.read_to_string(&mut out3).unwrap();
         assert!(out3.contains("ce_pod_diloco_rounds_total 1") && out3.contains("ce_pod_diloco_rejected_total 1"), "got: {}", out3);
         let _ = fs::remove_file(&ckpt_s);
+    }
+
+    #[test]
+    fn openai_gateway_sheds_diloco_during_kplc_blackout_while_keeping_inference_live() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 1. Trigger KPLC blackout battery mode
+        let mut s1 = TcpStream::connect(&addr).unwrap();
+        let p1 = "{\"mode\":\"kplc_blackout_battery\"}";
+        let r1 = format!("POST /v1/pod/power HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p1.len(), p1);
+        s1.write_all(r1.as_bytes()).unwrap();
+        let mut o1 = String::new();
+        s1.read_to_string(&mut o1).unwrap();
+        assert!(o1.contains("200 OK") && o1.contains("\"alice_diloco_training_active\":false"), "got: {}", o1);
+
+        // 2. ALICE DiLoCo round must be gracefully shed (503) to protect battery UPS!
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        let p2 = "{\"node_id\":\"t480\",\"workers\":2}";
+        let r2 = format!("POST /v1/diloco/round HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p2.len(), p2);
+        s2.write_all(r2.as_bytes()).unwrap();
+        let mut o2 = String::new();
+        s2.read_to_string(&mut o2).unwrap();
+        assert!(o2.contains("503 Service Unavailable") && o2.contains("training_shed_for_kplc_blackout"), "got: {}", o2);
+
+        // 3. Paying-customer 671B inference MUST stay 200 OK during blackout!
+        let mut s3 = TcpStream::connect(&addr).unwrap();
+        let p3 = "{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello Nairobi\"}]}";
+        let r3 = format!("POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p3.len(), p3);
+        s3.write_all(r3.as_bytes()).unwrap();
+        let mut o3 = String::new();
+        s3.read_to_string(&mut o3).unwrap();
+        assert!(o3.contains("200 OK") && o3.contains("\"chat.completion\""), "got: {}", o3);
     }
 }
