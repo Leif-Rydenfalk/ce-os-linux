@@ -11,7 +11,7 @@
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -810,6 +810,67 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     }
 }
 
+/// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
+/// Responds to "CEPD_WHO" probes with hardware & TCP port metadata so laptops self-assemble rings with 0 manual IPs!
+fn run_udp_beacon(bind_addr: &str, node_id: &str, tcp_port: u16, ram_mb: u64) {
+    let sock = UdpSocket::bind(bind_addr).expect("bind udp beacon");
+    let _ = sock.set_broadcast(true);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    eprintln!("[ce-pod-udp] Auto-discovery beacon listening on {} (node={} tcp={})", bind_addr, node_id, tcp_port);
+    let mut buf = [0u8; 256];
+    loop {
+        if let Ok((n, src)) = sock.recv_from(&mut buf) {
+            let msg = String::from_utf8_lossy(&buf[..n]);
+            if msg.trim() == "CEPD_WHO" {
+                let reply = format!(
+                    "CEPD_IAM|{}|{}|{}|{}|{}",
+                    node_id,
+                    env::consts::ARCH,
+                    cores,
+                    ram_mb,
+                    tcp_port
+                );
+                let _ = sock.send_to(reply.as_bytes(), src);
+            }
+        }
+    }
+}
+
+/// Scans a LAN broadcast or target UDP address for ce-os Solar Pod laptops and outputs JSON ring topology.
+fn scan_udp_peers(target_addr: &str, timeout_ms: u64) -> Vec<(String, String, String, usize, u64, u16)> {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind udp scanner");
+    let _ = sock.set_broadcast(true);
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms.max(50))));
+    let _ = sock.send_to(b"CEPD_WHO", target_addr);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
+    let mut peers = Vec::new();
+    let mut buf = [0u8; 512];
+    while Instant::now() < deadline {
+        match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let txt = String::from_utf8_lossy(&buf[..n]).to_string();
+                let p: Vec<&str> = txt.trim().split('|').collect();
+                if p.len() >= 6 && p[0] == "CEPD_IAM" {
+                    let nid = p[1].to_string();
+                    if !peers.iter().any(|x: &(String, String, String, usize, u64, u16)| x.0 == nid) {
+                        peers.push((
+                            nid,
+                            src.ip().to_string(),
+                            p[2].to_string(),
+                            p[3].parse().unwrap_or(2),
+                            p[4].parse().unwrap_or(8192),
+                            p[5].parse().unwrap_or(9101),
+                        ));
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    peers.sort_by(|a, b| a.0.cmp(&b.0));
+    peers
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("bench");
@@ -817,6 +878,29 @@ fn main() {
         "probe" => println!("{}", probe_hardware_json()),
         "bench" => run_pipeline_bench(),
         "diloco-test" => run_diloco_demo(),
+        "discover-beacon" => {
+            let bind = args.get(2).map(|s| s.as_str()).unwrap_or("0.0.0.0:29950");
+            let nid = args.get(3).map(|s| s.as_str()).unwrap_or("laptop-pod-node");
+            let tport: u16 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(9101);
+            let ram: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(16384);
+            run_udp_beacon(bind, nid, tport, ram);
+        }
+        "discover-scan" => {
+            let target = args.get(2).map(|s| s.as_str()).unwrap_or("255.255.255.255:29950");
+            let ms: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(500);
+            let peers = scan_udp_peers(target, ms);
+            let items: Vec<String> = peers
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    format!(
+                        "{{\"stage\":{},\"node_id\":\"{}\",\"ip\":\"{}\",\"arch\":\"{}\",\"cores\":{},\"ram_mb\":{},\"tcp_port\":{}}}",
+                        idx, json_escape(&p.0), json_escape(&p.1), json_escape(&p.2), p.3, p.4, p.5
+                    )
+                })
+                .collect();
+            println!("{{\"ok\":true,\"discovered\":{},\"peers\":[{}]}}", peers.len(), items.join(","));
+        }
         "openai-gateway" => {
             let listen = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8081");
             let ring = args.get(3).map(|s| s.as_str()).unwrap_or("local");
@@ -1048,6 +1132,23 @@ mod tests {
         sm.read_to_string(&mut prom).unwrap();
         assert!(prom.contains("ce_pod_requests_total 16"), "got: {}", prom);
         assert!(prom.contains("ce_pod_tokens_verified_total 80"), "got: {}", prom);
+    }
+
+    #[test]
+    fn udp_pod_auto_discovery_finds_peer_and_builds_ring() {
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_udp_beacon(&a, "thinkpad-t480-slot01", 9101, 16384);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        let peers = scan_udp_peers(&addr, 300);
+        assert_eq!(peers.len(), 1, "expected 1 discovered peer, got {:?}", peers);
+        assert_eq!(peers[0].0, "thinkpad-t480-slot01");
+        assert_eq!(peers[0].4, 16384);
+        assert_eq!(peers[0].5, 9101);
     }
 
     #[test]

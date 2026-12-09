@@ -371,6 +371,13 @@ function renderCellBody(cell) {
         <b>671B MoE: ${m671.aggregate_cluster_tok_s_optimized || '?'} agg tok/s (${m671.parallel_rings || '?'} rings · ${m671.with_gpu_spec_draft_tok_s_per_ring || '?'} tok/s/ring)</b>
         <div style="font-size:10.5px;color:var(--cyan)">Kenya Model: ${ke.recommended_kenya_model || 'Kenya-MoE-14B-A2B'} (~${ke.est_days_50b_tokens_14b_a2b || '?'}d for 50B tokens)</div>
       </div>
+      <div class="item" style="border-color:rgba(56,189,248,0.4)">
+        <div class="item-top"><span class="tag">LIVE RUST GATEWAY (/v1 + /metrics)</span><span class="pass">${POD_METRICS.last_ms} ms</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · Verified Toks: ${POD_METRICS.toks} · Foreman Routes: ${POD_METRICS.fm}</span>
+          <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping Rust K=5</button>
+        </div>
+      </div>
     `;
   }
   if (cell.kind === 'trana') {
@@ -505,7 +512,22 @@ $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)
 $('cellSearch').oninput = renderCanvas;
 window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
 
-let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [];
+let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0' };
+async function loadPodMetrics() {
+  try {
+    const r = await fetch(API_BASE + '/metrics');
+    if (!r.ok) return;
+    const txt = await r.text();
+    const g = (k) => { const m = txt.match(new RegExp(k + '\\s+([0-9.]+)')); return m ? m[1] : '0'; };
+    POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms') };
+  } catch (_) {}
+}
+window.pingRustPod = async () => {
+  const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });
+  await loadPodMetrics();
+  renderCanvas();
+  if (r.ce_pod) toast(`Rust Pod K=5 verified in ${r.ce_pod.ring_ms}ms · Foreman=${r.ce_pod.routed_to_foreman}`);
+};
 window.loadDcPlan = async (n) => {
   const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');
   if (r.ok) { DC_PLAN = r.plan; renderCanvas(); toast(`Datacenter sized for ${n.toLocaleString()} laptops -> ${r.plan.biggest_runnable_llm.name}`); }
@@ -562,6 +584,7 @@ async function refreshAll() {
   AUDIT_FLAGS = (ca && ca.flagged_count) || 0;
   LOGISTICS = (lg && lg.jobs) || [];
   BOUNTIES = (ex && ex.bounties) || [];
+  await loadPodMetrics();
   $('pPassport').textContent = `${h.passport_short} · GRADE ${h.grade}`;
   $('pHw').innerHTML = `<b>${h.hostname}</b> · ${h.cpu_cores}c · ${(h.ram_total_mb/1024).toFixed(1)}GB`;
   $('pLlm').textContent = `AI: ${h.llm_backend}`;
