@@ -292,6 +292,7 @@ function renderCellBody(cell) {
       <div style="display:flex;gap:5px">
         <input id="ragQuery" placeholder="Search offline KCSE / Solar Pod / Kenya docs (Rust RAG)..." style="flex:1;padding:4px 7px;font-size:11px" onkeydown="if(event.key==='Enter')searchOfflineRag()" />
         <button class="cyan" style="padding:4px 8px;font-size:10.5px" onclick="searchOfflineRag()">Search</button>
+        <button class="primary" style="padding:4px 8px;font-size:10.5px" onclick="addOfflineRagDoc()">+ Doc</button>
       </div>
       ${RAG_HITS.length ? RAG_HITS.map(h => `
         <div class="item" style="border-color:rgba(167,139,250,0.45)">
@@ -385,10 +386,13 @@ function renderCellBody(cell) {
         <div style="font-size:10.5px;color:var(--cyan)">Kenya Model: ${ke.recommended_kenya_model || 'Kenya-MoE-14B-A2B'} (~${ke.est_days_50b_tokens_14b_a2b || '?'}d for 50B tokens)</div>
       </div>
       <div class="item" style="border-color:rgba(56,189,248,0.4)">
-        <div class="item-top"><span class="tag">LIVE RUST GATEWAY (/v1 + /metrics)</span><span class="pass">${POD_METRICS.last_ms} ms</span></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · Verified Toks: ${POD_METRICS.toks} · Foreman Routes: ${POD_METRICS.fm}</span>
-          <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping Rust K=5</button>
+        <div class="item-top"><span class="tag">LIVE RUST GATEWAY (/v1 + /metrics + DiLoCo)</span><span class="pass">${POD_METRICS.last_ms} ms</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · Toks: ${POD_METRICS.toks} · DiLoCo R${POD_METRICS.d_rounds} (${POD_METRICS.d_rej} poison blocked)</span>
+          <div style="display:flex;gap:4px">
+            <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping K=5</button>
+            <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE Round</button>
+          </div>
         </div>
       </div>
     `;
@@ -525,11 +529,19 @@ $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)
 $('cellSearch').oninput = renderCanvas;
 window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
 
-let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0' }, RAG_HITS = [];
+let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0', d_rounds: 0, d_rej: 0 }, RAG_HITS = [];
 window.searchOfflineRag = async () => {
   const q = ($('ragQuery')?.value || '').trim() || 'Newton force Ohm law';
   const r = await api('/api/rag/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, top_k: 2 }) });
   if (r.ok) { RAG_HITS = r.hits || []; renderCanvas(); toast(`Rust RAG (${r.embed_engine}) matched ${RAG_HITS.length} offline docs!`); }
+};
+window.addOfflineRagDoc = async () => {
+  const title = prompt('Offline School Doc Title (e.g. KCSE Chemistry Stoichiometry):');
+  if (!title) return;
+  const content = prompt('Lesson notes or facts to embed offline in SQLite RAG:');
+  if (!content) return;
+  const r = await api('/api/rag/index', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ pack: 'CBC/KCSE Local', title, content }) });
+  if (r.ok) { toast(`Indexed "${title}" (${r.embed_engine})!`); $('ragQuery').value = title; await searchOfflineRag(); }
 };
 async function loadPodMetrics() {
   try {
@@ -537,7 +549,7 @@ async function loadPodMetrics() {
     if (!r.ok) return;
     const txt = await r.text();
     const g = (k) => { const m = txt.match(new RegExp(k + '\\s+([0-9.]+)')); return m ? m[1] : '0'; };
-    POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms') };
+    POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total') };
   } catch (_) {}
 }
 window.pingRustPod = async () => {
@@ -545,6 +557,12 @@ window.pingRustPod = async () => {
   await loadPodMetrics();
   renderCanvas();
   if (r.ce_pod) toast(`Rust Pod K=5 verified in ${r.ce_pod.ring_ms}ms · Foreman=${r.ce_pod.routed_to_foreman}`);
+};
+window.runRustDilocoRound = async () => {
+  const r = await api('/v1/diloco/round', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ node_id: 'nairobi-pod-t480', workers: 3, local_steps: 50, include_poison: true }) });
+  await loadPodMetrics();
+  renderCanvas();
+  if (r.ok) toast(`ALICE Round #${r.round} persisted=${r.persisted} · ${r.accepted} honest / ${r.rejected} poison blocked · ${r.checkpoint_cid.slice(0,22)}`);
 };
 window.loadDcPlan = async (n) => {
   const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');

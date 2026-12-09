@@ -13,11 +13,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const FRAME_MAGIC: u32 = 0x4345_5031; // "CEP1" ce-os Pod Pipeline v1 binary frame
 const DILOCO_MAGIC: u32 = 0x414C_4431; // "ALD1" ALICE DiLoCo v1 binary gradient frame
+const CKPT_MAGIC: u32 = 0x414C_434B; // "ALCK" ALICE DiLoCo atomic checkpoint v1
 
 /// INT8-quantized hidden-state activation packet transferred between laptop pipeline stages.
 #[derive(Debug, Clone)]
@@ -460,6 +461,100 @@ fn fnv1a_64_f32(v: &[f32]) -> u64 {
     h
 }
 
+/// Persistent ALICE DiLoCo training state that survives KPLC power cuts via atomic temp+rename writes.
+#[derive(Debug, Clone)]
+pub struct DiLoCoState {
+    pub round: u64,
+    pub total_accepted: u64,
+    pub total_rejected: u64,
+    pub weights: Vec<f32>,
+    pub momentum: Vec<f32>,
+}
+
+impl DiLoCoState {
+    pub fn new(dim: usize) -> Self {
+        Self {
+            round: 0,
+            total_accepted: 0,
+            total_rejected: 0,
+            weights: vec![1.0f32; dim],
+            momentum: vec![0.0f32; dim],
+        }
+    }
+
+    pub fn cid(&self) -> String {
+        format!("cid_alice_r{}_{:016x}", self.round, fnv1a_64_f32(&self.weights))
+    }
+}
+
+pub fn save_checkpoint_atomic(path: &str, st: &DiLoCoState) -> std::io::Result<String> {
+    let dim = st.weights.len() as u32;
+    let mut buf = Vec::with_capacity(32 + st.weights.len() * 8);
+    buf.extend_from_slice(&CKPT_MAGIC.to_le_bytes());
+    buf.extend_from_slice(&st.round.to_le_bytes());
+    buf.extend_from_slice(&st.total_accepted.to_le_bytes());
+    buf.extend_from_slice(&st.total_rejected.to_le_bytes());
+    buf.extend_from_slice(&dim.to_le_bytes());
+    for &w in &st.weights {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &m in &st.momentum {
+        buf.extend_from_slice(&m.to_le_bytes());
+    }
+    let tmp = format!("{}.tmp", path);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(&buf)?;
+    let _ = f.sync_all();
+    drop(f);
+    fs::rename(&tmp, path)?;
+    Ok(st.cid())
+}
+
+pub fn load_checkpoint(path: &str, default_dim: usize) -> (DiLoCoState, bool) {
+    let bytes = match fs::read(path) {
+        Ok(b) if b.len() >= 32 => b,
+        _ => return (DiLoCoState::new(default_dim), false),
+    };
+    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if magic != CKPT_MAGIC {
+        return (DiLoCoState::new(default_dim), false);
+    }
+    let round = u64::from_le_bytes(bytes[4..12].try_into().unwrap_or([0; 8]));
+    let total_accepted = u64::from_le_bytes(bytes[12..20].try_into().unwrap_or([0; 8]));
+    let total_rejected = u64::from_le_bytes(bytes[20..28].try_into().unwrap_or([0; 8]));
+    let dim = u32::from_le_bytes(bytes[28..32].try_into().unwrap_or([0; 4])) as usize;
+    let needed = 32 + dim * 8;
+    if dim == 0 || bytes.len() < needed {
+        return (DiLoCoState::new(default_dim), false);
+    }
+    let mut weights = Vec::with_capacity(dim);
+    let mut momentum = Vec::with_capacity(dim);
+    let mut off = 32;
+    for _ in 0..dim {
+        weights.push(f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]));
+        off += 4;
+    }
+    for _ in 0..dim {
+        momentum.push(f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]));
+        off += 4;
+    }
+    (
+        DiLoCoState {
+            round,
+            total_accepted,
+            total_rejected,
+            weights,
+            momentum,
+        },
+        true,
+    )
+}
+
 fn write_diloco_submission(stream: &mut TcpStream, sub: &WorkerDelta) -> std::io::Result<()> {
     let name_bytes = sub.node_id.as_bytes();
     let name_len = name_bytes.len().min(64) as u32;
@@ -523,14 +618,26 @@ fn run_diloco_coord(listen_addr: &str, expected_workers: usize, dim: usize) {
         }
     }
 
-    let weights = vec![1.0f32; dim];
-    let momentum = vec![0.0f32; dim];
-    let res = diloco_merge_checked(&weights, &momentum, &subs, 5.0, 0.7, 0.9);
-    let cid_hex = format!("cid_alice_wan_{:016x}", fnv1a_64_f32(&res.updated_weights));
+    let ckpt_path = env::var("CE_POD_CHECKPOINT_PATH").ok().filter(|v| !v.trim().is_empty());
+    let (mut st, resumed) = match ckpt_path.as_deref() {
+        Some(p) => load_checkpoint(p, dim),
+        None => (DiLoCoState::new(dim), false),
+    };
+    let res = diloco_merge_checked(&st.weights, &st.momentum, &subs, 5.0, 0.7, 0.9);
+    st.round += 1;
+    st.total_accepted += res.accepted.len() as u64;
+    st.total_rejected += res.rejected.len() as u64;
+    st.weights = res.updated_weights;
+    st.momentum = res.updated_momentum;
+    let persisted = match ckpt_path.as_deref() {
+        Some(p) => save_checkpoint_atomic(p, &st).is_ok(),
+        None => false,
+    };
+    let cid_hex = st.cid();
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let summary = format!(
-        "{{\"ok\":true,\"bench\":\"tcp_alice_diloco_round\",\"dim\":{},\"expected\":{},\"accepted\":{},\"rejected\":{},\"mean_l2_norm\":{:.4},\"checkpoint_cid\":\"{}\",\"round_ms\":{:.2}}}",
-        dim, expected_workers, res.accepted.len(), res.rejected.len(), res.mean_l2_norm, cid_hex, elapsed_ms
+        "{{\"ok\":true,\"bench\":\"tcp_alice_diloco_round\",\"round\":{},\"resumed\":{},\"persisted\":{},\"dim\":{},\"expected\":{},\"accepted\":{},\"rejected\":{},\"mean_l2_norm\":{:.4},\"checkpoint_cid\":\"{}\",\"round_ms\":{:.2}}}",
+        st.round, resumed, persisted, dim, expected_workers, res.accepted.len(), res.rejected.len(), res.mean_l2_norm, cid_hex, elapsed_ms
     );
     for mut c in conns {
         let _ = c.write_all(summary.as_bytes());
@@ -676,6 +783,9 @@ struct GatewayMetrics {
     tokens_verified: AtomicU64,
     foreman_routes: AtomicU64,
     last_ring_us: AtomicU64,
+    diloco_rounds: AtomicU64,
+    diloco_accepted: AtomicU64,
+    diloco_rejected: AtomicU64,
 }
 
 /// Fast deterministic 256-dim L2-normalized character 3-gram + token embedding for offline RAG & school search.
@@ -754,7 +864,46 @@ fn try_forward_upstream_llm(upstream_addr: &str, body_str: &str) -> Option<Strin
     None
 }
 
-fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &GatewayMetrics, upstream_llm: Option<&str>) {
+fn extract_json_str_field(body: &str, key: &str, default_val: &str) -> String {
+    let needle = format!("\"{}\"", key);
+    if let Some(pos) = body.find(&needle) {
+        let rest = &body[pos + needle.len()..];
+        if let Some(colon) = rest.find(':') {
+            let after_c = rest[colon + 1..].trim_start();
+            if let Some(stripped) = after_c.strip_prefix('"') {
+                if let Some(q2) = stripped.find('"') {
+                    return stripped[..q2].to_string();
+                }
+            }
+        }
+    }
+    default_val.to_string()
+}
+
+fn extract_json_u64_field(body: &str, key: &str, default_val: u64) -> u64 {
+    let needle = format!("\"{}\"", key);
+    if let Some(pos) = body.find(&needle) {
+        let rest = &body[pos + needle.len()..];
+        if let Some(colon) = rest.find(':') {
+            let after_c = rest[colon + 1..].trim_start();
+            let digits: String = after_c.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<u64>() {
+                return v;
+            }
+        }
+    }
+    default_val
+}
+
+fn handle_openai_client(
+    mut s: TcpStream,
+    ring_entry: &str,
+    k: usize,
+    metrics: &GatewayMetrics,
+    upstream_llm: Option<&str>,
+    diloco_state: &Arc<Mutex<DiLoCoState>>,
+    ckpt_path: Option<&str>,
+) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, body_str) = match read_http_request(&mut s) {
         Some(r) => r,
@@ -777,9 +926,12 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
         let toks = metrics.tokens_verified.load(Ordering::Relaxed);
         let fm = metrics.foreman_routes.load(Ordering::Relaxed);
         let last_ms = (metrics.last_ring_us.load(Ordering::Relaxed) as f64) / 1000.0;
+        let dr = metrics.diloco_rounds.load(Ordering::Relaxed);
+        let da = metrics.diloco_accepted.load(Ordering::Relaxed);
+        let dx = metrics.diloco_rejected.load(Ordering::Relaxed);
         let prom = format!(
-            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n",
-            reqs, toks, fm, last_ms
+            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n# HELP ce_pod_diloco_rounds_total Total blackout-resumable ALICE DiLoCo rounds merged\n# TYPE ce_pod_diloco_rounds_total counter\nce_pod_diloco_rounds_total {}\n# HELP ce_pod_diloco_accepted_total Honest worker gradient deltas accepted\n# TYPE ce_pod_diloco_accepted_total counter\nce_pod_diloco_accepted_total {}\n# HELP ce_pod_diloco_rejected_total Byzantine or low-step gradient deltas rejected\n# TYPE ce_pod_diloco_rejected_total counter\nce_pod_diloco_rejected_total {}\n",
+            reqs, toks, fm, last_ms, dr, da, dx
         );
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -788,6 +940,90 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
         );
         let _ = s.write_all(resp.as_bytes());
         let _ = s.flush();
+        return;
+    }
+    if method == "GET" && path == "/v1/diloco/status" {
+        let st = diloco_state.lock().unwrap();
+        let body = format!(
+            "{{\"ok\":true,\"round\":{},\"dim\":{},\"checkpoint_cid\":\"{}\",\"total_accepted\":{},\"total_rejected\":{},\"weight_l2_norm\":{:.4},\"persisted\":{},\"arch\":\"{}\"}}",
+            st.round,
+            st.weights.len(),
+            st.cid(),
+            st.total_accepted,
+            st.total_rejected,
+            l2_norm(&st.weights),
+            ckpt_path.is_some(),
+            env::consts::ARCH
+        );
+        write_http_json(&mut s, "200 OK", &body);
+        return;
+    }
+    if method == "POST" && path == "/v1/diloco/round" {
+        let t0 = Instant::now();
+        let node_prefix = extract_json_str_field(&body_str, "node_id", "nairobi-t480");
+        let honest_workers = extract_json_u64_field(&body_str, "workers", 3).clamp(1, 32) as usize;
+        let local_steps = extract_json_u64_field(&body_str, "local_steps", 50).clamp(1, 500) as u32;
+        let inject_poison = !body_str.contains("\"include_poison\":false") && !body_str.contains("\"include_poison\": false");
+
+        let mut st = diloco_state.lock().unwrap();
+        let dim = st.weights.len();
+        let round_seed = (st.round + 1) as f32;
+        let mut subs = Vec::with_capacity(honest_workers + usize::from(inject_poison));
+        for w_idx in 0..honest_workers {
+            let phase = round_seed * 0.13 + (w_idx as f32) * 0.07;
+            let delta: Vec<f32> = (0..dim)
+                .map(|i| (((i as f32) * 0.011 + phase).sin()) * 0.005)
+                .collect();
+            subs.push(WorkerDelta {
+                node_id: format!("{}-{:02}", node_prefix, w_idx + 1),
+                local_steps,
+                delta_int8: quantize_f32_to_i8(&delta),
+            });
+        }
+        if inject_poison {
+            let poison = vec![25.0f32; dim];
+            subs.push(WorkerDelta {
+                node_id: format!("rogue-byzantine-r{}", st.round + 1),
+                local_steps: 50,
+                delta_int8: quantize_f32_to_i8(&poison),
+            });
+        }
+        let res = diloco_merge_checked(&st.weights, &st.momentum, &subs, 5.0, 0.7, 0.9);
+        st.round += 1;
+        st.total_accepted += res.accepted.len() as u64;
+        st.total_rejected += res.rejected.len() as u64;
+        st.weights = res.updated_weights;
+        st.momentum = res.updated_momentum;
+        let persisted = match ckpt_path {
+            Some(p) => save_checkpoint_atomic(p, &st).is_ok(),
+            None => false,
+        };
+        let cid = st.cid();
+        let round_now = st.round;
+        let total_acc = st.total_accepted;
+        let total_rej = st.total_rejected;
+        drop(st);
+
+        metrics.diloco_rounds.fetch_add(1, Ordering::Relaxed);
+        metrics.diloco_accepted.fetch_add(res.accepted.len() as u64, Ordering::Relaxed);
+        metrics.diloco_rejected.fetch_add(res.rejected.len() as u64, Ordering::Relaxed);
+
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let resp_json = format!(
+            "{{\"ok\":true,\"round\":{},\"dim\":{},\"accepted\":{},\"rejected\":{},\"total_accepted\":{},\"total_rejected\":{},\"mean_l2_norm\":{:.4},\"checkpoint_cid\":\"{}\",\"persisted\":{},\"elapsed_ms\":{:.2},\"arch\":\"{}\"}}",
+            round_now,
+            dim,
+            res.accepted.len(),
+            res.rejected.len(),
+            total_acc,
+            total_rej,
+            res.mean_l2_norm,
+            cid,
+            persisted,
+            elapsed_ms,
+            env::consts::ARCH
+        );
+        write_http_json(&mut s, "200 OK", &resp_json);
         return;
     }
     if method == "GET" && path == "/v1/models" {
@@ -891,20 +1127,37 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
     write_http_json(&mut s, "404 Not Found", "{\"error\":\"not_found\"}");
 }
 
-/// Zero-dependency multi-threaded OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health, /metrics)
-/// Lock-free atomic Prometheus metrics + SSE streaming + concurrent connections for 100->10,000 laptop pods!
-fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
+/// Zero-dependency multi-threaded OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /v1/embeddings, /v1/diloco/*, /health, /metrics)
+/// Lock-free atomic Prometheus metrics + SSE streaming + blackout-safe DiLoCo checkpoints for 100->10,000 laptop pods!
+fn run_openai_gateway_full(
+    listen_addr: &str,
+    ring_entry: &str,
+    k_tokens: usize,
+    upstream_llm: Option<String>,
+    ckpt_path: Option<String>,
+) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
+    let (init_diloco, resumed) = match ckpt_path.as_deref() {
+        Some(p) => load_checkpoint(p, 4096),
+        None => (DiLoCoState::new(4096), false),
+    };
+    let init_rounds = init_diloco.round;
+    let init_acc = init_diloco.total_accepted;
+    let init_rej = init_diloco.total_rejected;
+    let diloco_state = Arc::new(Mutex::new(init_diloco));
     let metrics = Arc::new(GatewayMetrics {
         req_count: AtomicU64::new(0),
         tokens_verified: AtomicU64::new(0),
         foreman_routes: AtomicU64::new(0),
         last_ring_us: AtomicU64::new(0),
+        diloco_rounds: AtomicU64::new(init_rounds),
+        diloco_accepted: AtomicU64::new(init_acc),
+        diloco_rejected: AtomicU64::new(init_rej),
     });
     eprintln!(
-        "[ce-pod-gateway] Multi-threaded OpenAI gateway listening on http://{} -> ring={} (K={}, upstream={:?})",
-        listen_addr, ring_entry, k, upstream_llm
+        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={})",
+        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds
     );
 
     for conn in listener.incoming() {
@@ -914,16 +1167,24 @@ fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_token
         };
         let ring = ring_entry.to_string();
         let up = upstream_llm.clone();
+        let cp = ckpt_path.clone();
         let m = Arc::clone(&metrics);
+        let ds = Arc::clone(&diloco_state);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m, up.as_deref());
+            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref());
         });
     }
 }
 
+#[cfg(test)]
+fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
+    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, upstream_llm, None);
+}
+
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let up = env::var("CE_POD_UPSTREAM_LLM").ok().filter(|v| !v.trim().is_empty());
-    run_openai_gateway_with_upstream(listen_addr, ring_entry, k_tokens, up);
+    let cp = env::var("CE_POD_CHECKPOINT_PATH").ok().filter(|v| !v.trim().is_empty());
+    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, up, cp);
 }
 
 /// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
@@ -1450,5 +1711,80 @@ mod tests {
         assert_eq!(res.accepted.len(), 2);
         assert_eq!(res.rejected.len(), 2);
         assert!(res.updated_weights[0] < 1.0, "weights should step downward on positive gradient");
+    }
+
+    #[test]
+    fn diloco_checkpoint_persists_and_resumes_across_blackout_restart() {
+        let ckpt = std::env::temp_dir().join(format!("ce_pod_ckpt_test_{}.bin", std::process::id()));
+        let ckpt_s = ckpt.to_string_lossy().to_string();
+        let _ = fs::remove_file(&ckpt_s);
+
+        let mut st = DiLoCoState::new(512);
+        let good = vec![0.01f32; 512];
+        let subs = vec![
+            WorkerDelta { node_id: "t480-1".into(), local_steps: 50, delta_int8: quantize_f32_to_i8(&good) },
+            WorkerDelta { node_id: "t480-2".into(), local_steps: 50, delta_int8: quantize_f32_to_i8(&good) },
+        ];
+        let r1 = diloco_merge_checked(&st.weights, &st.momentum, &subs, 5.0, 0.7, 0.9);
+        st.round = 1;
+        st.total_accepted = r1.accepted.len() as u64;
+        st.weights = r1.updated_weights;
+        st.momentum = r1.updated_momentum;
+        let cid1 = save_checkpoint_atomic(&ckpt_s, &st).unwrap();
+
+        // Simulate KPLC blackout -> cold restart loading from disk!
+        let (reloaded, existed) = load_checkpoint(&ckpt_s, 512);
+        assert!(existed);
+        assert_eq!(reloaded.round, 1);
+        assert_eq!(reloaded.total_accepted, 2);
+        assert_eq!(reloaded.cid(), cid1);
+        assert_eq!(reloaded.weights.len(), 512);
+        let _ = fs::remove_file(&ckpt_s);
+    }
+
+    #[test]
+    fn openai_gateway_serves_diloco_round_and_status_with_persistence() {
+        let ckpt = std::env::temp_dir().join(format!("ce_pod_gw_diloco_{}.bin", std::process::id()));
+        let ckpt_s = ckpt.to_string_lossy().to_string();
+        let _ = fs::remove_file(&ckpt_s);
+
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        let c = ckpt_s.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, Some(c));
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut s = TcpStream::connect(&addr).unwrap();
+        let payload = "{\"node_id\":\"kilimani-t480\",\"workers\":3,\"local_steps\":50,\"include_poison\":true}";
+        let req = format!(
+            "POST /v1/diloco/round HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK"), "got: {}", out);
+        assert!(out.contains("\"round\":1"), "got: {}", out);
+        assert!(out.contains("\"accepted\":3"), "got: {}", out);
+        assert!(out.contains("\"rejected\":1"), "got: {}", out);
+        assert!(out.contains("\"persisted\":true"), "got: {}", out);
+
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        s2.write_all(b"GET /v1/diloco/status HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out2 = String::new();
+        s2.read_to_string(&mut out2).unwrap();
+        assert!(out2.contains("\"round\":1") && out2.contains("\"total_rejected\":1"), "got: {}", out2);
+
+        let mut s3 = TcpStream::connect(&addr).unwrap();
+        s3.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out3 = String::new();
+        s3.read_to_string(&mut out3).unwrap();
+        assert!(out3.contains("ce_pod_diloco_rounds_total 1") && out3.contains("ce_pod_diloco_rejected_total 1"), "got: {}", out3);
+        let _ = fs::remove_file(&ckpt_s);
     }
 }

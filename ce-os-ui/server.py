@@ -471,6 +471,14 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 return path[len(pfx):]
         return path
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = self._strip_prefix(parsed.path)
@@ -667,7 +675,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "jobs": jobs})
             return
 
-        if path in ("/v1/models", "/metrics"):
+        if path in ("/v1/models", "/v1/diloco/status", "/metrics"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 req = urllib.request.Request(f"http://{ollama_host}:8081{path}", method="GET")
@@ -683,6 +691,27 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"ok": False, "error": f"pod_gateway_offline: {e}"}, 503)
                 return
+
+        if path == "/api/pods/discover":
+            target = (qs.get("target") or ["255.255.255.255:29950"])[0]
+            ms = (qs.get("timeout_ms") or ["300"])[0]
+            pods_dir = os.path.join(REPO_ROOT, "pods")
+            candidates = [
+                os.path.join(pods_dir, "ce-pod-node-arm64"),
+                os.path.join(pods_dir, "ce-pod-node-x86_64"),
+                os.path.join(pods_dir, "ce-pod-node"),
+            ]
+            bin_path = next((p for p in candidates if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+            if bin_path:
+                try:
+                    out = subprocess.check_output([bin_path, "discover-plan", target, str(int(ms))], timeout=3.0, text=True).strip()
+                    self.send_json(json.loads(out))
+                    return
+                except Exception as e:
+                    self.send_json({"ok": False, "error": f"discover_failed: {e}"}, 500)
+                    return
+            self.send_json({"ok": True, "discovered": 0, "note": "ce-pod-node binary not found locally", "recommended_llm": "Qwen2.5-Coder-7B-Q4_K_M"})
+            return
 
         if path == "/api/exchange/bounties":
             conn = get_db()
@@ -848,7 +877,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
 
-        if path in ("/v1/chat/completions", "/v1/embeddings"):
+        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 raw_in = json.dumps(body).encode("utf-8")
@@ -858,10 +887,26 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                    ctype = resp.headers.get("Content-Type", "application/json")
+                    if "text/event-stream" in ctype.lower():
+                        self.send_response(resp.status)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        while True:
+                            chunk = resp.readline()
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        self.close_connection = True
+                        return
                     raw = resp.read()
                     self.send_response(resp.status)
-                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.send_header("Content-Type", ctype)
                     self.send_header("Access-Control-Allow-Origin", "*")
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
