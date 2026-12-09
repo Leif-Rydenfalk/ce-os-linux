@@ -396,9 +396,11 @@ function renderCellBody(cell) {
             <button style="padding:2px 7px;font-size:10px" onclick="benchRustPod()">Bench 671B</button>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/topology-svg" target="_blank">Ring SVG</a>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch .sh</a>
+            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/agent-spec" target="_blank">Agent JSON</a>
           </div>
         </div>
         <div style="font-size:10px;color:var(--cyan);margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
+        <img src="${API_BASE}/v1/pod/topology-svg?n=${POD_METRICS.nodes}&m=${POD_METRICS.pm}" alt="Live Solar Pod CEP1 Ring Topology" style="width:100%;height:auto;max-height:115px;object-fit:contain;margin-top:5px;border-radius:6px;border:1px solid rgba(56,189,248,0.22);background:#090d16" />
       </div>
     `;
   }

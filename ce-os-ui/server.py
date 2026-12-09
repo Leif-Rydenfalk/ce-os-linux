@@ -676,7 +676,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "jobs": jobs})
             return
 
-        if path in ("/v1/models", "/v1/diloco/status", "/v1/pod/power", "/v1/pod/cluster", "/v1/pod/launch-script", "/v1/pod/benchmark", "/v1/pod/topology-svg", "/metrics"):
+        if path in ("/v1/models", "/v1/diloco/status", "/v1/pod/power", "/v1/pod/cluster", "/v1/pod/launch-script", "/v1/pod/benchmark", "/v1/pod/topology-svg", "/v1/pod/env-export", "/v1/pod/agent-spec", "/metrics"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 req = urllib.request.Request(f"http://{ollama_host}:8081{path}", method="GET")

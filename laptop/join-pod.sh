@@ -34,8 +34,8 @@ if [ -x "$RUST_BIN" ]; then
   echo "[join-pod] Exposing OpenAI-compatible gateway on http://127.0.0.1:8081 (auto-discovered by ce-os!)"
   "$RUST_BIN" openai-gateway "127.0.0.1:8081" "127.0.0.1:${TCP_PORT}" 5 &
   if [ -n "${CE_POD_GATEWAY_ADDR:-}" ]; then
-    echo "[join-pod] Registering self into Solar Pod gateway: $CE_POD_GATEWAY_ADDR"
-    "$RUST_BIN" register-self "$CE_POD_GATEWAY_ADDR" "$(hostname)" "$MY_IP" "$TCP_PORT" || true
+    echo "[join-pod] Starting 30s live battery/RAM heartbeat loop into Solar Pod gateway: $CE_POD_GATEWAY_ADDR"
+    "$RUST_BIN" join-loop "$CE_POD_GATEWAY_ADDR" "$(hostname)" "$MY_IP" "$TCP_PORT" 30 &
   fi
 fi
 

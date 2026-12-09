@@ -776,7 +776,8 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, 
     let first = hdr_str.lines().next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
-    let path = parts.next().unwrap_or("/").to_string();
+    let raw_path = parts.next().unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
     let mut auth_hdr: Option<String> = None;
     for line in hdr_str.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
@@ -965,7 +966,7 @@ fn load_peers(path: &str) -> Vec<ClusterPeer> {
     peers
 }
 
-fn local_ram_and_battery() -> (u64, u32) {
+fn local_ram_and_battery() -> (u64, u32, String) {
     let mut ram_mb: u64 = 16384;
     if let Ok(mem) = fs::read_to_string("/proc/meminfo") {
         for line in mem.lines() {
@@ -978,28 +979,32 @@ fn local_ram_and_battery() -> (u64, u32) {
         }
     }
     let mut bat_pct: u32 = 100;
+    let mut bat_status = "AC_OR_DESKTOP".to_string();
     for b in ["BAT0", "BAT1"] {
         let p = format!("/sys/class/power_supply/{}/capacity", b);
         if let Some(c) = read_trimmed(&p).and_then(|s| s.parse::<u32>().ok()) {
             bat_pct = c;
+            bat_status = read_trimmed(&format!("/sys/class/power_supply/{}/status", b))
+                .unwrap_or_else(|| "Unknown".to_string());
             break;
         }
     }
-    (ram_mb, bat_pct)
+    (ram_mb, bat_pct, bat_status)
 }
 
 fn register_self_to_gateway(gateway_addr: &str, node_id: &str, advertise_ip: &str, tcp_port: u16) -> std::io::Result<String> {
-    let (ram_mb, bat_pct) = local_ram_and_battery();
+    let (ram_mb, bat_pct, bat_status) = local_ram_and_battery();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let payload = format!(
-        "{{\"node_id\":\"{}\",\"ip\":\"{}\",\"arch\":\"{}\",\"cores\":{},\"ram_mb\":{},\"tcp_port\":{},\"battery_pct\":{}}}",
+        "{{\"node_id\":\"{}\",\"ip\":\"{}\",\"arch\":\"{}\",\"cores\":{},\"ram_mb\":{},\"tcp_port\":{},\"battery_pct\":{},\"battery_status\":\"{}\"}}",
         json_escape(node_id),
         json_escape(advertise_ip),
         env::consts::ARCH,
         cores,
         ram_mb,
         tcp_port,
-        bat_pct
+        bat_pct,
+        json_escape(&bat_status)
     );
     let mut s = TcpStream::connect(gateway_addr)?;
     let _ = s.set_nodelay(true);
@@ -1296,6 +1301,66 @@ fn handle_openai_client(
             max_age_secs, pruned, count, persisted
         );
         write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/env-export" {
+        let peers = cluster_peers.lock().unwrap();
+        let total_ram_mb: u64 = peers.iter().map(|p| p.ram_mb).sum();
+        let usable_ram_gb = ((total_ram_mb as f64) / 1024.0) * 0.78;
+        let model_file = if usable_ram_gb >= 440.0 {
+            "DeepSeek-R1-671B-Q4_K_M.gguf"
+        } else if usable_ram_gb >= 270.0 {
+            "Llama-4-Maverick-400B-Q4_K_M.gguf"
+        } else if usable_ram_gb >= 164.0 {
+            "Qwen3-235B-A22B-Q4_K_M.gguf"
+        } else if usable_ram_gb >= 24.0 {
+            "Qwen3-30B-A3B-Q4_K_M.gguf"
+        } else {
+            "Qwen2.5-Coder-7B-Q4_K_M.gguf"
+        };
+        let rpc_list: String = peers.iter().map(|p| format!("{}:50052", p.ip)).collect::<Vec<_>>().join(",");
+        let entry = peers
+            .first()
+            .map(|p| format!("{}:{}", p.ip, p.tcp_port))
+            .unwrap_or_else(|| "127.0.0.1:9101".to_string());
+        let pm = if metrics.power_mode.load(Ordering::Relaxed) == 1 {
+            "kplc_blackout_battery"
+        } else {
+            "solar_grid"
+        };
+        let env_txt = format!(
+            "export CE_POD_NODES={}\nexport CE_POD_USABLE_RAM_GB={:.1}\nexport CE_POD_RECOMMENDED_MODEL=\"{}\"\nexport CE_POD_LLAMACPP_RPC=\"{}\"\nexport CE_POD_ENTRY_STAGE=\"{}\"\nexport CE_POD_POWER_MODE=\"{}\"\n",
+            peers.len(),
+            usable_ram_gb,
+            model_file,
+            rpc_list,
+            entry,
+            pm
+        );
+        drop(peers);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            env_txt.len(),
+            env_txt
+        );
+        let _ = s.write_all(resp.as_bytes());
+        let _ = s.flush();
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/agent-spec" {
+        let nodes = metrics.active_nodes.load(Ordering::Relaxed);
+        let pm = if metrics.power_mode.load(Ordering::Relaxed) == 1 {
+            "kplc_blackout_battery"
+        } else {
+            "solar_grid"
+        };
+        let spec = format!(
+            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
+            env::consts::ARCH,
+            nodes,
+            pm
+        );
+        write_http_json(&mut s, "200 OK", &spec);
         return;
     }
     if method == "GET" && path == "/v1/pod/topology-svg" {
@@ -1946,6 +2011,21 @@ fn main() {
                     eprintln!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string()));
                     std::process::exit(1);
                 }
+            }
+        }
+        "join-loop" => {
+            let gw = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8081");
+            let nid = args.get(3).map(|s| s.as_str()).unwrap_or("nairobi-laptop");
+            let ip = args.get(4).map(|s| s.as_str()).unwrap_or("127.0.0.1");
+            let tport: u16 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(9101);
+            let every_s: u64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(30).max(2);
+            eprintln!("[ce-pod-node] Heartbeat join-loop -> {} as {} ({}:{}) every {}s", gw, nid, ip, tport, every_s);
+            loop {
+                match register_self_to_gateway(gw, nid, ip, tport) {
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[ce-pod-node] heartbeat retry ({}): {}", gw, e),
+                }
+                std::thread::sleep(Duration::from_secs(every_s));
             }
         }
         "openai-gateway" => {
@@ -2753,5 +2833,50 @@ mod tests {
         let mut o2 = String::new();
         s2.read_to_string(&mut o2).unwrap();
         assert!(o2.contains("200 OK") && o2.contains("kplc_blackout_battery"), "got: {}", o2);
+    }
+
+    #[test]
+    fn pod_env_export_emits_shell_vars_for_live_cluster() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut sr = TcpStream::connect(&addr).unwrap();
+        let p = "{\"node_id\":\"nairobi-t480-01\",\"ip\":\"10.77.50.11\",\"arch\":\"x86_64\",\"cores\":4,\"ram_mb\":32768,\"tcp_port\":9101}";
+        let req = format!("POST /v1/pod/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p.len(), p);
+        sr.write_all(req.as_bytes()).unwrap();
+        let mut rr = String::new();
+        sr.read_to_string(&mut rr).unwrap();
+
+        let mut se = TcpStream::connect(&addr).unwrap();
+        se.write_all(b"GET /v1/pod/env-export HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        se.read_to_string(&mut out).unwrap();
+        assert!(out.contains("export CE_POD_NODES=1"), "got: {}", out);
+        assert!(out.contains("export CE_POD_RECOMMENDED_MODEL=\"Qwen3-30B-A3B-Q4_K_M.gguf\""), "got: {}", out);
+        assert!(out.contains("export CE_POD_LLAMACPP_RPC=\"10.77.50.11:50052\""), "got: {}", out);
+    }
+
+    #[test]
+    fn pod_agent_spec_describes_all_live_gateway_endpoints() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut sa = TcpStream::connect(&addr).unwrap();
+        sa.write_all(b"GET /v1/pod/agent-spec HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        sa.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK") && out.contains("\"service\":\"ce-pod-node-rs\"") && out.contains("/v1/pod/topology-svg") && out.contains("/v1/pod/env-export"), "got: {}", out);
     }
 }
