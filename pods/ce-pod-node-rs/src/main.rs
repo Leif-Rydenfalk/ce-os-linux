@@ -202,10 +202,9 @@ fn probe_hardware_json() -> String {
     )
 }
 
-fn run_pipeline_bench() {
-    // DeepSeek-R1 671B hidden_dim = 7168! Benchmark 2,000 pipeline stage activation hops!
+fn run_pipeline_bench_json(iters: usize) -> String {
     let hidden_dim: usize = 7168;
-    let iters: usize = 2000;
+    let n_iters = iters.clamp(10, 5000);
     let mut hidden = vec![0.0f32; hidden_dim];
     for (i, v) in hidden.iter_mut().enumerate() {
         *v = ((i as f32) * 0.0137).sin() * 2.5 + ((i as f32) * 0.0041).cos() * 0.7;
@@ -214,29 +213,34 @@ fn run_pipeline_bench() {
     let t0 = Instant::now();
     let mut last_cos = 0.0f32;
     let mut bytes_out = 0usize;
-    for _ in 0..iters {
+    for _ in 0..n_iters {
         let pkt = quantize_f32_to_i8(&hidden);
         bytes_out = pkt.data.len() + 4;
         let rec = dequantize_i8_to_f32(&pkt);
         last_cos = cosine_similarity(&hidden, &rec);
     }
-    let elapsed_s = t0.elapsed().as_secs_f64();
-    let hops_per_sec = (iters as f64) / elapsed_s;
+    let elapsed_s = t0.elapsed().as_secs_f64().max(1e-9);
+    let hops_per_sec = (n_iters as f64) / elapsed_s;
     let fp32_bytes = hidden_dim * 4;
-    let gb_s = ((fp32_bytes * iters) as f64) / (1024.0 * 1024.0 * 1024.0) / elapsed_s;
+    let gb_s = ((fp32_bytes * n_iters) as f64) / (1024.0 * 1024.0 * 1024.0) / elapsed_s;
 
-    println!(
-        "{{\"ok\":true,\"bench\":\"deepseek671b_int8_pipeline_hop\",\"hidden_dim\":{},\"iters\":{},\"fp32_bytes\":{},\"int8_bytes\":{},\"compression_x\":{:.2},\"cosine_sim\":{:.6},\"hops_per_sec\":{:.1},\"throughput_gb_s\":{:.2},\"us_per_hop\":{:.2}}}",
+    format!(
+        "{{\"ok\":true,\"bench\":\"deepseek671b_int8_pipeline_hop\",\"arch\":\"{}\",\"hidden_dim\":{},\"iters\":{},\"fp32_bytes\":{},\"int8_bytes\":{},\"compression_x\":{:.2},\"cosine_sim\":{:.6},\"hops_per_sec\":{:.1},\"throughput_gb_s\":{:.2},\"us_per_hop\":{:.2}}}",
+        env::consts::ARCH,
         hidden_dim,
-        iters,
+        n_iters,
         fp32_bytes,
         bytes_out,
         (fp32_bytes as f64) / (bytes_out as f64),
         last_cos,
         hops_per_sec,
         gb_s,
-        (elapsed_s * 1_000_000.0) / (iters as f64)
-    );
+        (elapsed_s * 1_000_000.0) / (n_iters as f64)
+    )
+}
+
+fn run_pipeline_bench() {
+    println!("{}", run_pipeline_bench_json(2000));
 }
 
 fn run_diloco_demo() {
@@ -1178,6 +1182,11 @@ fn handle_openai_client(
             max_age_secs, pruned, count, persisted
         );
         write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/benchmark" {
+        let bench_json = run_pipeline_bench_json(200);
+        write_http_json(&mut s, "200 OK", &bench_json);
         return;
     }
     if method == "GET" && path == "/v1/pod/launch-script" {
@@ -2447,5 +2456,24 @@ mod tests {
         assert!(script.contains("Qwen3-30B-A3B-Q4_K_M.gguf"), "got: {}", script);
         assert!(script.contains("--rpc \"10.77.50.11:50052,10.77.50.12:50052,10.77.50.13:50052\""), "got: {}", script);
         assert!(script.contains("ce-pod-node worker 0.0.0.0:9101 10.77.50.12:9101 10.77.50.13:9101"), "got: {}", script);
+    }
+
+    #[test]
+    fn openai_gateway_runs_live_671b_int8_benchmark_endpoint() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut sb = TcpStream::connect(&addr).unwrap();
+        sb.write_all(b"GET /v1/pod/benchmark HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        sb.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK"), "got: {}", out);
+        assert!(out.contains("deepseek671b_int8_pipeline_hop") && out.contains("\"compression_x\":4.00"), "got: {}", out);
     }
 }

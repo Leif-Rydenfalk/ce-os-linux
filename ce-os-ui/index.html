@@ -393,6 +393,7 @@ function renderCellBody(cell) {
             <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping K=5</button>
             <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE</button>
             <button class="cyan" style="padding:2px 7px;font-size:10px" onclick="registerDemoNode()">+ Join Node</button>
+            <button style="padding:2px 7px;font-size:10px" onclick="benchRustPod()">Bench 671B</button>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch .sh</a>
           </div>
         </div>
@@ -563,6 +564,10 @@ window.registerDemoNode = async () => {
   await loadPodMetrics();
   renderCanvas();
   if (r.ok) toast(`Joined node #${r.discovered} -> ${r.usable_ram_gb}GB usable · Auto LLM: ${r.recommended_llm}`);
+};
+window.benchRustPod = async () => {
+  const r = await api('/v1/pod/benchmark');
+  if (r.ok) toast(`Live ${r.arch} 671B INT8: ${r.us_per_hop} us/hop · ${r.hops_per_sec} hops/s · cos ${r.cosine_sim} (${r.compression_x}x)`);
 };
 window.pingRustPod = async () => {
   const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });
