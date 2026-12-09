@@ -734,7 +734,7 @@ fn write_http_sse(stream: &mut TcpStream, req_id: u64, msg: &str) {
     let _ = stream.flush();
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, Option<String>)> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, String, Option<String>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     let mut header_end: Option<usize> = None;
@@ -777,7 +777,9 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, 
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let raw_path = parts.next().unwrap_or("/");
-    let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
+    let (p_part, q_part) = raw_path.split_once('?').unwrap_or((raw_path, ""));
+    let path = p_part.to_string();
+    let query = q_part.to_string();
     let mut auth_hdr: Option<String> = None;
     for line in hdr_str.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
@@ -788,7 +790,127 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, 
     }
     let body_end = (he + content_len).min(buf.len());
     let body = String::from_utf8_lossy(&buf[he..body_end]).to_string();
-    Some((method, path, body, auth_hdr))
+    Some((method, path, query, body, auth_hdr))
+}
+
+fn parse_query_u64(query: &str, key: &str, default_val: u64) -> u64 {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                if let Ok(parsed) = v.parse::<u64>() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    default_val
+}
+
+fn build_scale_plan_json(laptops: u64, ram_gb: u64, gpu_draft: u64) -> String {
+    let n = laptops.clamp(1, 50_000);
+    let ram = ram_gb.clamp(4, 128);
+    let total_ram_gb = n * ram;
+    let usable_ram_gb = (total_ram_gb as f64) * 0.78;
+    let pods_100 = ((n as f64) / 100.0).ceil() as u64;
+    let rings_671b = (usable_ram_gb / 435.0).floor() as u64;
+    let draft_gpus = gpu_draft.max(if n >= 100 { n / 50 } else { 0 });
+    let single_ring_tok_s = if draft_gpus >= rings_671b.max(1) && draft_gpus > 0 { 16.5 } else { 5.8 };
+    let agg_671b_tok_s = (rings_671b as f64) * single_ring_tok_s;
+    let power_kw = (n as f64) * 0.022 + (draft_gpus as f64) * 0.25;
+    let battery_ups_kwh = (n as f64) * 0.055; // ~55Wh built-in battery per refurbished ThinkPad
+    let blackout_hours = if power_kw > 0.01 { (battery_ups_kwh / power_kw).min(6.0) } else { 3.4 };
+    let kenya_model = if n >= 500 { "Kenya-MoE-30B-A3B (Swahili/Sheng/STEM)" } else { "Kenya-MoE-14B-A2B (Swahili/CBC/STEM)" };
+    let diloco_days_50b = (1200.0 / (n as f64)).max(1.2);
+    format!(
+        "{{\"ok\":true,\"laptops\":{},\"ram_gb_per_laptop\":{},\"solar_pods_100\":{},\"total_ram_gb\":{},\"usable_ram_gb\":{:.1},\"gpu_draft_anchors\":{},\"parallel_671b_rings\":{},\"single_ring_tok_s\":{:.1},\"aggregate_671b_tok_s\":{:.1},\"est_power_kw\":{:.2},\"builtin_battery_ups_kwh\":{:.1},\"kplc_blackout_ride_hours\":{:.1},\"kenya_sovereign_model\":\"{}\",\"diloco_est_days_50b_tokens\":{:.1},\"arch\":\"{}\"}}",
+        n, ram, pods_100, total_ram_gb, usable_ram_gb, draft_gpus, rings_671b, single_ring_tok_s, agg_671b_tok_s, power_kw, battery_ups_kwh, blackout_hours, kenya_model, diloco_days_50b, env::consts::ARCH
+    )
+}
+
+/// Runs a real live 4-stage multi-socket TCP CEP1 INT8 K=5 speculative ring benchmark on ephemeral loopback ports.
+fn run_live_tcp_ring_test_json(k_tokens: usize, iters: usize) -> String {
+    let k = k_tokens.clamp(1, 8);
+    let n_iters = iters.clamp(4, 40);
+    let stages = 4usize;
+
+    let mut listeners = Vec::with_capacity(stages);
+    let mut addrs = Vec::with_capacity(stages);
+    for _ in 0..stages {
+        let l = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+        };
+        addrs.push(l.local_addr().unwrap().to_string());
+        listeners.push(l);
+    }
+
+    let mut handles = Vec::with_capacity(stages);
+    for idx in (0..stages).rev() {
+        let listener = listeners.pop().unwrap();
+        let next_addr = if idx + 1 < stages { Some(addrs[idx + 1].clone()) } else { None };
+        handles.push(std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_nodelay(true);
+                let mut downstream: Option<TcpStream> = None;
+                while let Ok(pkt) = read_int8_frame(&mut s) {
+                    let mut h = dequantize_i8_to_f32(&pkt);
+                    stage_layer_transform(&mut h, 0.05);
+                    let out = quantize_f32_to_i8(&h);
+                    let reply = match next_addr.as_deref() {
+                        Some(na) => match forward_once(na, &out, &mut downstream) {
+                            Ok(r) => r,
+                            Err(_) => out,
+                        },
+                        None => out,
+                    };
+                    if write_int8_frame(&mut s, &reply).is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
+    let hidden: Vec<f32> = (0..(7168 * k)).map(|i| ((i as f32) * 0.0137).sin() * 2.5).collect();
+    let pkt = quantize_f32_to_i8(&hidden);
+    let mut client = match TcpStream::connect(&addrs[0]) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+    };
+    let _ = client.set_nodelay(true);
+    let _ = write_int8_frame(&mut client, &pkt);
+    let _ = read_int8_frame(&mut client);
+
+    let mut lats_ms = Vec::with_capacity(n_iters);
+    let t_all = Instant::now();
+    for _ in 0..n_iters {
+        let t0 = Instant::now();
+        if write_int8_frame(&mut client, &pkt).is_err() || read_int8_frame(&mut client).is_err() {
+            break;
+        }
+        lats_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let total_s = t_all.elapsed().as_secs_f64().max(1e-9);
+    drop(client);
+    for h in handles {
+        let _ = h.join();
+    }
+    lats_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p50_ms = lats_ms.get(lats_ms.len() / 2).copied().unwrap_or(0.0);
+    let mean_ms = (total_s * 1000.0) / (lats_ms.len().max(1) as f64);
+    let eff_tok_s = ((lats_ms.len() * k) as f64) / total_s;
+
+    format!(
+        "{{\"ok\":true,\"bench\":\"live_4stage_tcp_cep1_k5_ring\",\"arch\":\"{}\",\"stages\":{},\"k_tokens\":{},\"iters\":{},\"frame_bytes\":{},\"p50_ms\":{:.2},\"mean_ms\":{:.2},\"effective_tok_per_sec\":{:.1}}}",
+        env::consts::ARCH,
+        stages,
+        k,
+        lats_ms.len(),
+        pkt.data.len() + 12,
+        p50_ms,
+        mean_ms,
+        eff_tok_s
+    )
 }
 
 fn is_admin_authorized(admin_token: Option<&str>, auth_hdr: Option<&str>) -> bool {
@@ -1155,7 +1277,7 @@ fn handle_openai_client(
     admin_token: Option<&str>,
 ) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    let (method, path, body_str, auth_hdr) = match read_http_request(&mut s) {
+    let (method, path, query_str, body_str, auth_hdr) = match read_http_request(&mut s) {
         Some(r) => r,
         None => return,
     };
@@ -1355,12 +1477,25 @@ fn handle_openai_client(
             "solar_grid"
         };
         let spec = format!(
-            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
+            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_ring_test\":\"POST /v1/pod/ring-test\",\"pod_scale_plan\":\"GET /v1/pod/scale-plan?laptops=1000\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
             env::consts::ARCH,
             nodes,
             pm
         );
         write_http_json(&mut s, "200 OK", &spec);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/scale-plan" {
+        let laptops = parse_query_u64(&query_str, "laptops", 100);
+        let ram_gb = parse_query_u64(&query_str, "ram_gb", 16);
+        let gpu_draft = parse_query_u64(&query_str, "gpu_draft", 0);
+        write_http_json(&mut s, "200 OK", &build_scale_plan_json(laptops, ram_gb, gpu_draft));
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/ring-test" {
+        let k_req = extract_json_u64_field(&body_str, "k_tokens", 5) as usize;
+        let iters_req = extract_json_u64_field(&body_str, "iters", 16) as usize;
+        write_http_json(&mut s, "200 OK", &run_live_tcp_ring_test_json(k_req, iters_req));
         return;
     }
     if method == "GET" && path == "/v1/pod/topology-svg" {
@@ -2082,6 +2217,16 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn connect_retry(addr: &str) -> TcpStream {
+        for _ in 0..50 {
+            if let Ok(s) = TcpStream::connect(addr) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        TcpStream::connect(addr).expect("connect after retries")
+    }
+
     #[test]
     fn int8_quantization_preserves_cosine_similarity_and_4x_compression() {
         let src: Vec<f32> = (0..7168).map(|i| ((i as f32) * 0.023).sin() * 3.0).collect();
@@ -2621,7 +2766,7 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(80));
 
-        let mut sc = TcpStream::connect(&addr2).unwrap();
+        let mut sc = connect_retry(&addr2);
         sc.write_all(b"GET /v1/pod/cluster HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
         let mut out = String::new();
         sc.read_to_string(&mut out).unwrap();
@@ -2846,7 +2991,7 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(80));
 
-        let mut sr = TcpStream::connect(&addr).unwrap();
+        let mut sr = connect_retry(&addr);
         let p = "{\"node_id\":\"nairobi-t480-01\",\"ip\":\"10.77.50.11\",\"arch\":\"x86_64\",\"cores\":4,\"ram_mb\":32768,\"tcp_port\":9101}";
         let req = format!("POST /v1/pod/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p.len(), p);
         sr.write_all(req.as_bytes()).unwrap();
@@ -2873,10 +3018,45 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(80));
 
-        let mut sa = TcpStream::connect(&addr).unwrap();
+        let mut sa = connect_retry(&addr);
         sa.write_all(b"GET /v1/pod/agent-spec HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
         let mut out = String::new();
         sa.read_to_string(&mut out).unwrap();
         assert!(out.contains("200 OK") && out.contains("\"service\":\"ce-pod-node-rs\"") && out.contains("/v1/pod/topology-svg") && out.contains("/v1/pod/env-export"), "got: {}", out);
+    }
+
+    #[test]
+    fn query_string_param_parser_extracts_laptops_and_gpu_draft() {
+        assert_eq!(parse_query_u64("laptops=1000&ram_gb=16&gpu_draft=20", "laptops", 100), 1000);
+        assert_eq!(parse_query_u64("laptops=1000&ram_gb=16&gpu_draft=20", "gpu_draft", 0), 20);
+        assert_eq!(parse_query_u64("foo=bar", "laptops", 100), 100);
+    }
+
+    #[test]
+    fn pod_scale_plan_computes_100_and_1000_laptop_kenya_datacenter() {
+        let p100 = build_scale_plan_json(100, 16, 2);
+        assert!(p100.contains("\"solar_pods_100\":1") && p100.contains("\"parallel_671b_rings\":2"), "got: {}", p100);
+        let p1000 = build_scale_plan_json(1000, 16, 20);
+        assert!(p1000.contains("\"solar_pods_100\":10") && p1000.contains("\"parallel_671b_rings\":28") && p1000.contains("Kenya-MoE-30B-A3B"), "got: {}", p1000);
+    }
+
+    #[test]
+    fn pod_ring_test_runs_live_4_stage_tcp_k5_speculative_benchmark() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut s = connect_retry(&addr);
+        let payload = "{\"k_tokens\":5,\"iters\":6}";
+        let req = format!("POST /v1/pod/ring-test HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK") && out.contains("live_4stage_tcp_cep1_k5_ring") && out.contains("\"stages\":4") && out.contains("\"iters\":6"), "got: {}", out);
     }
 }

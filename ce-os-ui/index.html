@@ -394,6 +394,7 @@ function renderCellBody(cell) {
             <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE</button>
             <button class="cyan" style="padding:2px 7px;font-size:10px" onclick="registerDemoNode()">+ Join Node</button>
             <button style="padding:2px 7px;font-size:10px" onclick="benchRustPod()">Bench 671B</button>
+            <button style="padding:2px 7px;font-size:10px" onclick="runLiveTcpRing()">TCP Ring</button>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/topology-svg" target="_blank">Ring SVG</a>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch .sh</a>
             <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/agent-spec" target="_blank">Agent JSON</a>
@@ -571,6 +572,10 @@ window.registerDemoNode = async () => {
 window.benchRustPod = async () => {
   const r = await api('/v1/pod/benchmark');
   if (r.ok) toast(`Live ${r.arch} 671B INT8: ${r.us_per_hop} us/hop · ${r.hops_per_sec} hops/s · cos ${r.cosine_sim} (${r.compression_x}x)`);
+};
+window.runLiveTcpRing = async () => {
+  const r = await api('/v1/pod/ring-test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ k_tokens: 5, iters: 16 }) });
+  if (r.ok) toast(`Live ${r.stages}-stage TCP K=${r.k_tokens} (${r.arch}): p50=${r.p50_ms}ms · ${r.effective_tok_per_sec} eff tok/s`);
 };
 window.pingRustPod = async () => {
   const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });

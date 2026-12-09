@@ -24,8 +24,15 @@ elif [ "${1:-}" = "--hosts" ]; then
   MODEL_PATH="${3:?Provide GGUF model path}"
   RPC_LIST=$(awk 'NF && $1 !~ /^#/ {printf "%s%s:50052", sep, $1; sep=","}' "$HOSTS_FILE")
   RING_NODES=$(awk 'NF && $1 !~ /^#/ {c++} END {print c+0}' "$HOSTS_FILE")
+elif [ "${1:-}" = "--from-gateway" ]; then
+  GW_URL="${2:-http://127.0.0.1:8081}"
+  [ "${3:-}" = "--dry-run" ] && DRY_RUN=1
+  eval "$(curl -sS "${GW_URL%/}/v1/pod/env-export")"
+  RING_NODES="${CE_POD_NODES:-1}"
+  RPC_LIST="${CE_POD_LLAMACPP_RPC:-127.0.0.1:50052}"
+  MODEL_PATH="/opt/ce-os/models/${CE_POD_RECOMMENDED_MODEL:-Qwen2.5-Coder-7B-Q4_K_M.gguf}"
 else
-  echo "Usage: $0 --dry-run <ring_nodes> <model.gguf> | --hosts <hosts.txt> <model.gguf>" >&2
+  echo "Usage: $0 --dry-run <ring_nodes> <model.gguf> | --hosts <hosts.txt> <model.gguf> | --from-gateway <url> [--dry-run]" >&2
   exit 2
 fi
 
