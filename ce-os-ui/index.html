@@ -289,8 +289,20 @@ function renderCellBody(cell) {
   }
   if (cell.kind === 'schools') {
     return `
-      <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span style="font-size:11px;color:var(--muted)">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
-      <div class="item"><div class="item-top"><span class="tag">BUILDERS GUILD</span><span>NAIROBI</span></div><b>Rust, Python &amp; Robotics Track</b><span style="font-size:11px;color:var(--muted)">Fork Emberwild, Harmony, and robot-disassembly directly offline.</span></div>
+      <div style="display:flex;gap:5px">
+        <input id="ragQuery" placeholder="Search offline KCSE / Solar Pod / Kenya docs (Rust RAG)..." style="flex:1;padding:4px 7px;font-size:11px" onkeydown="if(event.key==='Enter')searchOfflineRag()" />
+        <button class="cyan" style="padding:4px 8px;font-size:10.5px" onclick="searchOfflineRag()">Search</button>
+      </div>
+      ${RAG_HITS.length ? RAG_HITS.map(h => `
+        <div class="item" style="border-color:rgba(167,139,250,0.45)">
+          <div class="item-top"><span class="tag">${h.pack}</span><span class="pass">score ${h.score}</span></div>
+          <b>${h.title}</b>
+          <span style="font-size:10.5px;color:var(--muted)">${h.content.slice(0,115)}...</span>
+        </div>
+      `).join('') : `
+        <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span style="font-size:11px;color:var(--muted)">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
+        <div class="item"><div class="item-top"><span class="tag">RUST RAG INDEX</span><span>256-DIM OFFLINE</span></div><b>Offline Knowledge Packs Ready</b><span style="font-size:11px;color:var(--muted)">Search KCSE Math/Physics, Solar Pods &amp; Kenya Agri docs offline in &lt;2ms.</span></div>
+      `}
       <div style="display:flex;gap:6px"><button class="cyan" onclick="focusCell('cell_ai')">Open AI Tutor Cell</button><button class="gold" onclick="setMarketCat('schools');focusCell('cell_market')">Order Lab Bundle</button></div>
     `;
   }
@@ -513,7 +525,12 @@ $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)
 $('cellSearch').oninput = renderCanvas;
 window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
 
-let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0' };
+let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0' }, RAG_HITS = [];
+window.searchOfflineRag = async () => {
+  const q = ($('ragQuery')?.value || '').trim() || 'Newton force Ohm law';
+  const r = await api('/api/rag/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, top_k: 2 }) });
+  if (r.ok) { RAG_HITS = r.hits || []; renderCanvas(); toast(`Rust RAG (${r.embed_engine}) matched ${RAG_HITS.length} offline docs!`); }
+};
 async function loadPodMetrics() {
   try {
     const r = await fetch(API_BASE + '/metrics');

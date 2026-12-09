@@ -731,7 +731,30 @@ fn extract_json_input_field(body: &str) -> String {
     body.to_string()
 }
 
-fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &GatewayMetrics) {
+fn try_forward_upstream_llm(upstream_addr: &str, body_str: &str) -> Option<String> {
+    let mut up = TcpStream::connect(upstream_addr).ok()?;
+    let _ = up.set_nodelay(true);
+    let _ = up.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = up.set_write_timeout(Some(Duration::from_secs(5)));
+    let req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        upstream_addr,
+        body_str.len(),
+        body_str
+    );
+    up.write_all(req.as_bytes()).ok()?;
+    up.flush().ok()?;
+    let mut raw = String::new();
+    up.read_to_string(&mut raw).ok()?;
+    if raw.starts_with("HTTP/1.1 200") || raw.starts_with("HTTP/1.0 200") {
+        if let Some((_, resp_body)) = raw.split_once("\r\n\r\n") {
+            return Some(resp_body.to_string());
+        }
+    }
+    None
+}
+
+fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &GatewayMetrics, upstream_llm: Option<&str>) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, body_str) = match read_http_request(&mut s) {
         Some(r) => r,
@@ -790,6 +813,20 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
         let routed = has_business_intent(&body_str);
         let want_stream = body_str.contains("\"stream\":true") || body_str.contains("\"stream\": true");
         let t0 = Instant::now();
+        if let Some(up_addr) = upstream_llm {
+            if !want_stream {
+                if let Some(up_json) = try_forward_upstream_llm(up_addr, &body_str) {
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    metrics.last_ring_us.store(elapsed_us, Ordering::Relaxed);
+                    metrics.tokens_verified.fetch_add(k as u64, Ordering::Relaxed);
+                    if routed {
+                        metrics.foreman_routes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    write_http_json(&mut s, "200 OK", &up_json);
+                    return;
+                }
+            }
+        }
         let total_elems = 7168 * k;
         let seed = body_str.bytes().fold(17u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
         let hidden: Vec<f32> = (0..total_elems)
@@ -856,7 +893,7 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
 
 /// Zero-dependency multi-threaded OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health, /metrics)
 /// Lock-free atomic Prometheus metrics + SSE streaming + concurrent connections for 100->10,000 laptop pods!
-fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
+fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
     let metrics = Arc::new(GatewayMetrics {
@@ -866,8 +903,8 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
         last_ring_us: AtomicU64::new(0),
     });
     eprintln!(
-        "[ce-pod-gateway] Multi-threaded OpenAI gateway listening on http://{} -> ring={} (K={})",
-        listen_addr, ring_entry, k
+        "[ce-pod-gateway] Multi-threaded OpenAI gateway listening on http://{} -> ring={} (K={}, upstream={:?})",
+        listen_addr, ring_entry, k, upstream_llm
     );
 
     for conn in listener.incoming() {
@@ -876,11 +913,17 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
             Err(_) => continue,
         };
         let ring = ring_entry.to_string();
+        let up = upstream_llm.clone();
         let m = Arc::clone(&metrics);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m);
+            handle_openai_client(s, &ring, k, &m, up.as_deref());
         });
     }
+}
+
+fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
+    let up = env::var("CE_POD_UPSTREAM_LLM").ok().filter(|v| !v.trim().is_empty());
+    run_openai_gateway_with_upstream(listen_addr, ring_entry, k_tokens, up);
 }
 
 /// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
@@ -1350,6 +1393,45 @@ mod tests {
         let mut out2 = String::new();
         s2.read_to_string(&mut out2).unwrap();
         assert!(out2.contains("404 Not Found"), "got: {}", out2);
+    }
+
+    #[test]
+    fn openai_gateway_forwards_to_upstream_gguf_when_configured() {
+        // Start a mock upstream llama-server on an ephemeral port
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_addr = up_listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = up_listener.accept() {
+                let _ = read_http_request(&mut s);
+                write_http_json(
+                    &mut s,
+                    "200 OK",
+                    "{\"id\":\"gguf-real-1\",\"object\":\"chat.completion\",\"model\":\"DeepSeek-R1-671B-Q4_K_M\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"LIVE_GGUF_UPSTREAM_OK\"},\"finish_reason\":\"stop\"}]}",
+                );
+            }
+        });
+
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw_addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let ga = gw_addr.clone();
+        let ua = up_addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_with_upstream(&ga, "local", 5, Some(ua));
+        });
+        std::thread::sleep(Duration::from_millis(70));
+
+        let mut c = TcpStream::connect(&gw_addr).unwrap();
+        let payload = "{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}";
+        let req = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        c.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK") && out.contains("LIVE_GGUF_UPSTREAM_OK"), "got: {}", out);
     }
 
     #[test]

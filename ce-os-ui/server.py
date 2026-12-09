@@ -875,6 +875,21 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             prompt_txt = str(body.get("prompt") or "")
             mode = str(body.get("mode") or "general")
             res = query_local_llm(prompt_txt, mode)
+            # Ground local AI response with top offline Rust-embedded RAG passage when relevant!
+            conn_rag = get_db()
+            try:
+                rag = eco.rag_search_docs(conn_rag, prompt_txt, 1)
+                if rag.get("hits") and rag["hits"][0]["score"] >= 0.22:
+                    top = rag["hits"][0]
+                    res["rag_citation"] = {"title": top["title"], "pack": top["pack"], "score": top["score"], "embed_engine": rag["embed_engine"]}
+                    res["reply"] = (
+                        res.get("reply", "")
+                        + f"\n\n[Offline RAG · {top['pack']} · {top['title']} (score={top['score']}, {rag['embed_engine']})]\n{top['content']}"
+                    )
+            except Exception:
+                pass
+            finally:
+                conn_rag.close()
             # Core rule: ALL AI systems automatically route business/customer/site/deal requests to Foreman!
             if mode == "business" or foreman_router.is_business_intent(prompt_txt):
                 conn = get_db()
