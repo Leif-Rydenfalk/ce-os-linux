@@ -621,6 +621,54 @@ fn write_http_sse(stream: &mut TcpStream, req_id: u64, msg: &str) {
     let _ = stream.flush();
 }
 
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let he = pos + 4;
+                        header_end = Some(he);
+                        let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_len {
+                        break;
+                    }
+                }
+                if buf.len() > 262_144 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let he = header_end?;
+    let hdr_str = String::from_utf8_lossy(&buf[..he - 4]).to_string();
+    let first = hdr_str.lines().next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let body_end = (he + content_len).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[he..body_end]).to_string();
+    Some((method, path, body))
+}
+
 /// Zero-dependency OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /health)
 /// Supports BOTH JSON and SSE streaming ("stream":true) backed by real Rust CEP1 INT8 K=5 rings!
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
@@ -642,16 +690,10 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
             Err(_) => continue,
         };
         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut buf = vec![0u8; 32768];
-        let n = match s.read(&mut buf) {
-            Ok(n) if n > 0 => n,
-            _ => continue,
+        let (method, path, body_str) = match read_http_request(&mut s) {
+            Some(r) => r,
+            None => continue,
         };
-        let req_str = String::from_utf8_lossy(&buf[..n]);
-        let first_line = req_str.lines().next().unwrap_or("");
-        let mut parts = first_line.split_whitespace();
-        let method = parts.next().unwrap_or("GET");
-        let path = parts.next().unwrap_or("/");
 
         if method == "GET" && path == "/health" {
             write_http_json(&mut s, "200 OK", &probe_hardware_json());
@@ -678,8 +720,7 @@ fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
         }
         if method == "POST" && path == "/v1/chat/completions" {
             req_id += 1;
-            let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("");
-            let routed = has_business_intent(body_str);
+            let routed = has_business_intent(&body_str);
             let want_stream = body_str.contains("\"stream\":true") || body_str.contains("\"stream\": true");
             let t0 = Instant::now();
             // Encode prompt into a real K-token DeepSeek-R1 671B hidden_dim=7168 INT8 batch!
