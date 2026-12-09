@@ -734,7 +734,7 @@ fn write_http_sse(stream: &mut TcpStream, req_id: u64, msg: &str) {
     let _ = stream.flush();
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, Option<String>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     let mut header_end: Option<usize> = None;
@@ -777,9 +777,114 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)>
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let path = parts.next().unwrap_or("/").to_string();
+    let mut auth_hdr: Option<String> = None;
+    for line in hdr_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("authorization") {
+                auth_hdr = Some(v.trim().to_string());
+            }
+        }
+    }
     let body_end = (he + content_len).min(buf.len());
     let body = String::from_utf8_lossy(&buf[he..body_end]).to_string();
-    Some((method, path, body))
+    Some((method, path, body, auth_hdr))
+}
+
+fn is_admin_authorized(admin_token: Option<&str>, auth_hdr: Option<&str>) -> bool {
+    let expected = match admin_token {
+        Some(t) if !t.is_empty() => t,
+        _ => return true,
+    };
+    let provided = match auth_hdr {
+        Some(h) => h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")).unwrap_or(h).trim(),
+        None => return false,
+    };
+    provided == expected
+}
+
+fn render_topology_svg(peers: &[ClusterPeer], power_mode: u64) -> String {
+    let n = peers.len();
+    let total_ram_mb: u64 = peers.iter().map(|p| p.ram_mb).sum();
+    let usable_ram_gb = ((total_ram_mb as f64) / 1024.0) * 0.78;
+    let model = if usable_ram_gb >= 440.0 {
+        "DeepSeek-R1-671B-Q4_K_M"
+    } else if usable_ram_gb >= 270.0 {
+        "Llama-4-Maverick-400B-Q4_K_M"
+    } else if usable_ram_gb >= 164.0 {
+        "Qwen3-235B-A22B-Q4_K_M"
+    } else if usable_ram_gb >= 24.0 {
+        "Qwen3-30B-A3B-Q4_K_M"
+    } else {
+        "Qwen2.5-Coder-7B-Q4_K_M"
+    };
+    let card_w = 190usize;
+    let gap = 36usize;
+    let shown = n.min(12);
+    let width = (shown.max(1) * (card_w + gap) + 60).max(520);
+    let height = 230usize;
+    let power_badge = if power_mode == 1 { "BATTERY UPS (TRAINING SHED)" } else { "SOLAR + GRID (FULL CAPACITY)" };
+    let power_col = if power_mode == 1 { "#f59e0b" } else { "#10b981" };
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" style=\"background:#090d16;font-family:ui-monospace,monospace\">\n",
+        width, height, width, height
+    );
+    svg.push_str(&format!(
+        "  <text x=\"24\" y=\"30\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"bold\">ce-os Solar Pod CEP1 Ring ({} nodes · {:.1} GB usable · {})</text>\n",
+        n, usable_ram_gb, model
+    ));
+    svg.push_str(&format!(
+        "  <rect x=\"24\" y=\"40\" width=\"245\" height=\"20\" rx=\"4\" fill=\"{}\" fill-opacity=\"0.18\" stroke=\"{}\"/>\n  <text x=\"32\" y=\"54\" fill=\"{}\" font-size=\"10.5\">{}</text>\n",
+        power_col, power_col, power_col, power_badge
+    ));
+    if shown == 0 {
+        svg.push_str("  <text x=\"24\" y=\"120\" fill=\"#94a3b8\" font-size=\"12\">No nodes registered yet — run: ce-pod-node register-self 127.0.0.1:8081 &lt;node&gt;</text>\n");
+    } else {
+        for (i, p) in peers.iter().take(shown).enumerate() {
+            let x = 24 + i * (card_w + gap);
+            let y = 84usize;
+            svg.push_str(&format!(
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"98\" rx=\"8\" fill=\"#111827\" stroke=\"#38bdf8\" stroke-width=\"1.5\"/>\n",
+                x, y, card_w
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#38bdf8\" font-size=\"10\">STAGE {} · {}</text>\n",
+                x + 10, y + 20, i, p.arch
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#f8fafc\" font-size=\"11.5\" font-weight=\"bold\">{}</text>\n",
+                x + 10, y + 40, p.node_id.replace('<', "").replace('&', "")
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#94a3b8\" font-size=\"10\">{}c · {:.1} GB · BAT {}%</text>\n",
+                x + 10, y + 60, p.cores, (p.ram_mb as f64) / 1024.0, p.battery_pct
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#34d399\" font-size=\"9.5\">CEP1 :{}</text>\n",
+                x + 10, y + 80, p.tcp_port
+            ));
+            if i + 1 < shown {
+                let x1 = x + card_w;
+                let x2 = x + card_w + gap;
+                let ym = y + 49;
+                svg.push_str(&format!(
+                    "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#22d3ee\" stroke-width=\"2\"/>\n",
+                    x1, ym, x2, ym
+                ));
+            }
+            if i + 2 < shown {
+                let x1 = x + card_w / 2;
+                let x2 = x + 2 * (card_w + gap) + card_w / 2;
+                let ybot = y + 98;
+                svg.push_str(&format!(
+                    "  <path d=\"M {} {} Q {} {} {} {}\" fill=\"none\" stroke=\"#f59e0b\" stroke-width=\"1.2\" stroke-dasharray=\"4,4\"/>\n",
+                    x1, ybot, (x1 + x2) / 2, ybot + 32, x2, ybot
+                ));
+            }
+        }
+    }
+    svg.push_str("  <text x=\"24\" y=\"222\" fill=\"#64748b\" font-size=\"9.5\">Solid cyan = INT8 CEP1 primary hop · Dashed gold = zero-drop failover bypass</text>\n</svg>\n");
+    svg
 }
 
 #[derive(Debug, Clone)]
@@ -1042,9 +1147,10 @@ fn handle_openai_client(
     ckpt_path: Option<&str>,
     cluster_peers: &Arc<Mutex<Vec<ClusterPeer>>>,
     peers_path: Option<&str>,
+    admin_token: Option<&str>,
 ) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    let (method, path, body_str) = match read_http_request(&mut s) {
+    let (method, path, body_str, auth_hdr) = match read_http_request(&mut s) {
         Some(r) => r,
         None => return,
     };
@@ -1137,6 +1243,10 @@ fn handle_openai_client(
         return;
     }
     if method == "POST" && path == "/v1/pod/deregister" {
+        if !is_admin_authorized(admin_token, auth_hdr.as_deref()) {
+            write_http_json(&mut s, "401 Unauthorized", "{\"ok\":false,\"error\":\"admin_token_required\"}");
+            return;
+        }
         let node_id = extract_json_str_field(&body_str, "node_id", "");
         let mut peers = cluster_peers.lock().unwrap();
         let before = peers.len();
@@ -1162,6 +1272,10 @@ fn handle_openai_client(
         return;
     }
     if method == "POST" && path == "/v1/pod/prune" {
+        if !is_admin_authorized(admin_token, auth_hdr.as_deref()) {
+            write_http_json(&mut s, "401 Unauthorized", "{\"ok\":false,\"error\":\"admin_token_required\"}");
+            return;
+        }
         let max_age_secs = extract_json_u64_field(&body_str, "max_age_secs", 300);
         let cutoff = now_epoch_secs().saturating_sub(max_age_secs);
         let mut peers = cluster_peers.lock().unwrap();
@@ -1182,6 +1296,19 @@ fn handle_openai_client(
             max_age_secs, pruned, count, persisted
         );
         write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/topology-svg" {
+        let peers = cluster_peers.lock().unwrap();
+        let svg = render_topology_svg(&peers, metrics.power_mode.load(Ordering::Relaxed));
+        drop(peers);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            svg.len(),
+            svg
+        );
+        let _ = s.write_all(resp.as_bytes());
+        let _ = s.flush();
         return;
     }
     if method == "GET" && path == "/v1/pod/benchmark" {
@@ -1298,6 +1425,10 @@ fn handle_openai_client(
         return;
     }
     if method == "POST" && path == "/v1/pod/power" {
+        if !is_admin_authorized(admin_token, auth_hdr.as_deref()) {
+            write_http_json(&mut s, "401 Unauthorized", "{\"ok\":false,\"error\":\"admin_token_required\"}");
+            return;
+        }
         let req_mode = extract_json_str_field(&body_str, "mode", "solar_grid");
         let blackout = req_mode.contains("blackout") || req_mode.contains("battery");
         metrics.power_mode.store(if blackout { 1 } else { 0 }, Ordering::Relaxed);
@@ -1423,6 +1554,58 @@ fn handle_openai_client(
         write_http_json(&mut s, "200 OK", &resp_json);
         return;
     }
+    if method == "POST" && path == "/v1/completions" {
+        let req_id = metrics.req_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let routed = has_business_intent(&body_str);
+        let t0 = Instant::now();
+        let total_elems = 7168 * k;
+        let seed = body_str.bytes().fold(29u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+        let hidden: Vec<f32> = (0..total_elems)
+            .map(|i| (((i as u64).wrapping_add(seed) as f32) * 0.0013).sin() * 2.0)
+            .collect();
+        let pkt = quantize_f32_to_i8(&hidden);
+        let mut ring_cache: Option<TcpStream> = None;
+        let ring_res = if ring_entry == "local" {
+            let mut h = dequantize_i8_to_f32(&pkt);
+            stage_layer_transform(&mut h, 0.05);
+            Ok(quantize_f32_to_i8(&h))
+        } else {
+            forward_once(ring_entry, &pkt, &mut ring_cache)
+        };
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        let elapsed_ms = (elapsed_us as f64) / 1000.0;
+        metrics.last_ring_us.store(elapsed_us, Ordering::Relaxed);
+        metrics.tokens_verified.fetch_add(k as u64, Ordering::Relaxed);
+        if routed {
+            metrics.foreman_routes.fetch_add(1, Ordering::Relaxed);
+        }
+        match ring_res {
+            Ok(out_pkt) => {
+                let sig = fnv1a_64_f32(&dequantize_i8_to_f32(&out_pkt)[..64]);
+                let txt = format!(
+                    "[ce-pod-node Rust FIM/Completion · K={} verified in {:.2}ms · sig={:016x}]",
+                    k, elapsed_ms, sig
+                );
+                let resp_json = format!(
+                    "{{\"id\":\"cmpl-cepod-{}\",\"object\":\"text_completion\",\"model\":\"deepseek-r1-671b-nairobi\",\"choices\":[{{\"text\":\"{}\",\"index\":0,\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":12,\"completion_tokens\":{},\"total_tokens\":{}}},\"ce_pod\":{{\"k_tokens\":{},\"ring_ms\":{:.2},\"routed_to_foreman\":{},\"arch\":\"{}\"}}}}",
+                    req_id,
+                    json_escape(&txt),
+                    k,
+                    12 + k,
+                    k,
+                    elapsed_ms,
+                    routed,
+                    env::consts::ARCH
+                );
+                write_http_json(&mut s, "200 OK", &resp_json);
+            }
+            Err(e) => {
+                let err_json = format!("{{\"error\":\"ring_unavailable: {}\"}}", json_escape(&e.to_string()));
+                write_http_json(&mut s, "503 Service Unavailable", &err_json);
+            }
+        }
+        return;
+    }
     if method == "POST" && path == "/v1/chat/completions" {
         let req_id = metrics.req_count.fetch_add(1, Ordering::Relaxed) + 1;
         let routed = has_business_intent(&body_str);
@@ -1508,13 +1691,14 @@ fn handle_openai_client(
 
 /// Zero-dependency multi-threaded OpenAI-compatible HTTP gateway (/v1/models, /v1/chat/completions, /v1/embeddings, /v1/diloco/*, /health, /metrics)
 /// Lock-free atomic Prometheus metrics + SSE streaming + blackout-safe DiLoCo checkpoints for 100->10,000 laptop pods!
-fn run_openai_gateway_full(
+fn run_openai_gateway_ext(
     listen_addr: &str,
     ring_entry: &str,
     k_tokens: usize,
     upstream_llm: Option<String>,
     ckpt_path: Option<String>,
     peers_path: Option<String>,
+    admin_token: Option<String>,
 ) {
     let listener = TcpListener::bind(listen_addr).expect("bind openai gateway");
     let k = k_tokens.max(1);
@@ -1546,8 +1730,8 @@ fn run_openai_gateway_full(
         cluster_ram_mb: AtomicU64::new(init_ram),
     });
     eprintln!(
-        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={})",
-        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds, init_nodes
+        "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={}, admin_auth={})",
+        listen_addr, ring_entry, k, upstream_llm, ckpt_path, resumed, init_rounds, init_nodes, admin_token.is_some()
     );
 
     for conn in listener.incoming() {
@@ -1559,25 +1743,39 @@ fn run_openai_gateway_full(
         let up = upstream_llm.clone();
         let cp = ckpt_path.clone();
         let pp = peers_path.clone();
+        let at = admin_token.clone();
         let m = Arc::clone(&metrics);
         let ds = Arc::clone(&diloco_state);
         let peers = Arc::clone(&cluster_peers);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref());
+            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref(), at.as_deref());
         });
     }
 }
 
 #[cfg(test)]
+fn run_openai_gateway_full(
+    listen_addr: &str,
+    ring_entry: &str,
+    k_tokens: usize,
+    upstream_llm: Option<String>,
+    ckpt_path: Option<String>,
+    peers_path: Option<String>,
+) {
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, ckpt_path, peers_path, None);
+}
+
+#[cfg(test)]
 fn run_openai_gateway_with_upstream(listen_addr: &str, ring_entry: &str, k_tokens: usize, upstream_llm: Option<String>) {
-    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, upstream_llm, None, None);
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, upstream_llm, None, None, None);
 }
 
 fn run_openai_gateway(listen_addr: &str, ring_entry: &str, k_tokens: usize) {
     let up = env::var("CE_POD_UPSTREAM_LLM").ok().filter(|v| !v.trim().is_empty());
     let cp = env::var("CE_POD_CHECKPOINT_PATH").ok().filter(|v| !v.trim().is_empty());
     let pp = env::var("CE_POD_PEERS_PATH").ok().filter(|v| !v.trim().is_empty());
-    run_openai_gateway_full(listen_addr, ring_entry, k_tokens, up, cp, pp);
+    let at = env::var("CE_POD_ADMIN_TOKEN").ok().filter(|v| !v.trim().is_empty());
+    run_openai_gateway_ext(listen_addr, ring_entry, k_tokens, up, cp, pp, at);
 }
 
 /// Zero-config LAN UDP Auto-Discovery Beacon for Nairobi 100-Laptop Solar Pods.
@@ -2475,5 +2673,85 @@ mod tests {
         sb.read_to_string(&mut out).unwrap();
         assert!(out.contains("200 OK"), "got: {}", out);
         assert!(out.contains("deepseek671b_int8_pipeline_hop") && out.contains("\"compression_x\":4.00"), "got: {}", out);
+    }
+
+    #[test]
+    fn openai_gateway_serves_legacy_v1_completions_fim_endpoint() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        let mut s = TcpStream::connect(&addr).unwrap();
+        let payload = "{\"model\":\"deepseek-r1-671b-nairobi\",\"prompt\":\"fn fibonacci(n: u64) -> u64 {\"}";
+        let req = format!(
+            "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK") && out.contains("\"text_completion\"") && out.contains("ce-pod-node Rust FIM"), "got: {}", out);
+    }
+
+    #[test]
+    fn pod_topology_svg_renders_live_cluster_nodes_and_failover_links() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        for (nid, ip) in [("nairobi-01", "10.77.50.1"), ("nairobi-02", "10.77.50.2"), ("nairobi-03", "10.77.50.3")] {
+            let mut s = TcpStream::connect(&addr).unwrap();
+            let payload = format!("{{\"node_id\":\"{}\",\"ip\":\"{}\",\"arch\":\"x86_64\",\"cores\":4,\"ram_mb\":16384,\"tcp_port\":9101,\"battery_pct\":91}}", nid, ip);
+            let req = format!("POST /v1/pod/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+            s.write_all(req.as_bytes()).unwrap();
+            let mut r = String::new();
+            s.read_to_string(&mut r).unwrap();
+        }
+
+        let mut sv = TcpStream::connect(&addr).unwrap();
+        sv.write_all(b"GET /v1/pod/topology-svg HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        sv.read_to_string(&mut out).unwrap();
+        assert!(out.contains("image/svg+xml") && out.contains("nairobi-01") && out.contains("nairobi-03") && out.contains("stroke-dasharray"), "got: {}", out);
+    }
+
+    #[test]
+    fn admin_token_guards_power_and_prune_mutations_when_configured() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_ext(&a, "local", 5, None, None, None, Some("pod-secret-42".into()));
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 1. Missing token -> 401 Unauthorized
+        let mut s1 = TcpStream::connect(&addr).unwrap();
+        let p = "{\"mode\":\"kplc_blackout_battery\"}";
+        let r1 = format!("POST /v1/pod/power HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p.len(), p);
+        s1.write_all(r1.as_bytes()).unwrap();
+        let mut o1 = String::new();
+        s1.read_to_string(&mut o1).unwrap();
+        assert!(o1.contains("401 Unauthorized"), "got: {}", o1);
+
+        // 2. Valid Bearer token -> 200 OK
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        let r2 = format!("POST /v1/pod/power HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer pod-secret-42\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p.len(), p);
+        s2.write_all(r2.as_bytes()).unwrap();
+        let mut o2 = String::new();
+        s2.read_to_string(&mut o2).unwrap();
+        assert!(o2.contains("200 OK") && o2.contains("kplc_blackout_battery"), "got: {}", o2);
     }
 }

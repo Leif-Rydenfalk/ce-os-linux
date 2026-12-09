@@ -676,7 +676,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "jobs": jobs})
             return
 
-        if path in ("/v1/models", "/v1/diloco/status", "/v1/pod/power", "/v1/pod/cluster", "/v1/pod/launch-script", "/v1/pod/benchmark", "/metrics"):
+        if path in ("/v1/models", "/v1/diloco/status", "/v1/pod/power", "/v1/pod/cluster", "/v1/pod/launch-script", "/v1/pod/benchmark", "/v1/pod/topology-svg", "/metrics"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 req = urllib.request.Request(f"http://{ollama_host}:8081{path}", method="GET")
@@ -878,14 +878,17 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
 
-        if path in ("/v1/chat/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power", "/v1/pod/register", "/v1/pod/deregister", "/v1/pod/prune"):
+        if path in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power", "/v1/pod/register", "/v1/pod/deregister", "/v1/pod/prune"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 raw_in = json.dumps(body).encode("utf-8")
+                hdrs = {"Content-Type": "application/json"}
+                if self.headers.get("Authorization"):
+                    hdrs["Authorization"] = self.headers.get("Authorization")
                 req = urllib.request.Request(
                     f"http://{ollama_host}:8081{path}",
                     data=raw_in,
-                    headers={"Content-Type": "application/json"},
+                    headers=hdrs,
                     method="POST",
                 )
                 try:
