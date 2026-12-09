@@ -905,6 +905,73 @@ fn load_federation(path: &str) -> Vec<FederatedPod> {
     pods
 }
 
+fn render_federation_svg(pods: &[FederatedPod]) -> String {
+    let n = pods.len();
+    let total_laptops: u64 = pods.iter().map(|p| p.laptops).sum();
+    let total_ram: f64 = pods.iter().map(|p| p.usable_ram_gb).sum();
+    let rings_671b = (total_ram / 435.0).floor() as u64;
+    let card_w = 215usize;
+    let gap = 28usize;
+    let shown = n.min(10);
+    let width = (shown.max(1) * (card_w + gap) + 60).max(560);
+    let height = 220usize;
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" style=\"background:#070b14;font-family:ui-monospace,monospace\">\n",
+        width, height, width, height
+    );
+    svg.push_str(&format!(
+        "  <text x=\"24\" y=\"30\" fill=\"#f8fafc\" font-size=\"14\" font-weight=\"bold\">Kenya Solar Pod Federation ({} pods · {} laptops · {:.0} GB usable · {}x 671B rings)</text>\n",
+        n, total_laptops, total_ram, rings_671b
+    ));
+    if shown == 0 {
+        svg.push_str("  <text x=\"24\" y=\"110\" fill=\"#94a3b8\" font-size=\"12\">No federated pods registered yet — POST /v1/pod/federate</text>\n");
+    } else {
+        for (i, p) in pods.iter().take(shown).enumerate() {
+            let x = 24 + i * (card_w + gap);
+            let y = 56usize;
+            let is_bat = p.power_mode.contains("blackout") || p.power_mode.contains("battery");
+            let col = if is_bat { "#f59e0b" } else { "#10b981" };
+            let badge = if is_bat { "BATTERY UPS" } else { "SOLAR+GRID" };
+            svg.push_str(&format!(
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"118\" rx=\"8\" fill=\"#111827\" stroke=\"{}\" stroke-width=\"1.6\"/>\n",
+                x, y, card_w, col
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10\" font-weight=\"bold\">{} · {}</text>\n",
+                x + 12, y + 22, col, badge, p.pod_id.replace('<', "").replace('&', "")
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#e2e8f0\" font-size=\"11.5\">{}</text>\n",
+                x + 12, y + 44, p.location.replace('<', "").replace('&', "")
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#38bdf8\" font-size=\"10.5\">{} laptops · {:.0} GB usable</text>\n",
+                x + 12, y + 68, p.laptops, p.usable_ram_gb
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#c084fc\" font-size=\"10\">ALICE DiLoCo Round #{}</text>\n",
+                x + 12, y + 90, p.diloco_round
+            ));
+            svg.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" fill=\"#94a3b8\" font-size=\"9.5\">671B rings: {}</text>\n",
+                x + 12, y + 108, (p.usable_ram_gb / 435.0).floor() as u64
+            ));
+            if i + 1 < shown {
+                let x1 = x + card_w;
+                let x2 = x + card_w + gap;
+                let ym = y + 59;
+                svg.push_str(&format!(
+                    "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#38bdf8\" stroke-width=\"1.8\" stroke-dasharray=\"5,3\"/>\n",
+                    x1, ym, x2, ym
+                ));
+            }
+        }
+    }
+    svg.push_str("  <text x=\"24\" y=\"204\" fill=\"#64748b\" font-size=\"9.5\">Green = Solar+Grid (671B + ALICE DiLoCo) · Gold = KPLC Battery UPS (671B inference only)</text>\n</svg>\n");
+    svg
+}
+
 /// Runs a real live 4-stage multi-socket TCP CEP1 INT8 K=5 speculative ring benchmark on ephemeral loopback ports.
 fn run_live_tcp_ring_test_json(k_tokens: usize, iters: usize) -> String {
     let k = k_tokens.clamp(1, 8);
@@ -1559,7 +1626,7 @@ fn handle_openai_client(
             "solar_grid"
         };
         let spec = format!(
-            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_federate\":\"POST /v1/pod/federate\",\"pod_federation\":\"GET /v1/pod/federation\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_ring_test\":\"POST /v1/pod/ring-test\",\"pod_scale_plan\":\"GET /v1/pod/scale-plan?laptops=1000\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
+            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_federate\":\"POST /v1/pod/federate\",\"pod_federation\":\"GET /v1/pod/federation\",\"pod_federation_svg\":\"GET /v1/pod/federation-svg\",\"pod_route\":\"POST /v1/pod/route\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_ring_test\":\"POST /v1/pod/ring-test\",\"pod_scale_plan\":\"GET /v1/pod/scale-plan?laptops=1000\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
             env::consts::ARCH,
             nodes,
             pm
@@ -1670,6 +1737,71 @@ fn handle_openai_client(
             items.join(",")
         );
         write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/federation-svg" {
+        let pods = fed_pods.lock().unwrap();
+        let svg = render_federation_svg(&pods);
+        drop(pods);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            svg.len(),
+            svg
+        );
+        let _ = s.write_all(resp.as_bytes());
+        let _ = s.flush();
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/route" {
+        let task = extract_json_str_field(&body_str, "task", "inference_671b");
+        let min_ram_gb = extract_json_u64_field(&body_str, "min_ram_gb", 0) as f64;
+        let is_training = task.contains("diloco") || task.contains("train");
+        let pods = fed_pods.lock().unwrap();
+        let candidates = pods.len();
+        let mut best: Option<&FederatedPod> = None;
+        let mut best_score: f64 = -1.0;
+        for p in pods.iter() {
+            let is_bat = p.power_mode.contains("blackout") || p.power_mode.contains("battery");
+            if is_training && is_bat {
+                continue;
+            }
+            if p.usable_ram_gb < min_ram_gb {
+                continue;
+            }
+            let grid_bonus = if is_bat { 0.0 } else { 10_000.0 };
+            let score = grid_bonus + p.usable_ram_gb;
+            if score > best_score {
+                best_score = score;
+                best = Some(p);
+            }
+        }
+        let resp_pair = match best {
+            Some(p) => (
+                "200 OK",
+                format!(
+                    "{{\"ok\":true,\"task\":\"{}\",\"selected_pod\":\"{}\",\"location\":\"{}\",\"gateway_url\":\"{}\",\"laptops\":{},\"usable_ram_gb\":{:.1},\"power_mode\":\"{}\",\"candidates_considered\":{},\"reason\":\"{}\"}}",
+                    json_escape(&task),
+                    json_escape(&p.pod_id),
+                    json_escape(&p.location),
+                    json_escape(&p.gateway_url),
+                    p.laptops,
+                    p.usable_ram_gb,
+                    json_escape(&p.power_mode),
+                    candidates,
+                    if is_training { "highest_ram_solar_grid_pod_for_diloco" } else { "highest_ram_healthy_pod_for_inference" }
+                ),
+            ),
+            None => (
+                "503 Service Unavailable",
+                format!(
+                    "{{\"ok\":false,\"error\":\"no_eligible_pod\",\"task\":\"{}\",\"candidates_considered\":{}}}",
+                    json_escape(&task),
+                    candidates
+                ),
+            ),
+        };
+        drop(pods);
+        write_http_json(&mut s, resp_pair.0, &resp_pair.1);
         return;
     }
     if method == "GET" && path == "/v1/pod/scale-plan" {
@@ -3360,5 +3492,54 @@ mod tests {
         sp.read_to_string(&mut pout).unwrap();
         assert!(pout.contains("\"pruned\":1") && pout.contains("\"remaining_pods\":1") && pout.contains("\"total_laptops\":100"), "got: {}", pout);
         let _ = fs::remove_file(&fpath);
+    }
+
+    #[test]
+    fn pod_router_avoids_blackout_pods_for_diloco_and_picks_biggest_for_671b() {
+        let p = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = p.local_addr().unwrap().to_string();
+        drop(p);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+
+        for (pid, loc, laps, pmode) in [
+            ("pod-uon-blackout", "UoN", 200, "kplc_blackout_battery"),
+            ("pod-kilimani-solar", "Kilimani", 100, "solar_grid"),
+        ] {
+            let mut s = connect_retry(&addr);
+            let payload = format!("{{\"pod_id\":\"{}\",\"location\":\"{}\",\"laptops\":{},\"power_mode\":\"{}\"}}", pid, loc, laps, pmode);
+            let req = format!("POST /v1/pod/federate HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+            s.write_all(req.as_bytes()).unwrap();
+            let mut r = String::new();
+            s.read_to_string(&mut r).unwrap();
+        }
+
+        let mut s1 = connect_retry(&addr);
+        let q1 = "{\"task\":\"alice_diloco\"}";
+        let r1 = format!("POST /v1/pod/route HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", q1.len(), q1);
+        s1.write_all(r1.as_bytes()).unwrap();
+        let mut o1 = String::new();
+        s1.read_to_string(&mut o1).unwrap();
+        assert!(o1.contains("200 OK") && o1.contains("pod-kilimani-solar"), "got: {}", o1);
+
+        let mut s2 = connect_retry(&addr);
+        let q2 = "{\"task\":\"inference_671b\",\"min_ram_gb\":2000}";
+        let r2 = format!("POST /v1/pod/route HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", q2.len(), q2);
+        s2.write_all(r2.as_bytes()).unwrap();
+        let mut o2 = String::new();
+        s2.read_to_string(&mut o2).unwrap();
+        assert!(o2.contains("200 OK") && o2.contains("pod-uon-blackout"), "got: {}", o2);
+    }
+
+    #[test]
+    fn pod_federation_svg_renders_all_kenya_pods_and_totals() {
+        let pods = vec![
+            FederatedPod { pod_id: "pod-kilimani-01".into(), location: "Kilimani".into(), gateway_url: "http://a".into(), laptops: 100, usable_ram_gb: 1248.0, power_mode: "solar_grid".into(), diloco_round: 2, last_seen_epoch: 1 },
+            FederatedPod { pod_id: "pod-kibra-03".into(), location: "Kibra".into(), gateway_url: "http://b".into(), laptops: 100, usable_ram_gb: 1248.0, power_mode: "kplc_blackout_battery".into(), diloco_round: 2, last_seen_epoch: 1 },
+        ];
+        let svg = render_federation_svg(&pods);
+        assert!(svg.contains("Kenya Solar Pod Federation (2 pods") && svg.contains("200 laptops") && svg.contains("pod-kilimani-01") && svg.contains("BATTERY UPS"));
     }
 }
