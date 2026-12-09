@@ -840,12 +840,12 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"ok": True, "unit_id": uid, "part_id": pid, "status": "paired_for_reassembly"})
             return
 
-        if path == "/v1/chat/completions":
+        if path in ("/v1/chat/completions", "/v1/embeddings"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
             try:
                 raw_in = json.dumps(body).encode("utf-8")
                 req = urllib.request.Request(
-                    f"http://{ollama_host}:8081/v1/chat/completions",
+                    f"http://{ollama_host}:8081{path}",
                     data=raw_in,
                     headers={"Content-Type": "application/json"},
                     method="POST",

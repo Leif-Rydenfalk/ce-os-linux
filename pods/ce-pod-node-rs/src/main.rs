@@ -678,6 +678,59 @@ struct GatewayMetrics {
     last_ring_us: AtomicU64,
 }
 
+/// Fast deterministic 256-dim L2-normalized character 3-gram + token embedding for offline RAG & school search.
+fn compute_text_embedding_256(text: &str) -> Vec<f32> {
+    let mut vec = vec![0.0f32; 256];
+    let clean: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect();
+    for tok in clean.split_whitespace() {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in tok.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let idx = (h as usize) & 255;
+        let sign = if ((h >> 8) & 1) == 0 { 1.0f32 } else { -1.0f32 };
+        vec[idx] += 2.0 * sign;
+        let bytes = tok.as_bytes();
+        if bytes.len() >= 3 {
+            for w in bytes.windows(3) {
+                let mut gh: u64 = 0xcbf29ce484222325;
+                for &b in w {
+                    gh ^= b as u64;
+                    gh = gh.wrapping_mul(0x100000001b3);
+                }
+                let gidx = (gh as usize) & 255;
+                let gsign = if ((gh >> 8) & 1) == 0 { 1.0f32 } else { -1.0f32 };
+                vec[gidx] += 0.5 * gsign;
+            }
+        }
+    }
+    let norm = l2_norm(&vec);
+    if norm > 1e-8 {
+        for v in &mut vec {
+            *v /= norm;
+        }
+    }
+    vec
+}
+
+fn extract_json_input_field(body: &str) -> String {
+    if let Some(pos) = body.find("\"input\"") {
+        let rest = &body[pos + 7..];
+        if let Some(q1) = rest.find('"') {
+            let after = &rest[q1 + 1..];
+            if let Some(q2) = after.find('"') {
+                return after[..q2].to_string();
+            }
+        }
+    }
+    body.to_string()
+}
+
 fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &GatewayMetrics) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, body_str) = match read_http_request(&mut s) {
@@ -708,8 +761,21 @@ fn handle_openai_client(mut s: TcpStream, ring_entry: &str, k: usize, metrics: &
         return;
     }
     if method == "GET" && path == "/v1/models" {
-        let body = "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-r1-671b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"llama-4-maverick-400b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"kenya-moe-30b-a3b\",\"object\":\"model\",\"owned_by\":\"alice-kenya-swarm\"}]}";
+        let body = "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-r1-671b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"llama-4-maverick-400b-nairobi\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"},{\"id\":\"kenya-moe-30b-a3b\",\"object\":\"model\",\"owned_by\":\"alice-kenya-swarm\"},{\"id\":\"ce-pod-embed-256\",\"object\":\"model\",\"owned_by\":\"ce-os-solar-pod\"}]}";
         write_http_json(&mut s, "200 OK", body);
+        return;
+    }
+    if method == "POST" && path == "/v1/embeddings" {
+        let input_txt = extract_json_input_field(&body_str);
+        let emb = compute_text_embedding_256(&input_txt);
+        let nums: Vec<String> = emb.iter().map(|v| format!("{:.5}", v)).collect();
+        let resp_json = format!(
+            "{{\"object\":\"list\",\"data\":[{{\"object\":\"embedding\",\"index\":0,\"embedding\":[{}]}}],\"model\":\"ce-pod-embed-256\",\"usage\":{{\"prompt_tokens\":{},\"total_tokens\":{}}}}}",
+            nums.join(","),
+            input_txt.split_whitespace().count().max(1),
+            input_txt.split_whitespace().count().max(1)
+        );
+        write_http_json(&mut s, "200 OK", &resp_json);
         return;
     }
     if method == "POST" && path == "/v1/chat/completions" {
@@ -1222,6 +1288,37 @@ mod tests {
         assert!(plan.contains("\"primary_next\":\"10.77.50.52:9101\""), "got: {}", plan);
         assert!(plan.contains("\"fallback_next\":\"10.77.50.53:9101\""), "got: {}", plan);
         assert!(plan.contains("10.77.50.51:50052,10.77.50.52:50052"), "got: {}", plan);
+    }
+
+    #[test]
+    fn openai_gateway_serves_normalized_embeddings_and_cosine_order() {
+        let e1 = compute_text_embedding_256("Nairobi solar laptop micro datacenter");
+        let e2 = compute_text_embedding_256("Solar laptop datacenter in Nairobi");
+        let e3 = compute_text_embedding_256("Ancient medieval underwater orchestra");
+        assert_eq!(e1.len(), 256);
+        let n1 = l2_norm(&e1);
+        assert!((n1 - 1.0).abs() < 1e-4, "expected unit L2 norm, got {}", n1);
+        assert!(cosine_similarity(&e1, &e2) > cosine_similarity(&e1, &e3) + 0.3);
+
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway(&a, "local", 5);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        let mut s = TcpStream::connect(&addr).unwrap();
+        let payload = "{\"model\":\"ce-pod-embed-256\",\"input\":\"Nairobi offline school STEM tutor\"}";
+        let req = format!(
+            "POST /v1/embeddings HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.contains("200 OK") && out.contains("\"embedding\"") && out.contains("ce-pod-embed-256"), "got: {}", out);
     }
 
     #[test]
