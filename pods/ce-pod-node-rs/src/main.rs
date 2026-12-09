@@ -821,10 +821,31 @@ fn build_scale_plan_json(laptops: u64, ram_gb: u64, gpu_draft: u64) -> String {
     let blackout_hours = if power_kw > 0.01 { (battery_ups_kwh / power_kw).min(6.0) } else { 3.4 };
     let kenya_model = if n >= 500 { "Kenya-MoE-30B-A3B (Swahili/Sheng/STEM)" } else { "Kenya-MoE-14B-A2B (Swahili/CBC/STEM)" };
     let diloco_days_50b = (1200.0 / (n as f64)).max(1.2);
+    let est_capex_usd = n * 165 + draft_gpus * 450;
+    let est_cost_per_1m_usd = if agg_671b_tok_s > 0.1 {
+        let monthly_toks_m = agg_671b_tok_s * 0.40 * 86400.0 * 30.0 / 1_000_000.0;
+        let monthly_amort_usd = (est_capex_usd as f64) / 36.0;
+        (monthly_amort_usd / monthly_toks_m).max(0.02)
+    } else {
+        0.05
+    };
+    let est_monthly_rev_kes = ((n as f64) * 3200.0) as u64;
     format!(
-        "{{\"ok\":true,\"laptops\":{},\"ram_gb_per_laptop\":{},\"solar_pods_100\":{},\"total_ram_gb\":{},\"usable_ram_gb\":{:.1},\"gpu_draft_anchors\":{},\"parallel_671b_rings\":{},\"single_ring_tok_s\":{:.1},\"aggregate_671b_tok_s\":{:.1},\"est_power_kw\":{:.2},\"builtin_battery_ups_kwh\":{:.1},\"kplc_blackout_ride_hours\":{:.1},\"kenya_sovereign_model\":\"{}\",\"diloco_est_days_50b_tokens\":{:.1},\"arch\":\"{}\"}}",
-        n, ram, pods_100, total_ram_gb, usable_ram_gb, draft_gpus, rings_671b, single_ring_tok_s, agg_671b_tok_s, power_kw, battery_ups_kwh, blackout_hours, kenya_model, diloco_days_50b, env::consts::ARCH
+        "{{\"ok\":true,\"laptops\":{},\"ram_gb_per_laptop\":{},\"solar_pods_100\":{},\"total_ram_gb\":{},\"usable_ram_gb\":{:.1},\"gpu_draft_anchors\":{},\"parallel_671b_rings\":{},\"single_ring_tok_s\":{:.1},\"aggregate_671b_tok_s\":{:.1},\"est_power_kw\":{:.2},\"builtin_battery_ups_kwh\":{:.1},\"kplc_blackout_ride_hours\":{:.1},\"est_capex_usd\":{},\"est_cost_per_1m_tokens_usd\":{:.3},\"est_monthly_compute_rev_kes\":{},\"kenya_sovereign_model\":\"{}\",\"diloco_est_days_50b_tokens\":{:.1},\"arch\":\"{}\"}}",
+        n, ram, pods_100, total_ram_gb, usable_ram_gb, draft_gpus, rings_671b, single_ring_tok_s, agg_671b_tok_s, power_kw, battery_ups_kwh, blackout_hours, est_capex_usd, est_cost_per_1m_usd, est_monthly_rev_kes, kenya_model, diloco_days_50b, env::consts::ARCH
     )
+}
+
+#[derive(Debug, Clone)]
+struct FederatedPod {
+    pod_id: String,
+    location: String,
+    gateway_url: String,
+    laptops: u64,
+    usable_ram_gb: f64,
+    power_mode: String,
+    diloco_round: u64,
+    last_seen_epoch: u64,
 }
 
 /// Runs a real live 4-stage multi-socket TCP CEP1 INT8 K=5 speculative ring benchmark on ephemeral loopback ports.
@@ -1155,6 +1176,7 @@ struct GatewayMetrics {
     power_mode: AtomicU64, // 0 = solar_grid, 1 = kplc_blackout_battery
     active_nodes: AtomicU64,
     cluster_ram_mb: AtomicU64,
+    federated_laptops: AtomicU64,
 }
 
 /// Fast deterministic 256-dim L2-normalized character 3-gram + token embedding for offline RAG & school search.
@@ -1275,6 +1297,7 @@ fn handle_openai_client(
     cluster_peers: &Arc<Mutex<Vec<ClusterPeer>>>,
     peers_path: Option<&str>,
     admin_token: Option<&str>,
+    fed_pods: &Arc<Mutex<Vec<FederatedPod>>>,
 ) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let (method, path, query_str, body_str, auth_hdr) = match read_http_request(&mut s) {
@@ -1304,9 +1327,10 @@ fn handle_openai_client(
         let pm = metrics.power_mode.load(Ordering::Relaxed);
         let an = metrics.active_nodes.load(Ordering::Relaxed);
         let cram_gb = (metrics.cluster_ram_mb.load(Ordering::Relaxed) as f64) / 1024.0;
+        let flap = metrics.federated_laptops.load(Ordering::Relaxed);
         let prom = format!(
-            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n# HELP ce_pod_diloco_rounds_total Total blackout-resumable ALICE DiLoCo rounds merged\n# TYPE ce_pod_diloco_rounds_total counter\nce_pod_diloco_rounds_total {}\n# HELP ce_pod_diloco_accepted_total Honest worker gradient deltas accepted\n# TYPE ce_pod_diloco_accepted_total counter\nce_pod_diloco_accepted_total {}\n# HELP ce_pod_diloco_rejected_total Byzantine or low-step gradient deltas rejected\n# TYPE ce_pod_diloco_rejected_total counter\nce_pod_diloco_rejected_total {}\n# HELP ce_pod_power_mode Active power mode (0=solar_grid, 1=kplc_blackout_battery)\n# TYPE ce_pod_power_mode gauge\nce_pod_power_mode {}\n# HELP ce_pod_active_nodes Registered laptops/edge nodes in live Solar Pod cluster\n# TYPE ce_pod_active_nodes gauge\nce_pod_active_nodes {}\n# HELP ce_pod_cluster_ram_gb Aggregate registered RAM across Solar Pod cluster in GB\n# TYPE ce_pod_cluster_ram_gb gauge\nce_pod_cluster_ram_gb {:.2}\n",
-            reqs, toks, fm, last_ms, dr, da, dx, pm, an, cram_gb
+            "# HELP ce_pod_requests_total Total OpenAI chat completion requests served\n# TYPE ce_pod_requests_total counter\nce_pod_requests_total {}\n# HELP ce_pod_tokens_verified_total Total speculative INT8 tokens verified across ring\n# TYPE ce_pod_tokens_verified_total counter\nce_pod_tokens_verified_total {}\n# HELP ce_pod_foreman_routes_total Total business/deal prompts routed to Foreman\n# TYPE ce_pod_foreman_routes_total counter\nce_pod_foreman_routes_total {}\n# HELP ce_pod_last_ring_ms Last ring pass latency in milliseconds\n# TYPE ce_pod_last_ring_ms gauge\nce_pod_last_ring_ms {:.3}\n# HELP ce_pod_diloco_rounds_total Total blackout-resumable ALICE DiLoCo rounds merged\n# TYPE ce_pod_diloco_rounds_total counter\nce_pod_diloco_rounds_total {}\n# HELP ce_pod_diloco_accepted_total Honest worker gradient deltas accepted\n# TYPE ce_pod_diloco_accepted_total counter\nce_pod_diloco_accepted_total {}\n# HELP ce_pod_diloco_rejected_total Byzantine or low-step gradient deltas rejected\n# TYPE ce_pod_diloco_rejected_total counter\nce_pod_diloco_rejected_total {}\n# HELP ce_pod_power_mode Active power mode (0=solar_grid, 1=kplc_blackout_battery)\n# TYPE ce_pod_power_mode gauge\nce_pod_power_mode {}\n# HELP ce_pod_active_nodes Registered laptops/edge nodes in live Solar Pod cluster\n# TYPE ce_pod_active_nodes gauge\nce_pod_active_nodes {}\n# HELP ce_pod_cluster_ram_gb Aggregate registered RAM across Solar Pod cluster in GB\n# TYPE ce_pod_cluster_ram_gb gauge\nce_pod_cluster_ram_gb {:.2}\n# HELP ce_pod_federated_laptops Total laptops federated across all Nairobi/Kenya Solar Pods\n# TYPE ce_pod_federated_laptops gauge\nce_pod_federated_laptops {}\n",
+            reqs, toks, fm, last_ms, dr, da, dx, pm, an, cram_gb, flap
         );
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1477,12 +1501,86 @@ fn handle_openai_client(
             "solar_grid"
         };
         let spec = format!(
-            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_ring_test\":\"POST /v1/pod/ring-test\",\"pod_scale_plan\":\"GET /v1/pod/scale-plan?laptops=1000\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
+            "{{\"ok\":true,\"service\":\"ce-pod-node-rs\",\"arch\":\"{}\",\"active_nodes\":{},\"power_mode\":\"{}\",\"openai_compatible\":true,\"endpoints\":{{\"models\":\"GET /v1/models\",\"chat\":\"POST /v1/chat/completions\",\"completions\":\"POST /v1/completions\",\"embeddings\":\"POST /v1/embeddings\",\"diloco_status\":\"GET /v1/diloco/status\",\"diloco_round\":\"POST /v1/diloco/round\",\"pod_register\":\"POST /v1/pod/register\",\"pod_deregister\":\"POST /v1/pod/deregister\",\"pod_prune\":\"POST /v1/pod/prune\",\"pod_cluster\":\"GET /v1/pod/cluster\",\"pod_federate\":\"POST /v1/pod/federate\",\"pod_federation\":\"GET /v1/pod/federation\",\"pod_power\":\"GET|POST /v1/pod/power\",\"pod_benchmark\":\"GET /v1/pod/benchmark\",\"pod_ring_test\":\"POST /v1/pod/ring-test\",\"pod_scale_plan\":\"GET /v1/pod/scale-plan?laptops=1000\",\"pod_launch_script\":\"GET /v1/pod/launch-script\",\"pod_env_export\":\"GET /v1/pod/env-export\",\"pod_topology_svg\":\"GET /v1/pod/topology-svg\",\"metrics\":\"GET /metrics\"}}}}",
             env::consts::ARCH,
             nodes,
             pm
         );
         write_http_json(&mut s, "200 OK", &spec);
+        return;
+    }
+    if method == "POST" && path == "/v1/pod/federate" {
+        let pod_id = extract_json_str_field(&body_str, "pod_id", "pod-nairobi-01");
+        let location = extract_json_str_field(&body_str, "location", "Nairobi, Kenya");
+        let gateway_url = extract_json_str_field(&body_str, "gateway_url", "https://play.ce-net.com/play-api/os");
+        let laptops = extract_json_u64_field(&body_str, "laptops", 100).clamp(1, 10_000);
+        let usable_ram_gb = (laptops as f64) * 16.0 * 0.78;
+        let power_mode = extract_json_str_field(&body_str, "power_mode", "solar_grid");
+        let diloco_round = extract_json_u64_field(&body_str, "diloco_round", 1);
+        let fp = FederatedPod {
+            pod_id: pod_id.clone(),
+            location,
+            gateway_url,
+            laptops,
+            usable_ram_gb,
+            power_mode,
+            diloco_round,
+            last_seen_epoch: now_epoch_secs(),
+        };
+        let mut pods = fed_pods.lock().unwrap();
+        if let Some(ex) = pods.iter_mut().find(|p| p.pod_id == pod_id) {
+            *ex = fp;
+        } else {
+            pods.push(fp);
+        }
+        pods.sort_by(|a, b| a.pod_id.cmp(&b.pod_id));
+        let total_laptops: u64 = pods.iter().map(|p| p.laptops).sum();
+        let total_ram: f64 = pods.iter().map(|p| p.usable_ram_gb).sum();
+        let count = pods.len();
+        drop(pods);
+        metrics.federated_laptops.store(total_laptops, Ordering::Relaxed);
+        let out = format!(
+            "{{\"ok\":true,\"pod_id\":\"{}\",\"federated_pods\":{},\"total_laptops\":{},\"total_usable_ram_gb\":{:.1},\"parallel_671b_rings\":{}}}",
+            json_escape(&pod_id),
+            count,
+            total_laptops,
+            total_ram,
+            (total_ram / 435.0).floor() as u64
+        );
+        write_http_json(&mut s, "200 OK", &out);
+        return;
+    }
+    if method == "GET" && path == "/v1/pod/federation" {
+        let pods = fed_pods.lock().unwrap();
+        let total_laptops: u64 = pods.iter().map(|p| p.laptops).sum();
+        let total_ram: f64 = pods.iter().map(|p| p.usable_ram_gb).sum();
+        let items: Vec<String> = pods
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"pod_id\":\"{}\",\"location\":\"{}\",\"gateway_url\":\"{}\",\"laptops\":{},\"usable_ram_gb\":{:.1},\"power_mode\":\"{}\",\"diloco_round\":{},\"last_seen_epoch\":{}}}",
+                    json_escape(&p.pod_id),
+                    json_escape(&p.location),
+                    json_escape(&p.gateway_url),
+                    p.laptops,
+                    p.usable_ram_gb,
+                    json_escape(&p.power_mode),
+                    p.diloco_round,
+                    p.last_seen_epoch
+                )
+            })
+            .collect();
+        let count = pods.len();
+        drop(pods);
+        let out = format!(
+            "{{\"ok\":true,\"federated_pods\":{},\"total_laptops\":{},\"total_usable_ram_gb\":{:.1},\"parallel_671b_rings\":{},\"pods\":[{}]}}",
+            count,
+            total_laptops,
+            total_ram,
+            (total_ram / 435.0).floor() as u64,
+            items.join(",")
+        );
+        write_http_json(&mut s, "200 OK", &out);
         return;
     }
     if method == "GET" && path == "/v1/pod/scale-plan" {
@@ -1917,6 +2015,7 @@ fn run_openai_gateway_ext(
     let init_rej = init_diloco.total_rejected;
     let diloco_state = Arc::new(Mutex::new(init_diloco));
     let cluster_peers: Arc<Mutex<Vec<ClusterPeer>>> = Arc::new(Mutex::new(init_peers));
+    let fed_pods: Arc<Mutex<Vec<FederatedPod>>> = Arc::new(Mutex::new(Vec::new()));
     let metrics = Arc::new(GatewayMetrics {
         req_count: AtomicU64::new(0),
         tokens_verified: AtomicU64::new(0),
@@ -1928,6 +2027,7 @@ fn run_openai_gateway_ext(
         power_mode: AtomicU64::new(0),
         active_nodes: AtomicU64::new(init_nodes),
         cluster_ram_mb: AtomicU64::new(init_ram),
+        federated_laptops: AtomicU64::new(0),
     });
     eprintln!(
         "[ce-pod-gateway] Multi-threaded OpenAI+DiLoCo gateway listening on http://{} -> ring={} (K={}, upstream={:?}, ckpt={:?}, resumed={}, round={}, peers={}, admin_auth={})",
@@ -1947,8 +2047,9 @@ fn run_openai_gateway_ext(
         let m = Arc::clone(&metrics);
         let ds = Arc::clone(&diloco_state);
         let peers = Arc::clone(&cluster_peers);
+        let fp = Arc::clone(&fed_pods);
         std::thread::spawn(move || {
-            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref(), at.as_deref());
+            handle_openai_client(s, &ring, k, &m, up.as_deref(), &ds, cp.as_deref(), &peers, pp.as_deref(), at.as_deref(), &fp);
         });
     }
 }
@@ -3058,5 +3159,54 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         assert!(out.contains("200 OK") && out.contains("live_4stage_tcp_cep1_k5_ring") && out.contains("\"stages\":4") && out.contains("\"iters\":6"), "got: {}", out);
+    }
+
+    #[test]
+    fn scale_plan_includes_capex_and_token_economics() {
+        let p = build_scale_plan_json(1000, 16, 20);
+        assert!(p.contains("\"est_capex_usd\":174000"), "got: {}", p);
+        assert!(p.contains("\"est_cost_per_1m_tokens_usd\":"), "got: {}", p);
+        assert!(p.contains("\"est_monthly_compute_rev_kes\":3200000"), "got: {}", p);
+    }
+
+    #[test]
+    fn pod_federation_aggregates_multi_neighborhood_nairobi_solar_pods() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+        let a = addr.clone();
+        std::thread::spawn(move || {
+            run_openai_gateway_full(&a, "local", 5, None, None, None);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+
+        for (pid, loc, laps) in [
+            ("pod-kilimani-01", "Kilimani, Nairobi", 100),
+            ("pod-uon-02", "University of Nairobi", 150),
+            ("pod-kibra-03", "Kibra STEM Hub", 100),
+        ] {
+            let mut s = connect_retry(&addr);
+            let payload = format!(
+                "{{\"pod_id\":\"{}\",\"location\":\"{}\",\"laptops\":{},\"power_mode\":\"solar_grid\",\"diloco_round\":4}}",
+                pid, loc, laps
+            );
+            let req = format!("POST /v1/pod/federate HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", payload.len(), payload);
+            s.write_all(req.as_bytes()).unwrap();
+            let mut r = String::new();
+            s.read_to_string(&mut r).unwrap();
+            assert!(r.contains("200 OK"), "got: {}", r);
+        }
+
+        let mut sf = connect_retry(&addr);
+        sf.write_all(b"GET /v1/pod/federation HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        sf.read_to_string(&mut out).unwrap();
+        assert!(out.contains("\"federated_pods\":3") && out.contains("\"total_laptops\":350") && out.contains("pod-kilimani-01"), "got: {}", out);
+
+        let mut sm = connect_retry(&addr);
+        sm.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut prom = String::new();
+        sm.read_to_string(&mut prom).unwrap();
+        assert!(prom.contains("ce_pod_federated_laptops 350"), "got: {}", prom);
     }
 }
