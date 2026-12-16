@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path d="M6 15 H24 L29 21 H58 V51 H6 Z" fill="#141614" stroke="#2e332e" stroke-width="1.8" stroke-linejoin="miter"/>
+  <path d="M6 21 H58 V51 H6 Z" fill="#0d0f0d" stroke="#f5a524" stroke-width="1.6" stroke-linejoin="miter"/>
+  <rect x="10" y="17.5" width="12" height="2" fill="#f5a524"/>
+  <path d="M9 28 V24 H13" fill="none" stroke="#f5a524" stroke-width="1.5"/>
+  <path d="M55 44 V48 H51" fill="none" stroke="#f5a524" stroke-width="1.5"/>
+  <polyline points="24,38 32,30 40,38" fill="none" stroke="#f2f3ef" stroke-width="2"/><rect x="27" y="37" width="10" height="7" fill="none" stroke="#f2f3ef" stroke-width="1.8"/>
+</svg>

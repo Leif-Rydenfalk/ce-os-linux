@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""[neon] author: neon — Deterministic Dark Observatory Xfwm4 XPM + SVG Icon Generator.
+"""[neon] author: neon — Deterministic Dark Observatory Xfwm4 XPM + Icon Theme Generator.
 
 Generates:
-  - theme/xfwm4/*.xpm  (flat #0d0f0d/#070807 window chrome, 1px #f5a524 active frame, crisp minimal controls)
-  - icons/ce-obs-*.svg (9 high-contrast Dark Observatory 64x64 SVG icons with #f5a524 & #9bd16b accents)
+  - theme/xfwm4/*.xpm        (flat #0d0f0d/#070807 window chrome, 1px #f5a524 active frame, corner ticks, crisp controls)
+  - icons/ce-obs-*.svg       (9 high-contrast Dark Observatory 64x64 app SVG icons)
+  - icon-theme/CE-Observatory/ (full Dark Observatory icon theme inheriting Adwaita, replacing stock blue folders/devices)
 """
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 XFWM = BASE / "theme" / "xfwm4"
 ICONS = BASE / "icons"
+ICON_THEME = BASE / "icon-theme" / "CE-Observatory"
 XFWM.mkdir(parents=True, exist_ok=True)
 ICONS.mkdir(parents=True, exist_ok=True)
 
@@ -31,93 +33,112 @@ def write_xpm(name: str, grid: list[str], palette: dict[str, str]) -> None:
 
 
 def gen_xfwm4() -> None:
-    # Titlebar height = 28px; top 1px hairline in amber (active) or dark hairline (inactive)
-    # Bottom 1px subtle separator
-    for state, bg, top_c, sep_c in [
-        ("active", "#0d0f0d", "#f5a524", "#1c1f1c"),
-        ("inactive", "#070807", "#1c1f1c", "#141614"),
+    # Titlebar height = 30px; top 1px hairline in amber (active) or dark hairline (inactive)
+    # Bottom 1px subtle separator, crisp 3px side/bottom resize edges (1px outer accent + 2px dark body)
+    for state, bg, top_c, sep_c, corner_c in [
+        ("active", "#0d0f0d", "#f5a524", "#1f231f", "#ffc35a"),
+        ("inactive", "#070807", "#1e221e", "#141614", "#2a2f2a"),
     ]:
-        # Title segments 1..5 (4x28)
-        title_grid = ["T" * 4] + ["B" * 4] * 26 + ["S" * 4]
-        pal = {"T": top_c, "B": bg, "S": sep_c}
+        # Title segments 1..5 (4x30)
+        title_grid = ["T" * 4] + ["B" * 4] * 28 + ["S" * 4]
+        pal = {"T": top_c, "B": bg, "S": sep_c, "C": corner_c}
         for i in range(1, 6):
             write_xpm(f"title-{i}-{state}", title_grid, pal)
 
-        # Top-left & top-right corners (6x28) with 1px amber outer edge
-        tl_grid = ["T" * 6] + ["T" + "B" * 5] * 26 + ["T" + "S" * 5]
-        tr_grid = ["T" * 6] + ["B" * 5 + "T"] * 26 + ["S" * 5 + "T"]
+        # Top-left & top-right corners (8x30) with signature Observatory corner tick
+        tl_grid = (
+            ["C" * 8]
+            + ["CT" + "B" * 6] * 5
+            + ["T" + "B" * 7] * 23
+            + ["T" + "S" * 7]
+        )
+        tr_grid = (
+            ["C" * 8]
+            + ["B" * 6 + "TC"] * 5
+            + ["B" * 7 + "T"] * 23
+            + ["S" * 7 + "T"]
+        )
         write_xpm(f"top-left-{state}", tl_grid, pal)
         write_xpm(f"top-right-{state}", tr_grid, pal)
 
-        # Side & bottom 2px crisp borders
-        write_xpm(f"left-{state}", ["TB"] * 8, {"T": top_c, "B": bg})
-        write_xpm(f"right-{state}", ["BT"] * 8, {"T": top_c, "B": bg})
-        write_xpm(f"bottom-{state}", ["B" * 8, "T" * 8], {"T": top_c, "B": bg})
-        write_xpm(f"bottom-left-{state}", ["TB", "TT"], {"T": top_c, "B": bg})
-        write_xpm(f"bottom-right-{state}", ["BT", "TT"], {"T": top_c, "B": bg})
+        # Side & bottom 3px borders (1px crisp outer hairline + 2px dark grab zone)
+        write_xpm(f"left-{state}", ["TBB"] * 8, {"T": top_c, "B": bg})
+        write_xpm(f"right-{state}", ["BBT"] * 8, {"T": top_c, "B": bg})
+        write_xpm(f"bottom-{state}", ["B" * 8, "B" * 8, "T" * 8], {"T": top_c, "B": bg})
+        write_xpm(f"bottom-left-{state}", ["TBB", "TBB", "TTT"], {"T": top_c, "B": bg})
+        write_xpm(f"bottom-right-{state}", ["BBT", "BBT", "TTT"], {"T": top_c, "B": bg})
 
-    # Window buttons (24x28) — flat modern geometric glyphs
+    # Window buttons (26x30) — crisp flat geometric glyphs
     def make_button(kind: str, state: str, bg: str, top_c: str, fg: str, pill: str | None = None) -> None:
-        w, h = 24, 28
+        w, h = 26, 30
         rows = [list("B" * w) for _ in range(h)]
         rows[0] = list("T" * w)
         rows[h - 1] = list("S" * w)
         if pill:
-            for y in range(5, 23):
-                for x in range(2, 22):
+            for y in range(5, 25):
+                for x in range(2, 24):
                     rows[y][x] = "P"
-        # Draw geometric glyph centered at (12, 14)
+        cx, cy = 13, 15
         if kind == "close":
             for d in range(-4, 5):
-                rows[14 + d][12 + d] = "F"
-                rows[14 + d][12 - d] = "F"
+                rows[cy + d][cx + d] = "F"
+                rows[cy + d][cx - d] = "F"
                 if abs(d) < 4:
-                    rows[14 + d][13 + d] = "F"
-                    rows[14 + d][11 - d] = "F"
+                    rows[cy + d][cx + d + 1] = "F"
+                    rows[cy + d][cx - d - 1] = "F"
         elif kind == "maximize":
-            for x in range(8, 17):
+            for x in range(9, 18):
+                rows[11][x] = "F"
+                rows[12][x] = "F"
+                rows[19][x] = "F"
+            for y in range(11, 20):
+                rows[y][9] = "F"
+                rows[y][17] = "F"
+        elif kind == "maximize-toggled":
+            for x in range(11, 18):
                 rows[10][x] = "F"
+            for y in range(10, 17):
+                rows[y][17] = "F"
+            for x in range(9, 16):
+                rows[13][x] = "F"
+                rows[19][x] = "F"
+            for y in range(13, 20):
+                rows[y][9] = "F"
+                rows[y][15] = "F"
+        elif kind == "hide":
+            for x in range(9, 18):
+                rows[17][x] = "F"
+                rows[18][x] = "F"
+        elif kind == "menu":
+            # Crisp Observatory square bracket beacon (8x8 hollow square with center live dot)
+            for x in range(9, 17):
                 rows[11][x] = "F"
                 rows[18][x] = "F"
-            for y in range(10, 19):
-                rows[y][8] = "F"
+            for y in range(11, 19):
+                rows[y][9] = "F"
                 rows[y][16] = "F"
-        elif kind == "maximize-toggled":
-            for x in range(10, 17):
-                rows[9][x] = "F"
-            for y in range(9, 16):
-                rows[y][16] = "F"
-            for x in range(8, 15):
-                rows[12][x] = "F"
-                rows[18][x] = "F"
-            for y in range(12, 19):
-                rows[y][8] = "F"
-                rows[y][14] = "F"
-        elif kind == "hide":
-            for x in range(8, 17):
-                rows[16][x] = "F"
-                rows[17][x] = "F"
-        elif kind == "menu":
-            # Tiny 4x4 Observatory amber square dot
-            for y in range(12, 16):
-                for x in range(10, 14):
+            for y in range(14, 16):
+                for x in range(12, 14):
                     rows[y][x] = "F"
         elif kind in ("shade", "shade-toggled", "stick", "stick-toggled"):
-            for x in range(9, 16):
-                rows[14][x] = "F"
+            for x in range(10, 17):
+                rows[15][x] = "F"
 
-        pal = {"T": top_c, "B": bg, "S": "#1c1f1c", "F": fg}
+        pal = {"T": top_c, "B": bg, "S": "#1f231f", "F": fg}
         if pill:
             pal["P"] = pill
         write_xpm(f"{kind}-{state}", ["".join(r) for r in rows], pal)
 
-    button_kinds = ["close", "maximize", "maximize-toggled", "hide", "menu", "shade", "shade-toggled", "stick", "stick-toggled"]
+    button_kinds = [
+        "close", "maximize", "maximize-toggled", "hide", "menu",
+        "shade", "shade-toggled", "stick", "stick-toggled",
+    ]
     for k in button_kinds:
         close_hover = "#ef4444" if k == "close" else "#1c1f1c"
         hover_fg = "#070807" if k == "close" else "#f5a524"
         act_fg = "#f5a524" if k == "menu" else "#c4c7c0"
         make_button(k, "active", "#0d0f0d", "#f5a524", act_fg)
-        make_button(k, "inactive", "#070807", "#1c1f1c", "#626760")
+        make_button(k, "inactive", "#070807", "#1e221e", "#5d625b")
         make_button(k, "prelight", "#0d0f0d", "#f5a524", hover_fg, pill=close_hover)
         make_button(k, "pressed", "#0d0f0d", "#f5a524", "#070807", pill="#f5a524" if k != "close" else "#dc2626")
 
@@ -138,9 +159,21 @@ def svg_wrap(body: str, accent: str = "#f5a524", tick: bool = True) -> str:
 '''
 
 
+def folder_svg(glyph: str = "", accent: str = "#f5a524") -> str:
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path d="M6 15 H24 L29 21 H58 V51 H6 Z" fill="#141614" stroke="#2e332e" stroke-width="1.8" stroke-linejoin="miter"/>
+  <path d="M6 21 H58 V51 H6 Z" fill="#0d0f0d" stroke="{accent}" stroke-width="1.6" stroke-linejoin="miter"/>
+  <rect x="10" y="17.5" width="12" height="2" fill="{accent}"/>
+  <path d="M9 28 V24 H13" fill="none" stroke="{accent}" stroke-width="1.5"/>
+  <path d="M55 44 V48 H51" fill="none" stroke="{accent}" stroke-width="1.5"/>
+  {glyph}
+</svg>
+'''
+
+
 def gen_icons() -> None:
-    icons = {
-        # 1. Browser (CE-Net Orbital Browser)
+    app_icons = {
+        # 1. Browser (ce-net Orbital Browser)
         "ce-obs-browser": svg_wrap('''
   <circle cx="32" cy="32" r="17" fill="none" stroke="#f2f3ef" stroke-width="2.2"/>
   <ellipse cx="32" cy="32" rx="9" ry="17" fill="none" stroke="#f5a524" stroke-width="1.8"/>
@@ -215,20 +248,112 @@ def gen_icons() -> None:
   <circle cx="32" cy="40" r="2.8" fill="#9bd16b"/>
   <rect x="14" y="52" width="36" height="3" rx="1" fill="#9bd16b"/>
 '''),
-        # 9. CE Top-Left Whisker Menu Monogram
+        # 9. ce-os Top-Left Application Menu Monogram (lowercase ce mark)
         "ce-obs-menu": '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect x="4" y="4" width="56" height="56" rx="4" fill="#f5a524"/>
-  <rect x="8" y="8" width="48" height="48" rx="2" fill="#070807"/>
-  <text x="32" y="40" text-anchor="middle" fill="#f5a524" font-family="monospace" font-size="24" font-weight="bold">CE</text>
-  <rect x="46" y="12" width="6" height="6" rx="1" fill="#9bd16b"/>
+  <rect x="3" y="3" width="58" height="58" rx="4" fill="#f5a524"/>
+  <rect x="7" y="7" width="50" height="50" rx="2" fill="#070807"/>
+  <text x="30" y="40" text-anchor="middle" fill="#f5a524" font-family="monospace" font-size="25" font-weight="bold">ce</text>
+  <rect x="46" y="11" width="7" height="7" rx="1" fill="#9bd16b"/>
 </svg>
 ''',
     }
-    for name, content in icons.items():
+
+    for name, content in app_icons.items():
         (ICONS / f"{name}.svg").write_text(content.strip() + "\n", encoding="utf-8")
+
+    # Build complete Dark Observatory icon theme so Thunar & GTK never show stock blue Adwaita folders!
+    apps_dir = ICON_THEME / "scalable" / "apps"
+    places_dir = ICON_THEME / "scalable" / "places"
+    devices_dir = ICON_THEME / "scalable" / "devices"
+    for d in (apps_dir, places_dir, devices_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    (ICON_THEME / "index.theme").write_text(
+        """[Icon Theme]
+Name=CE-Observatory
+Comment=ce-net Dark Observatory Technical Icon Theme
+Inherits=Adwaita,hicolor
+Directories=scalable/apps,scalable/places,scalable/devices
+
+[scalable/apps]
+Size=64
+MinSize=16
+MaxSize=256
+Context=Applications
+Type=Scalable
+
+[scalable/places]
+Size=64
+MinSize=16
+MaxSize=256
+Context=Places
+Type=Scalable
+
+[scalable/devices]
+Size=64
+MinSize=16
+MaxSize=256
+Context=Devices
+Type=Scalable
+""",
+        encoding="utf-8",
+    )
+
+    for name, content in app_icons.items():
+        (apps_dir / f"{name}.svg").write_text(content.strip() + "\n", encoding="utf-8")
+
+    # Map standard freedesktop app names to Observatory SVGs
+    (apps_dir / "utilities-terminal.svg").write_text(app_icons["ce-obs-terminal"].strip() + "\n", encoding="utf-8")
+    (apps_dir / "org.xfce.terminal.svg").write_text(app_icons["ce-obs-terminal"].strip() + "\n", encoding="utf-8")
+    (apps_dir / "web-browser.svg").write_text(app_icons["ce-obs-browser"].strip() + "\n", encoding="utf-8")
+    (apps_dir / "system-file-manager.svg").write_text(
+        folder_svg('<rect x="23" y="31" width="18" height="10" fill="none" stroke="#f2f3ef" stroke-width="1.8"/><line x1="27" y1="36" x2="37" y2="36" stroke="#9bd16b" stroke-width="2"/>'),
+        encoding="utf-8",
+    )
+    (apps_dir / "org.xfce.thunar.svg").write_text((apps_dir / "system-file-manager.svg").read_text(), encoding="utf-8")
+
+    # Places (replaces bright blue Adwaita folders!)
+    plain_folder = folder_svg()
+    for fname in ("folder", "folder-open", "inode-directory", "folder-visiting", "folder-remote"):
+        (places_dir / f"{fname}.svg").write_text(plain_folder, encoding="utf-8")
+
+    (places_dir / "user-home.svg").write_text(
+        folder_svg('<polyline points="24,38 32,30 40,38" fill="none" stroke="#f2f3ef" stroke-width="2"/><rect x="27" y="37" width="10" height="7" fill="none" stroke="#f2f3ef" stroke-width="1.8"/>'),
+        encoding="utf-8",
+    )
+    (places_dir / "user-desktop.svg").write_text(
+        folder_svg('<rect x="22" y="30" width="20" height="13" fill="none" stroke="#f2f3ef" stroke-width="1.8"/><line x1="26" y1="45" x2="38" y2="45" stroke="#9bd16b" stroke-width="2"/>'),
+        encoding="utf-8",
+    )
+    (places_dir / "folder-download.svg").write_text(
+        folder_svg('<line x1="32" y1="29" x2="32" y2="42" stroke="#9bd16b" stroke-width="2.2"/><polyline points="26,37 32,43 38,37" fill="none" stroke="#9bd16b" stroke-width="2.2"/>'),
+        encoding="utf-8",
+    )
+    (places_dir / "folder-documents.svg").write_text(
+        folder_svg('<line x1="24" y1="32" x2="40" y2="32" stroke="#f2f3ef" stroke-width="2"/><line x1="24" y1="37" x2="40" y2="37" stroke="#8a8f87" stroke-width="2"/><line x1="24" y1="42" x2="34" y2="42" stroke="#8a8f87" stroke-width="2"/>'),
+        encoding="utf-8",
+    )
+    for alias in ("user-documents", "folder-templates", "folder-publicshare", "folder-pictures", "folder-music", "folder-videos"):
+        (places_dir / f"{alias}.svg").write_text((places_dir / "folder-documents.svg").read_text(), encoding="utf-8")
+    (places_dir / "user-downloads.svg").write_text((places_dir / "folder-download.svg").read_text(), encoding="utf-8")
+
+    # Devices (dark technical drive icons)
+    drive_svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="10" y="16" width="44" height="32" rx="3" fill="#0d0f0d" stroke="#8a8f87" stroke-width="2"/>
+  <rect x="14" y="36" width="36" height="8" fill="#141614" stroke="#2c312c" stroke-width="1"/>
+  <circle cx="44" cy="40" r="2.5" fill="#9bd16b"/>
+  <rect x="18" y="39" width="14" height="2" fill="#f5a524"/>
+</svg>
+'''
+    for dname in ("drive-harddisk", "drive-removable-media", "drive-optical", "computer"):
+        (devices_dir / f"{dname}.svg").write_text(drive_svg, encoding="utf-8")
 
 
 if __name__ == "__main__":
     gen_xfwm4()
     gen_icons()
-    print(f"Generated {len(list(XFWM.glob('*.xpm')))} xfwm4 XPMs and {len(list(ICONS.glob('*.svg')))} Observatory SVGs.")
+    print(
+        f"Generated {len(list(XFWM.glob('*.xpm')))} xfwm4 XPMs, "
+        f"{len(list(ICONS.glob('*.svg')))} Observatory SVGs, and "
+        f"{len(list(ICON_THEME.rglob('*.svg')))} CE-Observatory icon theme SVGs."
+    )

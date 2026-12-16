@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=X-GNOME-Metatheme
 Name=CE-Observatory
-Comment=CE-Net / Foreman Dark Observatory Theme (#070807 ground, #f5a524 Twinton Amber, #9bd16b live green, 3px corners)
+Comment=ce-net / Foreman Dark Observatory Theme (#070807 ground, #f5a524 Twinton Amber, #9bd16b live green, 3px corners)
 Encoding=UTF-8
 
 [X-GNOME-Metatheme]
 GtkTheme=CE-Observatory
 MetacityTheme=CE-Observatory
-IconTheme=Adwaita
+IconTheme=CE-Observatory
 CursorTheme=Adwaita
 ButtonLayout=menu:minimize,maximize,close

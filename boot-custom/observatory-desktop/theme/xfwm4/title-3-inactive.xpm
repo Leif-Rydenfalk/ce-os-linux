@@ -1,10 +1,13 @@
 /* XPM */
 static char * title_3_inactive[] = {
-"4 28 3 1",
-"T	c #1c1f1c",
+"4 30 4 1",
+"T	c #1e221e",
 "B	c #070807",
 "S	c #141614",
+"C	c #2a2f2a",
 "TTTT",
+"BBBB",
+"BBBB",
 "BBBB",
 "BBBB",
 "BBBB",

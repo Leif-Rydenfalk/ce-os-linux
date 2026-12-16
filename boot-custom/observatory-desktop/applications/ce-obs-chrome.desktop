@@ -2,8 +2,8 @@
 Version=1.0
 Type=Application
 Name=Google Chrome
-GenericName=Web & CE-Net Browser
-Comment=GPU-accelerated Google Chrome / Chromium / CE-Net Browser
+GenericName=Web & ce-net Browser
+Comment=GPU-accelerated Google Chrome / Chromium / ce-net browser
 Exec=/usr/local/bin/ce-launch-chrome %U
 Icon=ce-obs-chrome
 Terminal=false

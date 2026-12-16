@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
       echo "Usage: $0 [--root <target-rootfs>]"
       exit 0
       ;;
-    *) echo "[install-observatory-desktop-ota | neon] unknown arg: $1" >&2; exit 1 ;;
+    *) echo "[install-observatory-desktop-ota] unknown arg: $1" >&2; exit 1 ;;
   esac
 done
 
@@ -30,6 +30,9 @@ mkdir -p \
   "${R}/usr/share/backgrounds/ce-os" \
   "${R}/usr/share/themes/CE-Observatory/gtk-3.0" \
   "${R}/usr/share/themes/CE-Observatory/xfwm4" \
+  "${R}/usr/share/icons/CE-Observatory/scalable/apps" \
+  "${R}/usr/share/icons/CE-Observatory/scalable/places" \
+  "${R}/usr/share/icons/CE-Observatory/scalable/devices" \
   "${R}/usr/share/icons/hicolor/scalable/apps" \
   "${R}/usr/share/applications" \
   "${R}/etc/xdg/xfce4/xfconf/xfce-perchannel-xml" \
@@ -47,14 +50,21 @@ install -m 0644 "${SCRIPT_DIR}/wallpaper/ce-os-observatory-planetary.png" \
   "${R}/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
 
 # 2. Custom CE-Observatory GTK3 + Xfwm4 theme
+# CRITICAL: NEVER place settings.ini (containing gtk-theme-name=CE-Observatory) inside
+# /usr/share/themes/CE-Observatory/gtk-3.0/ — GTK3 reloads gtk-theme-name recursively and hangs!
+# Actively remove any stale theme-dir settings.ini from older OTA installs.
+rm -f "${R}/usr/share/themes/CE-Observatory/gtk-3.0/settings.ini"
 install -m 0644 "${SCRIPT_DIR}/theme/index.theme" "${R}/usr/share/themes/CE-Observatory/index.theme"
 install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/gtk.css" "${R}/usr/share/themes/CE-Observatory/gtk-3.0/gtk.css"
-install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/settings.ini" "${R}/usr/share/themes/CE-Observatory/gtk-3.0/settings.ini"
 install -m 0644 "${SCRIPT_DIR}/theme/xfwm4/themerc" "${R}/usr/share/themes/CE-Observatory/xfwm4/themerc"
 cp -f "${SCRIPT_DIR}/theme/xfwm4/"*.xpm "${R}/usr/share/themes/CE-Observatory/xfwm4/"
 chmod 0644 "${R}/usr/share/themes/CE-Observatory/xfwm4/"*.xpm
 
-# 3. Custom Dark Observatory SVG icons
+# 3. Custom Dark Observatory Icon Theme (replaces stock blue Adwaita folders) + hicolor SVGs
+if [ -d "${SCRIPT_DIR}/icon-theme/CE-Observatory" ]; then
+  cp -a "${SCRIPT_DIR}/icon-theme/CE-Observatory/." "${R}/usr/share/icons/CE-Observatory/"
+  chmod -R a+rX "${R}/usr/share/icons/CE-Observatory"
+fi
 cp -f "${SCRIPT_DIR}/icons/"*.svg "${R}/usr/share/icons/hicolor/scalable/apps/"
 chmod 0644 "${R}/usr/share/icons/hicolor/scalable/apps/ce-obs-"*.svg
 
@@ -90,7 +100,7 @@ install -m 0755 "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" "${R}/us
 cat > "${R}/etc/xdg/autostart/ce-observatory-desktop.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=CE-OS Dark Observatory Desktop
+Name=ce-os Dark Observatory Desktop
 Comment=Applies Dark Observatory XFCE4 theme, dock, planetary wallpaper, 6 1-click shortcuts, and 1920x1080 display settings
 Exec=/usr/local/bin/ce-apply-observatory-desktop --quiet
 OnlyShowIn=XFCE;
@@ -100,7 +110,7 @@ EOF
 cat > "${R}/etc/xdg/autostart/ce-set-display-1080p.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=CE-OS 1080p Display Configuration
+Name=ce-os 1080p Display Configuration
 Comment=Sets default 1920x1080 resolution (if supported) with crisp 96 DPI and zero lag
 Exec=/usr/local/bin/ce-set-display-1080p
 OnlyShowIn=XFCE;
@@ -112,11 +122,12 @@ CE_OBSERVATORY_ASSETS="${R}/usr/local/share/ce-os/observatory-desktop" \
   HOME="${R}/etc/skel" \
   "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" --force --quiet
 
-# 10. If installing onto a live system (no --root), refresh icon cache, apply to all existing users, and reload XFCE
+# 10. If installing onto a live system (no --root), refresh icon caches, apply to all existing users, and reload XFCE
 if [ -z "${TARGET_ROOT}" ]; then
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -q /usr/share/icons/CE-Observatory 2>/dev/null || true
     gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
   fi
   /usr/local/bin/ce-apply-observatory-desktop --all-users --force
-  echo "[install-observatory-desktop-ota | neon] Live Dark Observatory desktop installed for all users."
+  echo "[install-observatory-desktop-ota] Live Dark Observatory desktop installed for all users."
 fi

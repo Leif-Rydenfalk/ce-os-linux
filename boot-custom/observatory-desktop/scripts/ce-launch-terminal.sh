@@ -5,7 +5,7 @@ set -uo pipefail
 [ -r /etc/profile.d/ce-os-gpu.sh ] && . /etc/profile.d/ce-os-gpu.sh || true
 
 if command -v xfce4-terminal >/dev/null 2>&1; then
-  exec xfce4-terminal --title="CE-OS // OBSERVATORY TERMINAL" "$@"
+  exec xfce4-terminal --title="ce-os // terminal" "$@"
 elif command -v x-terminal-emulator >/dev/null 2>&1; then
   exec x-terminal-emulator "$@"
 else

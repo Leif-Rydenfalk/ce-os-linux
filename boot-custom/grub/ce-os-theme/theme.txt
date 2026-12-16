@@ -1,0 +1,99 @@
+# [neon] author: neon — ce-os Custom GRUB2 Boot Theme
+# Dark Observatory spatial boot screen — zero generic Debian blue/text clutter.
+# Install via: sudo ./install-grub-theme.sh
+
+# Global canvas
+title-text: ""
+desktop-color: "#070807"
+desktop-image: "background.png"
+desktop-image-scale-method: "crop"
+desktop-image-h-align: "center"
+desktop-image-v-align: "center"
+terminal-font: "DejaVu Sans Mono Regular 14"
+terminal-box: "terminal_box_*.png"
+terminal-left: "10%"
+terminal-top: "12%"
+terminal-width: "80%"
+terminal-height: "76%"
+terminal-border: "0"
+
+# Brand header mark (geometric ce-os emblem + wordmark)
++ image {
+    id = "ce_logo"
+    left = 50%-180
+    top = 10%
+    width = 360
+    height = 110
+    file = "logo.png"
+}
+
++ label {
+    id = "ce_subtitle"
+    left = 18%
+    top = 25%
+    width = 64%
+    align = "center"
+    color = "#8A8F87"
+    font = "DejaVu Sans Mono Regular 12"
+    text = "ce-net  ·  sovereign cell os  ·  ed25519 mesh"
+}
+
+# Clean minimal boot menu (sized cleanly for 5 entries with zero clipping at 1280x720+)
++ boot_menu {
+    left = 22%
+    top = 31%
+    width = 56%
+    height = 44%
+    item_font = "DejaVu Sans Regular 15"
+    item_color = "#CBD5E1"
+    selected_item_font = "DejaVu Sans Bold 15"
+    selected_item_color = "#F8FAFC"
+    item_height = 42
+    item_padding = 10
+    item_spacing = 8
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    selected_item_pixmap_style = "select_*.png"
+    menu_pixmap_style = "menu_*.png"
+    scrollbar = false
+}
+
+# Countdown progress bar (generous vertical gap above timeout label — zero text overlap!)
++ progress_bar {
+    id = "__timeout__"
+    left = 28%
+    top = 79%
+    width = 44%
+    height = 10
+    show_text = false
+    text = ""
+    fg_color = "#F5A524"
+    bg_color = "#141614"
+    border_color = "#2C312C"
+    bar_style = "progress_bar_*.png"
+    highlight_style = "progress_highlight_*.png"
+}
+
++ label {
+    id = "__timeout__"
+    left = 25%
+    top = 86%
+    width = 50%
+    align = "center"
+    color = "#8A8F87"
+    font = "DejaVu Sans Mono Regular 12"
+    text = "Auto-booting selected mode in %d s"
+}
+
+# Subtle keyboard hints footer
++ label {
+    id = "ce_footer"
+    left = 15%
+    top = 92%
+    width = 70%
+    align = "center"
+    color = "#5D625B"
+    font = "DejaVu Sans Mono Regular 11"
+    text = "[UP/DOWN] Select   [ENTER] Boot   [E] Kernel Args   [C] Console"
+}

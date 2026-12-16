@@ -1,9 +1,9 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Qwen 4 AI Chat
-GenericName=Local & Mesh AI Assistant
-Comment=1-click Qwen 4 AI Chat over ce-net (zero terminal commands!)
+Name=Qwen 4 AI
+GenericName=Local & API AI Assistant
+Comment=1-click Qwen 4 local + API AI chat over ce-net (zero terminal commands)
 Exec=/usr/local/bin/ce-launch-qwen4
 Icon=ce-obs-qwen4
 Terminal=false

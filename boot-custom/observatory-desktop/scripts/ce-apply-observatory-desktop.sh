@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
 # [neon] author: neon — Idempotent Dark Observatory Desktop Applier for startxfce4 & OTA
 # Transforms BOTH fresh installs AND already-installed laptops cleanly:
-#   - Installs CE-Observatory GTK3 + Xfwm4 dark theme configs into user ~/.config
-#   - Configures dark #070807 top bar & floating bottom dock (Browser, Terminal, VS Code,
-#     ce.comms, Qwen4 AI, Market, Emberwild Games)
+#   - Installs CE-Observatory GTK3 + Xfwm4 dark theme & CE-Observatory icon theme configs
+#   - Configures dark #070807 top bar (with guaranteed ce-os menu button) & floating bottom dock
+#   - Picks best installed sans/monospace font (zero double-spaced VTE kerning bugs!)
 #   - Sets 1920x1080 planetary wallpaper + hides stock Home/Filesystem/Trash clutter
-#   - Creates 6 trusted 1-click Desktop shortcuts in ~/Desktop/:
-#       1. Qwen 4 AI Chat
-#       2. ce.comms
-#       3. Emberwild & Games
-#       4. Google Chrome
-#       5. VS Code
-#       6. Terminal
-#   - Applies 1920x1080 default resolution (if supported) + crisp 96 DPI + live XFCE reload!
+#   - Creates 6 trusted 1-click Desktop shortcuts in ~/Desktop/ (non-truncating names)
+#   - Applies 1920x1080 default resolution (if supported) + crisp 96 DPI + clean live XFCE reload!
 #
 # Usage:
 #   ce-apply-observatory-desktop [--all-users] [--user <name>] [--force] [--quiet]
@@ -21,7 +15,7 @@ set -uo pipefail
 ASSET_ROOT="${CE_OBSERVATORY_ASSETS:-/usr/local/share/ce-os/observatory-desktop}"
 WALLPAPER="/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
 APP_DIR="/usr/share/applications"
-STAMP_VERSION="observatory-desktop-v2-2026.12.16"
+STAMP_VERSION="observatory-desktop-v3-2026.12.16"
 
 ALL_USERS=0
 TARGET_USER=""
@@ -44,8 +38,29 @@ done
 
 log() {
   [ "$QUIET" -eq 1 ] && return 0
-  echo "[ce-apply-observatory-desktop | neon] $*"
+  echo "[ce-apply-observatory-desktop] $*"
 }
+
+# Pick best actually-installed font family so GTK/VTE never falls back to broken kerning
+pick_font() {
+  local fallback="$1"
+  shift
+  if command -v fc-list >/dev/null 2>&1; then
+    local installed
+    installed="$(fc-list : family 2>/dev/null || true)"
+    local cand
+    for cand in "$@"; do
+      if printf '%s\n' "$installed" | grep -Fxiq "$cand"; then
+        printf '%s' "$cand"
+        return 0
+      fi
+    done
+  fi
+  printf '%s' "$fallback"
+}
+
+SANS_FONT="$(pick_font "Noto Sans" "Geist" "Inter" "Noto Sans" "DejaVu Sans")"
+MONO_FONT="$(pick_font "DejaVu Sans Mono" "JetBrains Mono" "Geist Mono" "DejaVu Sans Mono")"
 
 mark_trusted_desktop() {
   local f="$1"
@@ -65,10 +80,12 @@ apply_for_home() {
   local owner_spec="${2:-}"
   [ -d "$home_dir" ] || return 0
 
+  # Guard against stale poison settings.ini inside theme dir if writable
+  [ -w /usr/share/themes/CE-Observatory/gtk-3.0/settings.ini ] && rm -f /usr/share/themes/CE-Observatory/gtk-3.0/settings.ini 2>/dev/null || true
+
   local cfg="${home_dir}/.config"
   local stamp="${cfg}/ce-os/observatory-desktop.version"
   if [ "$FORCE" -eq 0 ] && [ -r "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$STAMP_VERSION" ]; then
-    # Even when already stamped, refresh display 1080p if live X11 is present
     if [ -n "${DISPLAY:-}" ] && [ "$home_dir" = "${HOME:-}" ]; then
       [ -x /usr/local/bin/ce-set-display-1080p ] && /usr/local/bin/ce-set-display-1080p || true
     fi
@@ -83,26 +100,55 @@ apply_for_home() {
     "${cfg}/xfce4/terminal" \
     "${home_dir}/Desktop"
 
-  # 1. GTK3 Dark Observatory CSS + settings.ini
+  # 1. GTK3 Dark Observatory settings.ini (do NOT double-import gtk.css here; gtk-theme-name already loads it!)
   if [ -r "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" ]; then
-    cp -f "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" "${cfg}/gtk-3.0/settings.ini"
+    sed "s|^gtk-font-name=.*|gtk-font-name=${SANS_FONT} 10|" \
+      "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" > "${cfg}/gtk-3.0/settings.ini"
   fi
   cat > "${cfg}/gtk-3.0/gtk.css" <<'EOF'
-/* [neon] CE-Observatory user GTK3 overlay (kept synced by ce-apply-observatory-desktop) */
-@import url("/usr/share/themes/CE-Observatory/gtk-3.0/gtk.css");
+/* ce-os Dark Observatory user CSS overrides (USER priority; base theme loaded via gtk-theme-name=CE-Observatory) */
+.xfce4-panel.background {
+  background-color: rgba(10, 12, 10, 0.96);
+  border: 1px solid rgba(245, 165, 36, 0.34);
+  box-shadow: inset 0 1px 0 rgba(245, 165, 36, 0.55);
+}
+.xfce4-panel.background button {
+  padding: 0 6px;
+  min-width: 0;
+  min-height: 0;
+}
+.xfce4-panel.background #applicationmenu-button,
+.xfce4-panel.background #whiskermenu-button {
+  background-color: #141614;
+  border: 1px solid rgba(245, 165, 36, 0.65);
+  color: #f5a524;
+  font-weight: 700;
+  padding: 0 9px;
+  margin: 2px 6px 2px 4px;
+}
 EOF
 
   # 2. XFCE4 xfconf channel XMLs (xsettings, xfwm4, xfce4-panel, xfce4-desktop, xfce4-notifyd)
   if [ -d "${ASSET_ROOT}/xfce4/xfconf" ]; then
     cp -f "${ASSET_ROOT}/xfce4/xfconf/"*.xml "${cfg}/xfce4/xfconf/xfce-perchannel-xml/" 2>/dev/null || true
+    # Inject best installed fonts into xsettings, xfwm4, and panel clock
+    sed -i "s|value=\"Noto Sans 10\"|value=\"${SANS_FONT} 10\"|g" \
+      "${cfg}/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" 2>/dev/null || true
+    sed -i "s|value=\"DejaVu Sans Mono 10\"|value=\"${MONO_FONT} 10\"|g" \
+      "${cfg}/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" 2>/dev/null || true
+    sed -i "s|value=\"Noto Sans Bold 9\"|value=\"${SANS_FONT} Bold 9\"|g" \
+      "${cfg}/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" 2>/dev/null || true
+    sed -i "s|value=\"DejaVu Sans Mono Bold 9\"|value=\"${MONO_FONT} Bold 9\"|g" \
+      "${cfg}/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null || true
   fi
 
-  # 3. Whisker menu rc + Dark Observatory terminalrc
+  # 3. Whisker menu rc + Dark Observatory terminalrc (with verified installed monospace font!)
   if [ -r "${ASSET_ROOT}/xfce4/whiskermenu-1.rc" ]; then
     cp -f "${ASSET_ROOT}/xfce4/whiskermenu-1.rc" "${cfg}/xfce4/panel/whiskermenu-1.rc"
   fi
   if [ -r "${ASSET_ROOT}/xfce4/terminal/terminalrc" ]; then
-    cp -f "${ASSET_ROOT}/xfce4/terminal/terminalrc" "${cfg}/xfce4/terminal/terminalrc"
+    sed "s|^FontName=.*|FontName=${MONO_FONT} 10|" \
+      "${ASSET_ROOT}/xfce4/terminal/terminalrc" > "${cfg}/xfce4/terminal/terminalrc"
   fi
 
   # 4. Populate bottom dock panel launcher directories (launcher-11..17)
@@ -131,13 +177,16 @@ EOF
 
   # 5. Create 6 trusted 1-click Desktop shortcuts in ~/Desktop/
   local -a DESK_SPECS=(
-    "ce-obs-qwen4.desktop:Qwen-4-AI-Chat.desktop"
+    "ce-obs-qwen4.desktop:Qwen-4-AI.desktop"
     "ce-obs-comms.desktop:ce-comms.desktop"
-    "ce-obs-games.desktop:Emberwild-Games.desktop"
+    "ce-obs-games.desktop:Emberwild.desktop"
     "ce-obs-chrome.desktop:Google-Chrome.desktop"
     "ce-obs-vscode.desktop:VS-Code.desktop"
     "ce-obs-terminal.desktop:Terminal.desktop"
   )
+  # Clean old truncated shortcut filenames if upgrading from v2
+  rm -f "${home_dir}/Desktop/Qwen-4-AI-Chat.desktop" "${home_dir}/Desktop/Emberwild-Games.desktop" 2>/dev/null || true
+
   local dname dst
   for spec in "${DESK_SPECS[@]}"; do
     fname="${spec%%:*}"
@@ -156,15 +205,16 @@ EOF
   if [ -n "$owner_spec" ] && [ "$(id -u)" -eq 0 ]; then
     chown -R "$owner_spec" "${cfg}/ce-os" "${cfg}/gtk-3.0" "${cfg}/xfce4" "${home_dir}/Desktop" 2>/dev/null || true
   fi
-  log "Applied Dark Observatory XFCE4 desktop to ${home_dir}"
+  log "Applied Dark Observatory XFCE4 desktop (${SANS_FONT} / ${MONO_FONT}) to ${home_dir}"
 }
 
 apply_live_x11() {
   [ -n "${DISPLAY:-}" ] || return 0
 
-  # Refresh icon cache if writable
-  if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -w /usr/share/icons/hicolor ]; then
-    gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
+  # Refresh icon caches if writable
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    [ -w /usr/share/icons/CE-Observatory ] && gtk-update-icon-cache -f -q /usr/share/icons/CE-Observatory 2>/dev/null || true
+    [ -w /usr/share/icons/hicolor ] && gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
   fi
 
   # 1. Set 1920x1080 default resolution (if supported) + crisp 96 DPI
@@ -172,13 +222,20 @@ apply_live_x11() {
     /usr/local/bin/ce-set-display-1080p || true
   fi
 
-  # 2. Live xfconf-query updates (so an ALREADY running startxfce4 transforms with zero reboot!)
+  # 2. Live xfconf-query updates (transform an ALREADY running startxfce4 cleanly!)
   if command -v xfconf-query >/dev/null 2>&1 && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    # Restart xfconfd briefly if running so newly copied panel/desktop XMLs aren't clobbered by stale cache
+    if pgrep -u "$(id -u)" -x xfconfd >/dev/null 2>&1; then
+      pkill -u "$(id -u)" -x xfconfd 2>/dev/null || true
+      sleep 0.25
+    fi
+
     xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "CE-Observatory" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "Adwaita" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s "Noto Sans 10" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Gtk/MonospaceFontName -n -t string -s "Noto Sans Mono 10" 2>/dev/null || true
+    xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "CE-Observatory" 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s "${SANS_FONT} 10" 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/MonospaceFontName -n -t string -s "${MONO_FONT} 10" 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/theme -n -t string -s "CE-Observatory" 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/title_font -n -t string -s "${SANS_FONT} Bold 9" 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_frame_shadow -n -t bool -s false 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_dock_shadow -n -t bool -s false 2>/dev/null || true
     xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 2 2>/dev/null || true
@@ -204,7 +261,7 @@ apply_live_x11() {
       fi
     fi
 
-    # Reload panel & desktop cleanly if running
+    # Reload panel, wm, and desktop cleanly if running
     pgrep -u "$(id -u)" -x xfdesktop >/dev/null 2>&1 && xfdesktop --reload 2>/dev/null || true
     if pgrep -u "$(id -u)" -x xfce4-panel >/dev/null 2>&1; then
       xfce4-panel --restart >/dev/null 2>&1 &

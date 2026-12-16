@@ -209,9 +209,13 @@ cat > "${STAGE}/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
 [greeter]
 background=/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png
 theme-name=CE-Observatory
-icon-theme-name=Adwaita
+icon-theme-name=CE-Observatory
 font-name=Noto Sans 10
 hide-user-image=true
+panel-position=top
+clock-format=%a %b %d · %H:%M
+indicators=~host;~spacer;~clock;~spacer;~power
+position=50%,center 50%,center
 EOF
 
 # 4b. Install 100% custom Dark Observatory XFCE4 Desktop (GTK3+xfwm4, 9 SVG icons, planetary wallpaper,
@@ -432,9 +436,9 @@ cat > "${STAGE}/etc/motd" <<'EOF'
  ██║     ██╔══╝  ╚════╝██║   ██║╚════██║
  ╚██████╗███████╗      ╚██████╔╝███████║
   ╚═════╝╚══════╝       ╚═════╝ ╚══════╝
-  ce-os 2026.12 (Sovereign Mesh) · Ed25519 Capability OS [neon]
+  ce-os 2026.12 (Dark Observatory) · ce-net Ed25519 Sovereign Mesh
 
-  Skins:   ce-wayland-shell skin list | set <obsidian-glass|nairobi-solar|nordic-mono|defab-tactical|shop-host|school-studio>
+  Skins:   ce-wayland-shell skin list | set <foreman-observatory|obsidian-glass|nairobi-solar|nordic-mono|defab-tactical|shop-host|school-studio>
   Browser: ce-net-browser ce://market  (emergent cell.registry discovery)
   Install: ce-installer wizard
   GPU:     ce-gpu-fabric probe
@@ -570,6 +574,7 @@ tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   observatory-desktop/install-observatory-desktop-ota.sh \
   observatory-desktop/wallpaper \
   observatory-desktop/icons \
+  observatory-desktop/icon-theme \
   observatory-desktop/theme \
   observatory-desktop/xfce4 \
   observatory-desktop/applications \
