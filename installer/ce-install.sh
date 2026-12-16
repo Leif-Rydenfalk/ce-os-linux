@@ -107,6 +107,7 @@ if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" =
     "$TARGET_ROOT/etc/ce-os" \
     "$TARGET_ROOT/var/lib/ce-os/hydrate/bundles" \
     "$TARGET_ROOT/var/lib/ce-os/cap-exec" \
+    "$TARGET_ROOT/var/lib/ce-os/remote-access" \
     "$TARGET_ROOT/run/ce-os/cell-registry" \
     "$TARGET_ROOT/run/ce-os/sockets"
   printf '%s\n' "$NEW_HOST" > "$TARGET_ROOT/etc/hostname"

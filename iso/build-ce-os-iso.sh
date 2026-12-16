@@ -263,16 +263,23 @@ EXCL
   mkdir -p \
     "$ROOTFS/usr/local/bin" \
     "$ROOTFS/usr/local/share/ce-os/cells/ce-os-hub/.cell" \
-    "$ROOTFS/etc/ce-os" \
+    "$ROOTFS/etc/ce-os/identity" \
     "$ROOTFS/etc/lightdm/lightdm.conf.d" \
     "$ROOTFS/usr/share/xsessions" \
     "$ROOTFS/etc/systemd/system/multi-user.target.wants" \
     "$ROOTFS/etc/systemd/system/timers.target.wants" \
     "$ROOTFS/var/lib/ce-os/hydrate/bundles" \
     "$ROOTFS/var/lib/ce-os/cap-exec" \
+    "$ROOTFS/var/lib/ce-os/remote-access" \
     "$ROOTFS/var/cache/ce-os/release-cache" \
     "$ROOTFS/run/ce-os/cell-registry" \
     "$ROOTFS/run/ce-os/sockets"
+
+  # Bake ONLY the foreman-ops-1 Ed25519 PUBLIC verifying key (ZERO secrets in image!)
+  local FOREMAN_PUB="${CE_FOREMAN_ROOT_PUB:-$HOME/.local/state/ce-os/foreman-root.pub}"
+  if [ -f "$FOREMAN_PUB" ]; then
+    install -m 0644 "$FOREMAN_PUB" "$ROOTFS/etc/ce-os/identity/foreman-root.pub"
+  fi
 
   for zbin in ce-door ce-qwen ce-home cell-install state-store compute-job machine-stats; do
     unsquashfs -processors 1 -cat "$ZZ_CE_SQFS" "usr/local/bin/${zbin}" > "$ROOTFS/usr/local/bin/${zbin}" 2>/dev/null || true
@@ -577,7 +584,22 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 UNIT
 
-  for svc in ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service; do
+  cat > "$ROOTFS/etc/systemd/system/ce-reverse-access.service" <<'UNIT'
+[Unit]
+Description=ce-net zero-SSH persistent reverse remote-access tunnel (ce://shell/<node_id> via https://graph.ce-net.com)
+After=network-online.target ce-firstboot-user.service
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-cap-exec tunnel --relay https://graph.ce-net.com --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  for svc in ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service ce-reverse-access.service; do
     ln -sfn "/etc/systemd/system/${svc}" "$ROOTFS/etc/systemd/system/multi-user.target.wants/${svc}"
   done
   ln -sfn "/etc/systemd/system/ce-ota.timer" "$ROOTFS/etc/systemd/system/timers.target.wants/ce-ota.timer"
@@ -632,7 +654,8 @@ OSREL
     "usr/local/bin/ce-hydrate" \
     "usr/local/bin/ce-os-hub" \
     "usr/local/bin/ce-net-browser" \
-    "etc/systemd/system/ce-hydrate.service"
+    "etc/systemd/system/ce-hydrate.service" \
+    "etc/systemd/system/ce-reverse-access.service"
   do
     if ! grep -q "$req_path" "$LISTING"; then
       echo "[build-minimal-core | neon] ERROR: required path missing from SquashFS: $req_path" >&2
@@ -690,8 +713,17 @@ OSREL
     "capability": "ai.api.qwen4",
     "ce_uri": "ce://llm/qwen4",
     "daily_cap_usd": 1.0,
-    "transport": "ce-wire-unix",
+    "transport": "ce-wire-aead-x25519-chacha20poly1305",
     "zero_internal_llm_http": true
+  },
+  "reverse_remote_access": {
+    "service": "ce-reverse-access.service",
+    "relay": "https://graph.ce-net.com",
+    "ce_uri_pattern": "ce://shell/<node_id>",
+    "protocol": "ce-relay-v1/ed25519+x25519-chacha20poly1305",
+    "zero_hardcoded_secrets": true,
+    "zero_manual_ssh": true,
+    "pinned_public_key_path": "/etc/ce-os/identity/foreman-root.pub"
   },
   "post_boot_hydration_waves": [
     "chrome",
