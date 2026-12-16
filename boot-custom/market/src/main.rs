@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CANONICAL_COMMS_WEB: &str = "https://coms.ce-net.com";
 const DEFAULT_QWEN4_API_MODEL: &str = "qwen/qwen4-35b-a3b";
+const MAX_REMOTE_SITE_BYTES: usize = 512 * 1024; // 512 KiB strict hosting cap
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketItem {
@@ -76,6 +77,14 @@ pub struct BuiltSiteMeta {
     pub disk_path: String,
     pub generator: String,
     pub created_unix: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub owner_handle: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub org: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +120,25 @@ pub struct CommsConfig {
     pub cap_token: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UserProfile {
+    pub owner_handle: String,
+    pub owner_name: String,
+    pub org: String,
+    pub location: String,
+    pub mpesa: String,
+    pub host_price_kes: u64,
+    pub mesh_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BeaconState {
+    pub last_ok: bool,
+    pub last_unix: u64,
+    pub last_status: String,
+    pub last_endpoint: String,
+}
+
 pub struct MarketStore {
     pub data_dir: PathBuf,
     pub registry_dir: PathBuf,
@@ -120,6 +148,8 @@ pub struct MarketStore {
     pub qwen_lock: Mutex<()>,
     pub comms_lock: Mutex<()>,
     pub sites_lock: Mutex<()>,
+    pub profile_lock: Mutex<()>,
+    pub beacon_state: Mutex<BeaconState>,
 }
 
 fn now_unix() -> u64 {
@@ -170,13 +200,126 @@ fn is_safe_endpoint(ep: &str) -> bool {
         || t.starts_with("http://100.")
 }
 
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 hex digest (zero external crates, musl-safe).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+fn detect_hostname() -> String {
+    fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("HOSTNAME").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "ce-os-laptop".to_string())
+}
+
 fn detect_lan_ip() -> String {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("1.1.1.1:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                let ip = addr.ip().to_string();
-                if !ip.starts_with("127.") && ip != "0.0.0.0" {
-                    return ip;
+    // Prefer local interface table (zero hardcoded external IPs)
+    if let Ok(out) = Command::new("hostname").arg("-I").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for tok in text.split_whitespace() {
+                if tok.contains('.') && !tok.starts_with("127.") && !tok.starts_with("172.17.") && !tok.starts_with("169.254.") {
+                    return tok.to_string();
+                }
+            }
+            for tok in text.split_whitespace() {
+                if tok.contains('.') && !tok.starts_with("127.") {
+                    return tok.to_string();
+                }
+            }
+        }
+    }
+    // Fallback: parse /proc/net/fib_trie for LOCAL host IPv4
+    if let Ok(raw) = fs::read_to_string("/proc/net/fib_trie") {
+        let mut last_ip: Option<String> = None;
+        for line in raw.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("|-- ") {
+                if rest.split('.').count() == 4 && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    last_ip = Some(rest.to_string());
+                }
+            } else if t.contains("/32 host LOCAL") {
+                if let Some(ip) = last_ip.as_ref() {
+                    if !ip.starts_with("127.") && !ip.starts_with("172.17.") {
+                        return ip.clone();
+                    }
                 }
             }
         }
@@ -602,10 +745,16 @@ impl MarketStore {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&registry_dir);
         let _ = fs::create_dir_all(&sites_dir);
-        let node_id = fs::read_to_string("/etc/ce-os/identity/node-id")
+        let node_id = env::var("CE_NODE_ID")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                fs::read_to_string("/etc/ce-os/identity/node-id")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "nodekey:local-sovereign".to_string());
 
         let mut items = default_catalog();
@@ -629,6 +778,8 @@ impl MarketStore {
             qwen_lock: Mutex::new(()),
             comms_lock: Mutex::new(()),
             sites_lock: Mutex::new(()),
+            profile_lock: Mutex::new(()),
+            beacon_state: Mutex::new(BeaconState::default()),
         }
     }
 
@@ -778,6 +929,111 @@ impl MarketStore {
         Ok(cfg)
     }
 
+    pub fn load_profile(&self) -> UserProfile {
+        let _g = self.profile_lock.lock().unwrap();
+        let p = self.data_dir.join("user_profile.json");
+        let mut prof = fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<UserProfile>(&s).ok())
+            .unwrap_or_default();
+        if prof.owner_handle.is_empty() {
+            prof.owner_handle = env::var("USER")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| slugify(&s))
+                .unwrap_or_else(|| "builder".into());
+        }
+        if prof.owner_name.is_empty() {
+            prof.owner_name = title_case_slug(&prof.owner_handle);
+        }
+        if prof.org.is_empty() {
+            prof.org = "ce-net Kenya".into();
+        }
+        if prof.location.is_empty() {
+            prof.location = "Nairobi, Kenya".into();
+        }
+        prof
+    }
+
+    pub fn save_profile(&self, incoming: &serde_json::Value) -> Result<UserProfile, String> {
+        let mut prof = self.load_profile();
+        if let Some(v) = incoming.get("owner_handle").and_then(|x| x.as_str()) {
+            let clean = slugify(v);
+            if !clean.is_empty() {
+                prof.owner_handle = clean;
+            }
+        }
+        if let Some(v) = incoming.get("owner_name").and_then(|x| x.as_str()) {
+            if !v.trim().is_empty() {
+                prof.owner_name = v.trim().chars().take(80).collect();
+            }
+        }
+        if let Some(v) = incoming.get("org").and_then(|x| x.as_str()) {
+            prof.org = v.trim().chars().take(80).collect();
+        }
+        if let Some(v) = incoming.get("location").and_then(|x| x.as_str()) {
+            prof.location = v.trim().chars().take(80).collect();
+        }
+        if let Some(v) = incoming.get("mpesa").and_then(|x| x.as_str()) {
+            prof.mpesa = v.trim().chars().take(48).collect();
+        }
+        if let Some(v) = incoming.get("host_price_kes").and_then(|x| x.as_u64()) {
+            prof.host_price_kes = v.min(100_000);
+        } else if let Some(s) = incoming.get("host_price_kes").and_then(|x| x.as_str()) {
+            if let Ok(v) = s.trim().parse::<u64>() {
+                prof.host_price_kes = v.min(100_000);
+            }
+        }
+        if let Some(t) = incoming.get("mesh_token").and_then(|x| x.as_str()) {
+            let trimmed = t.trim();
+            if trimmed == "__CLEAR__" {
+                prof.mesh_token.clear();
+            } else if !trimmed.is_empty() {
+                prof.mesh_token = trimmed.to_string();
+            }
+        }
+        let _g = self.profile_lock.lock().unwrap();
+        let p = self.data_dir.join("user_profile.json");
+        let raw = serde_json::to_string_pretty(&prof).map_err(|e| e.to_string())?;
+        fs::write(&p, raw).map_err(|e| format!("failed to write profile: {e}"))?;
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+        }
+        Ok(prof)
+    }
+
+    pub fn effective_mesh_token(&self) -> String {
+        let prof = self.load_profile();
+        if !prof.mesh_token.trim().is_empty() {
+            return prof.mesh_token.trim().to_string();
+        }
+        let comms = self.load_comms_config();
+        if !comms.cap_token.trim().is_empty() {
+            return comms.cap_token.trim().to_string();
+        }
+        if let Ok(t) = env::var("CE_MESH_TOKEN").or_else(|_| env::var("CE_CAP_TOKEN")) {
+            let tr = t.trim();
+            if !tr.is_empty() {
+                return tr.to_string();
+            }
+        }
+        if !cfg!(test) {
+            if let Ok(home) = env::var("HOME") {
+                for rel in [".config/ce-net/ce-cap.token", ".local/state/ce-net/ce-cap.token"] {
+                    let p = PathBuf::from(&home).join(rel);
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        let tok = raw.trim();
+                        if !tok.is_empty() {
+                            return tok.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
     pub fn announce_capabilities(&self, port: u16) {
         let endpoint = format!("http://127.0.0.1:{port}");
         let pid = std::process::id();
@@ -817,6 +1073,10 @@ impl MarketStore {
             "endpoint": lan_ep,
             "local_endpoint": format!("http://127.0.0.1:{port}/sites/{}/", meta.slug),
             "disk_path": meta.disk_path,
+            "sha256": meta.sha256,
+            "owner_handle": meta.owner_handle,
+            "owner_name": meta.owner_name,
+            "org": meta.org,
             "node_id": self.node_id,
             "pid": std::process::id(),
             "announced_unix": meta.created_unix,
@@ -825,11 +1085,13 @@ impl MarketStore {
         let raw = serde_json::to_string_pretty(&ann).unwrap_or_default();
         let fname = format!("site.{}.cell.json", meta.slug);
         let _ = fs::write(self.registry_dir.join(&fname), &raw);
-        if let Ok(home) = env::var("HOME") {
-            if !home.trim().is_empty() {
-                let user_reg = PathBuf::from(home).join(".local/state/cell-registry");
-                if user_reg.is_dir() && is_trusted_registry_path(&user_reg) {
-                    let _ = fs::write(user_reg.join(&fname), &raw);
+        if !cfg!(test) {
+            if let Ok(home) = env::var("HOME") {
+                if !home.trim().is_empty() {
+                    let user_reg = PathBuf::from(home).join(".local/state/cell-registry");
+                    if user_reg.is_dir() && is_trusted_registry_path(&user_reg) {
+                        let _ = fs::write(user_reg.join(&fname), &raw);
+                    }
                 }
             }
         }
@@ -871,10 +1133,19 @@ impl MarketStore {
                     disk_path: index.display().to_string(),
                     generator: "ce-os local site".into(),
                     created_unix: 0,
+                    sha256: String::new(),
+                    owner_handle: String::new(),
+                    owner_name: String::new(),
+                    org: String::new(),
                 });
             meta.live_path = format!("/sites/{slug}/");
             meta.lan_url = format!("http://{lan_ip}:{port}/sites/{slug}/");
             meta.disk_path = index.display().to_string();
+            if meta.sha256.is_empty() {
+                if let Ok(bytes) = fs::read(&index) {
+                    meta.sha256 = sha256_hex(&bytes);
+                }
+            }
             sites.push(meta);
         }
         sites.sort_by(|a, b| b.created_unix.cmp(&a.created_unix).then_with(|| a.slug.cmp(&b.slug)));
@@ -1798,11 +2069,16 @@ fn build_and_host_site(
         )
     };
 
+    let html_sha256 = sha256_hex(html.as_bytes());
+    let prof = store.load_profile();
+
     let _g = store.sites_lock.lock().unwrap();
     let dir = store.sites_dir.join(&slug);
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create site folder: {e}"))?;
     let index_path = dir.join("index.html");
-    fs::write(&index_path, html.as_bytes()).map_err(|e| format!("failed to write index.html: {e}"))?;
+    let tmp_path = dir.join(format!(".index.html.tmp.{}.{}", std::process::id(), now_unix()));
+    fs::write(&tmp_path, html.as_bytes()).map_err(|e| format!("failed to write index.html tmp: {e}"))?;
+    fs::rename(&tmp_path, &index_path).map_err(|e| format!("failed to commit index.html: {e}"))?;
 
     let lan_ip = detect_lan_ip();
     let meta = BuiltSiteMeta {
@@ -1815,13 +2091,520 @@ fn build_and_host_site(
         disk_path: index_path.display().to_string(),
         generator,
         created_unix: now_unix(),
+        sha256: html_sha256,
+        owner_handle: prof.owner_handle,
+        owner_name: prof.owner_name,
+        org: prof.org,
     };
     let meta_path = dir.join("site.json");
     let _ = fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap_or_default());
     drop(_g);
 
     store.register_site_cell(&meta, self_port);
+    announce_site_to_comms(store, self_port, &meta, &store.node_id, &meta.lan_url);
     Ok((meta, t0.elapsed().as_millis() as u64))
+}
+
+fn announce_site_to_comms(
+    store: &MarketStore,
+    self_port: u16,
+    meta: &BuiltSiteMeta,
+    host_node_id: &str,
+    live_url: &str,
+) -> bool {
+    let prof = store.load_profile();
+    let payload = serde_json::json!({
+        "cap": "ce://comms/sites.register",
+        "slug": meta.slug,
+        "title": meta.title,
+        "ce_uri": meta.ce_uri,
+        "live_url": live_url,
+        "lan_url": live_url,
+        "sha256": meta.sha256,
+        "host_node_id": host_node_id,
+        "source_node_id": store.node_id,
+        "owner_handle": if meta.owner_handle.is_empty() { prof.owner_handle.clone() } else { meta.owner_handle.clone() },
+        "owner_name": if meta.owner_name.is_empty() { prof.owner_name.clone() } else { meta.owner_name.clone() },
+        "org": if meta.org.is_empty() { prof.org.clone() } else { meta.org.clone() },
+        "updated_unix": now_unix()
+    });
+    let (code, resp) = forward_comms_ce_call(store, self_port, &payload);
+    code < 300 && resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+fn detect_ram_gb() -> u64 {
+    if let Ok(mi) = fs::read_to_string("/proc/meminfo") {
+        for line in mi.lines() {
+            if line.starts_with("MemTotal:") {
+                let kb = line.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                return ((kb + 524_288) / 1_048_576).max(1);
+            }
+        }
+    }
+    4
+}
+
+fn detect_gpu_summary() -> String {
+    if let Ok(o) = Command::new("/usr/local/bin/ce-gpu-fabric").args(["probe", "--json"]).output() {
+        if o.status.success() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                if let Some(model) = v.pointer("/devices/0/model").and_then(|m| m.as_str()) {
+                    if !model.trim().is_empty() {
+                        return model.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    if Path::new("/dev/dri/renderD128").exists() {
+        "Mesa / Vulkan DRI".into()
+    } else {
+        "Mesa / CPU Fabric".into()
+    }
+}
+
+fn build_node_beacon_payload(store: &MarketStore, self_port: u16) -> serde_json::Value {
+    let prof = store.load_profile();
+    let lan_ip = detect_lan_ip();
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let ram_gb = detect_ram_gb();
+    let gpu = detect_gpu_summary();
+    let (local_qwen, api_qwen) = discover_qwen4_endpoints(store, self_port);
+    let mut caps = vec!["ce://sites/host".to_string(), "ce://market".to_string()];
+    if local_qwen.is_some() {
+        caps.push("ce://llm/qwen4-local".to_string());
+    }
+    if api_qwen.is_some() {
+        caps.push("ce://llm/qwen4-api".to_string());
+    }
+    serde_json::json!({
+        "cap": "ce://comms/nodes.register",
+        "node_id": store.node_id,
+        "hostname": detect_hostname(),
+        "owner_handle": prof.owner_handle,
+        "owner_name": prof.owner_name,
+        "org": prof.org,
+        "location": prof.location,
+        "mpesa": prof.mpesa,
+        "cpu_cores": cores,
+        "ram_gb": ram_gb,
+        "gpu": gpu,
+        "capabilities": caps,
+        "host_price_kes": prof.host_price_kes,
+        "host_endpoint": format!("http://{lan_ip}:{self_port}"),
+        "online": true,
+        "last_seen": now_unix()
+    })
+}
+
+fn send_mesh_beacon(store: &MarketStore, self_port: u16) -> BeaconState {
+    let payload = build_node_beacon_payload(store, self_port);
+    let endpoint = payload
+        .get("host_endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (code, resp) = forward_comms_ce_call(store, self_port, &payload);
+    let ok = code < 300 && resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let status = if ok {
+        "registered in ce://comms/nodes".to_string()
+    } else {
+        let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("standby");
+        format!("standby ({code}: {err})")
+    };
+    let st = BeaconState {
+        last_ok: ok,
+        last_unix: now_unix(),
+        last_status: status,
+        last_endpoint: endpoint,
+    };
+    *store.beacon_state.lock().unwrap() = st.clone();
+    st
+}
+
+fn spawn_mesh_beacon_thread(store: Arc<MarketStore>, self_port: u16) {
+    thread::spawn(move || {
+        // Brief settle then immediate startup registration + 60s heartbeat
+        thread::sleep(Duration::from_millis(300));
+        loop {
+            let _ = send_mesh_beacon(&store, self_port);
+            thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+fn fetch_mesh_fleet(store: &MarketStore, self_port: u16) -> serde_json::Value {
+    let mut local_node = build_node_beacon_payload(store, self_port);
+    if let Some(obj) = local_node.as_object_mut() {
+        obj.remove("cap");
+        obj.insert("is_self".into(), serde_json::Value::Bool(true));
+        obj.insert("online".into(), serde_json::Value::Bool(true));
+    }
+
+    let (ncode, nresp) = forward_comms_ce_call(store, self_port, &serde_json::json!({ "cap": "ce://comms/nodes" }));
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut seen_ids: Vec<String> = Vec::new();
+    if ncode < 300 {
+        let arr = nresp
+            .get("nodes")
+            .and_then(|v| v.as_array())
+            .or_else(|| nresp.as_array());
+        if let Some(list) = arr {
+            for item in list {
+                let mut n = item.clone();
+                let nid = n.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let is_self = !nid.is_empty() && nid == store.node_id;
+                if let Some(obj) = n.as_object_mut() {
+                    obj.insert("is_self".into(), serde_json::Value::Bool(is_self));
+                }
+                if !nid.is_empty() {
+                    seen_ids.push(nid);
+                }
+                nodes.push(n);
+            }
+        }
+    }
+    if !seen_ids.iter().any(|id| id == &store.node_id) {
+        nodes.insert(0, local_node);
+    }
+
+    let (scode, sresp) = forward_comms_ce_call(store, self_port, &serde_json::json!({ "cap": "ce://comms/sites" }));
+    let mut mesh_sites: Vec<serde_json::Value> = Vec::new();
+    let mut seen_sites: Vec<String> = Vec::new();
+    if scode < 300 {
+        let arr = sresp
+            .get("sites")
+            .and_then(|v| v.as_array())
+            .or_else(|| sresp.as_array());
+        if let Some(list) = arr {
+            for s in list {
+                let key = format!(
+                    "{}@{}",
+                    s.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                    s.get("host_node_id").and_then(|v| v.as_str()).unwrap_or("")
+                );
+                seen_sites.push(key);
+                mesh_sites.push(s.clone());
+            }
+        }
+    }
+    let prof = store.load_profile();
+    for local_site in store.list_sites(self_port) {
+        let key = format!("{}@{}", local_site.slug, store.node_id);
+        if !seen_sites.iter().any(|k| k == &key) {
+            mesh_sites.push(serde_json::json!({
+                "slug": local_site.slug,
+                "title": local_site.title,
+                "ce_uri": local_site.ce_uri,
+                "live_url": local_site.lan_url,
+                "live_path": local_site.live_path,
+                "sha256": local_site.sha256,
+                "host_node_id": store.node_id,
+                "owner_handle": if local_site.owner_handle.is_empty() { prof.owner_handle.clone() } else { local_site.owner_handle },
+                "owner_name": if local_site.owner_name.is_empty() { prof.owner_name.clone() } else { local_site.owner_name },
+                "org": if local_site.org.is_empty() { prof.org.clone() } else { local_site.org },
+                "updated_unix": local_site.created_unix
+            }));
+        }
+    }
+
+    let beacon = store.beacon_state.lock().unwrap().clone();
+    serde_json::json!({
+        "ok": true,
+        "self_node_id": store.node_id,
+        "nodes_count": nodes.len(),
+        "sites_count": mesh_sites.len(),
+        "nodes": nodes,
+        "sites": mesh_sites,
+        "beacon": beacon,
+        "comms_nodes_live": ncode < 300,
+        "comms_sites_live": scode < 300
+    })
+}
+
+fn verify_mesh_receive_token(store: &MarketStore, req_token: Option<&str>) -> Result<(), (u16, String)> {
+    let provided = req_token.unwrap_or("").trim();
+    if provided.is_empty() {
+        return Err((401, "Missing ce-cap or shared mesh token (pass Authorization: Bearer <token> or X-CE-Cap-Token)".into()));
+    }
+    let expected = store.effective_mesh_token();
+    if !expected.is_empty() {
+        if ct_eq(provided.as_bytes(), expected.as_bytes()) {
+            return Ok(());
+        }
+        return Err((403, "Invalid ce-cap or mesh hosting token".into()));
+    }
+    // No static local token set: require valid ce-cap v1 capability token prefix & length
+    if provided.starts_with("cecap1")
+        && provided.len() >= 16
+        && provided.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Ok(());
+    }
+    Err((403, "Rejected hosting token (configure mesh_token in Step 1 Profile or present cecap1... token)".into()))
+}
+
+fn receive_remote_site(
+    store: &MarketStore,
+    self_port: u16,
+    req_token: Option<&str>,
+    payload: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    if let Err((code, msg)) = verify_mesh_receive_token(store, req_token) {
+        return (code, serde_json::json!({ "ok": false, "error": msg }));
+    }
+    let slug = payload.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if !is_valid_slug(slug) {
+        return (400, serde_json::json!({ "ok": false, "error": "Invalid site slug (must be lowercase a-z, 0-9, hyphens, max 48 chars)" }));
+    }
+    let html = payload.get("html").and_then(|v| v.as_str()).unwrap_or("");
+    if html.trim().is_empty() {
+        return (400, serde_json::json!({ "ok": false, "error": "Empty HTML payload" }));
+    }
+    if html.len() > MAX_REMOTE_SITE_BYTES {
+        return (
+            413,
+            serde_json::json!({
+                "ok": false,
+                "error": format!("Site HTML exceeds 512 KiB hosting cap ({} bytes > {} bytes)", html.len(), MAX_REMOTE_SITE_BYTES)
+            }),
+        );
+    }
+    let actual_sha = sha256_hex(html.as_bytes());
+    if let Some(claimed_sha) = payload.get("sha256").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        if !claimed_sha.trim().eq_ignore_ascii_case(&actual_sha) {
+            return (
+                400,
+                serde_json::json!({
+                    "ok": false,
+                    "error": "SHA-256 checksum mismatch on received HTML",
+                    "expected_sha256": claimed_sha,
+                    "actual_sha256": actual_sha
+                }),
+            );
+        }
+    }
+
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>())
+        .unwrap_or_else(|| title_case_slug(slug));
+    let prompt = payload
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(240)
+        .collect::<String>();
+    let source_node = payload
+        .get("source_node_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("peer-laptop")
+        .to_string();
+    let owner_handle = payload.get("owner_handle").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let owner_name = payload.get("owner_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let org = payload.get("org").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+    let _g = store.sites_lock.lock().unwrap();
+    let dir = store.sites_dir.join(slug);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return (500, serde_json::json!({ "ok": false, "error": format!("mkdir failed: {e}") }));
+    }
+    let index_path = dir.join("index.html");
+    let tmp_path = dir.join(format!(".index.html.recv.{}.{}", std::process::id(), now_unix()));
+    if let Err(e) = fs::write(&tmp_path, html.as_bytes()) {
+        return (500, serde_json::json!({ "ok": false, "error": format!("atomic temp write failed: {e}") }));
+    }
+    if let Err(e) = fs::rename(&tmp_path, &index_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return (500, serde_json::json!({ "ok": false, "error": format!("atomic rename failed: {e}") }));
+    }
+
+    let lan_ip = detect_lan_ip();
+    let live_url = format!("http://{lan_ip}:{self_port}/sites/{slug}/");
+    let meta = BuiltSiteMeta {
+        slug: slug.to_string(),
+        title,
+        prompt,
+        ce_uri: format!("ce://site/{slug}"),
+        live_path: format!("/sites/{slug}/"),
+        lan_url: live_url.clone(),
+        disk_path: index_path.display().to_string(),
+        generator: format!("ce-net remote host (from {source_node})"),
+        created_unix: now_unix(),
+        sha256: actual_sha.clone(),
+        owner_handle,
+        owner_name,
+        org,
+    };
+    let meta_tmp = dir.join(format!(".site.json.recv.{}.{}", std::process::id(), now_unix()));
+    if fs::write(&meta_tmp, serde_json::to_string_pretty(&meta).unwrap_or_default()).is_ok() {
+        let _ = fs::rename(&meta_tmp, dir.join("site.json"));
+    }
+    drop(_g);
+
+    store.register_site_cell(&meta, self_port);
+    let comms_registered = announce_site_to_comms(store, self_port, &meta, &store.node_id, &live_url);
+
+    (
+        200,
+        serde_json::json!({
+            "ok": true,
+            "slug": meta.slug,
+            "title": meta.title,
+            "ce_uri": meta.ce_uri,
+            "live_path": meta.live_path,
+            "lan_url": meta.lan_url,
+            "disk_path": meta.disk_path,
+            "sha256": actual_sha,
+            "bytes": html.len(),
+            "host_node_id": store.node_id,
+            "comms_registered": comms_registered
+        }),
+    )
+}
+
+fn deploy_site_remote(
+    store: &MarketStore,
+    self_port: u16,
+    payload: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let slug = payload.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if !is_valid_slug(slug) {
+        return (400, serde_json::json!({ "ok": false, "error": "Invalid site slug" }));
+    }
+    let target_ep = payload
+        .get("target_endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/');
+    if target_ep.is_empty() || !is_safe_endpoint(target_ep) {
+        return (400, serde_json::json!({ "ok": false, "error": "Invalid or unsafe target peer endpoint" }));
+    }
+    let dir = store.sites_dir.join(slug);
+    let index_path = dir.join("index.html");
+    let Ok(html_bytes) = fs::read(&index_path) else {
+        return (404, serde_json::json!({ "ok": false, "error": format!("Site '{slug}' not found locally in ~/Sites") }));
+    };
+    if html_bytes.len() > MAX_REMOTE_SITE_BYTES {
+        return (413, serde_json::json!({ "ok": false, "error": "Local site exceeds 512 KiB remote hosting cap" }));
+    }
+    let html_str = String::from_utf8_lossy(&html_bytes).into_owned();
+    let expected_sha = sha256_hex(html_str.as_bytes());
+    let local_meta = fs::read_to_string(dir.join("site.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<BuiltSiteMeta>(&s).ok());
+    let prof = store.load_profile();
+    let title = local_meta
+        .as_ref()
+        .map(|m| m.title.clone())
+        .unwrap_or_else(|| title_case_slug(slug));
+    let prompt = local_meta.as_ref().map(|m| m.prompt.clone()).unwrap_or_default();
+
+    let token_override = payload.get("token").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let eff_token = if !token_override.is_empty() {
+        token_override.to_string()
+    } else {
+        store.effective_mesh_token()
+    };
+    let bearer = if eff_token.is_empty() {
+        None
+    } else {
+        Some(eff_token.as_str())
+    };
+
+    let push_body = serde_json::json!({
+        "slug": slug,
+        "title": title,
+        "prompt": prompt,
+        "html": html_str,
+        "sha256": expected_sha,
+        "source_node_id": store.node_id,
+        "owner_handle": prof.owner_handle,
+        "owner_name": prof.owner_name,
+        "org": prof.org
+    });
+    let receive_url = format!("{target_ep}/api/site/receive");
+    match post_json_ureq_timeout(&receive_url, &push_body, bearer, Some(15)) {
+        Ok((code, receipt)) => {
+            if code >= 300 || !receipt.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return (
+                    if code == 401 || code == 403 || code == 413 { code } else { 502 },
+                    serde_json::json!({
+                        "ok": false,
+                        "error": format!("Peer laptop rejected deploy (HTTP {code}): {}", receipt.get("error").and_then(|v| v.as_str()).unwrap_or("unknown")),
+                        "peer_response": receipt
+                    }),
+                );
+            }
+            let got_sha = receipt.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
+            if !got_sha.eq_ignore_ascii_case(&expected_sha) {
+                return (
+                    502,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "SHA-256 verification failed on peer laptop receipt!",
+                        "expected_sha256": expected_sha,
+                        "received_sha256": got_sha
+                    }),
+                );
+            }
+            let host_node_id = receipt
+                .get("host_node_id")
+                .and_then(|v| v.as_str())
+                .or_else(|| payload.get("target_node_id").and_then(|v| v.as_str()))
+                .unwrap_or("peer-laptop")
+                .to_string();
+            let remote_url = receipt
+                .get("lan_url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("{target_ep}/sites/{slug}/"));
+            let announce_meta = BuiltSiteMeta {
+                slug: slug.to_string(),
+                title: title.clone(),
+                prompt,
+                ce_uri: format!("ce://site/{slug}"),
+                live_path: format!("/sites/{slug}/"),
+                lan_url: remote_url.clone(),
+                disk_path: index_path.display().to_string(),
+                generator: format!("remote-hosted on {host_node_id}"),
+                created_unix: now_unix(),
+                sha256: expected_sha.clone(),
+                owner_handle: prof.owner_handle,
+                owner_name: prof.owner_name,
+                org: prof.org,
+            };
+            let comms_announced = announce_site_to_comms(store, self_port, &announce_meta, &host_node_id, &remote_url);
+            (
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "slug": slug,
+                    "title": title,
+                    "ce_uri": format!("ce://site/{slug}"),
+                    "sha256": expected_sha,
+                    "verified_sha256": true,
+                    "target_endpoint": target_ep,
+                    "host_node_id": host_node_id,
+                    "remote_url": remote_url,
+                    "comms_announced": comms_announced,
+                    "receipt": receipt
+                }),
+            )
+        }
+        Err(e) => (
+            502,
+            serde_json::json!({
+                "ok": false,
+                "error": format!("Could not reach peer laptop at {receive_url}: {e}")
+            }),
+        ),
+    }
 }
 
 fn serve_built_site(store: &MarketStore, path: &str) -> Option<(&'static str, Vec<u8>)> {
@@ -2166,6 +2949,7 @@ fn render_html(store: &MarketStore) -> String {
   <a class="ce-mark" href="/?view=home" data-nav="home" title="ce-os Dark Observatory">ce</a>
   <a class="rail-btn active" data-nav="home" href="/?view=home">OBS</a>
   <a class="rail-btn" data-nav="qwen4" href="/?view=qwen4">QWEN4</a>
+  <a class="rail-btn" data-nav="fleet" href="/?view=fleet">FLEET</a>
   <a class="rail-btn" data-nav="comms" href="/?view=comms">COMMS</a>
   <a class="rail-btn" data-nav="games" href="/?view=games">GAMES</a>
   <a class="rail-btn" data-nav="market" href="/?view=market">MKT</a>
@@ -2218,11 +3002,13 @@ fn render_html(store: &MarketStore) -> String {
     </div>
     <div id="tutorialBody" class="tut-grid">
       <div class="tut-step done-step">
-        <div class="step-num"><span class="step-badge">1</span> STEP 1 · WI-FI &amp; ce-net MESH</div>
-        <h3>Check Your Connection</h3>
+        <div class="step-num"><span class="step-badge">1</span> STEP 1 · WI-FI, PROFILE &amp; ce-net MESH</div>
+        <h3>Check Connection &amp; Profile</h3>
         <p id="tutNetSummary">Checking Wi-Fi and nearby ce-net laptops...</p>
+        <div class="sub" id="tutProfileSummary" style="color:var(--ink-2);">Loading laptop owner profile...</div>
         <div class="actions">
           <button type="button" class="live-btn" id="btnTutCheckNet">Check Connection</button>
+          <button type="button" id="btnEditProfile">Your Profile (Org / M-Pesa)</button>
         </div>
       </div>
       <div class="tut-step">
@@ -2243,6 +3029,43 @@ fn render_html(store: &MarketStore) -> String {
         </div>
       </div>
     </div>
+    <div id="profileDrawer" class="config-drawer" style="margin-top:10px;">
+      <div class="k" style="color:var(--acc);">STEP 1 PROFILE · PERSON, ORGANIZATION &amp; M-PESA (BROADCASTS TO ce://comms/nodes)</div>
+      <div class="form-row">
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Your Name</div>
+          <input id="profName" placeholder="e.g. Amina Wanjiku" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Handle (for ce.comms DM)</div>
+          <input id="profHandle" placeholder="e.g. amina-solar" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Organization / Shop / School</div>
+          <input id="profOrg" placeholder="e.g. Nairobi Solar Cooperative" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Location</div>
+          <input id="profLocation" placeholder="e.g. Nairobi, Kenya" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">M-Pesa / Phone</div>
+          <input id="profMpesa" placeholder="e.g. 0712 345 678" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Site Hosting Price (KES/mo, 0 = Free)</div>
+          <input id="profPriceKes" type="number" min="0" value="0" />
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px;">Shared Mesh / ce-cap Hosting Token <span id="profTokHint" style="color:var(--live);"></span></div>
+          <input id="profMeshToken" type="password" placeholder="Optional mesh token for remote site hosting" />
+        </div>
+      </div>
+      <div class="actions" style="margin-top:6px;">
+        <button type="button" class="primary" id="btnSaveProfile">Save &amp; Register on Mesh</button>
+        <button type="button" id="btnCloseProfile">Close</button>
+      </div>
+    </div>
   </section>
 
   <!-- VIEW 1: OBSERVATORY HOME (OBS) -->
@@ -2257,6 +3080,11 @@ fn render_html(store: &MarketStore) -> String {
           <div class="kind">ce://llm/qwen4-api · ce://site/*</div>
           <h3>Qwen 4 AI + Website Builder <span class="badge-live">1-CLICK</span></h3>
           <div class="summary">Chat with Qwen 4 AI and generate + host real websites (~/Sites/&lt;slug&gt;) live on ce-net for all 50 laptops.</div>
+        </a>
+        <a class="launch-card" href="/?view=fleet" data-nav="fleet">
+          <div class="kind">ce://comms/nodes · ce://sites/host</div>
+          <h3>Peer Laptops, People &amp; Orgs <span class="badge-live" id="homeFleetCount">FLEET</span></h3>
+          <div class="summary">See every laptop on ce-net, the person &amp; organization behind it, live specs, and 1-click Chat Owner or Host My Site Here.</div>
         </a>
         <a class="launch-card" href="/?view=comms" data-nav="comms">
           <div class="kind">ce://comms/hub · POST /ce/call</div>
@@ -2391,6 +3219,34 @@ fn render_html(store: &MarketStore) -> String {
         </div>
       </section>
     </div>
+  </div>
+
+  <!-- VIEW 2B: PEER LAPTOPS, PEOPLE & ORGS + HOSTED MESH SITES (FLEET) -->
+  <div id="view-fleet" class="view-section">
+    <section class="panel ticks">
+      <div class="hdr">
+        <span>FLEET // PEER LAPTOPS, PEOPLE &amp; ORGANIZATIONS (ce://comms/nodes)</span>
+        <div class="actions" style="margin:0;">
+          <span class="badge-live" id="fleetBeaconBadge">Beacon: ready</span>
+          <button type="button" id="btnFleetEditProfile">Edit My Profile</button>
+          <button type="button" class="live-btn" id="btnFleetSync">Sync Fleet &amp; Beacon</button>
+        </div>
+      </div>
+      <div id="fleetDeployBanner" class="well" style="display:none;margin-bottom:10px;border-color:rgba(245,165,36,.48);color:var(--acc);font:500 12px var(--mono);"></div>
+      <div id="fleetNodesGrid" class="grid">
+        <div class="well"><div class="sub">Discovering laptops, people, and organizations on ce-net...</div></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="hdr">
+        <span>SITES // HOSTED MESH WEBSITES ACROSS ALL LAPTOPS (ce://comms/sites · ce://site/*)</span>
+        <span class="badge-amber" id="fleetSitesBadge">0 SITES</span>
+      </div>
+      <div id="fleetSitesGrid" class="grid">
+        <div class="well"><div class="sub">No mesh websites announced yet — build one in Qwen 4 &amp; Website Builder or host yours on any peer laptop above!</div></div>
+      </div>
+    </section>
   </div>
 
   <!-- VIEW 3: REAL CE.COMMS HUB CLIENT (ce://comms/hub + POST /ce/call + coms.ce-net.com) -->
@@ -2627,10 +3483,13 @@ function esc(s) {{
 const VIEW_LABELS = {{
   home: 'observatory.',
   qwen4: 'qwen 4 + site builder.',
+  fleet: 'fleet · people & orgs.',
   comms: 'ce.comms.',
   games: 'emberwild.',
   market: 'ce://market.'
 }};
+let lastFleetNodes = [];
+let lastLocalSites = [];
 
 function switchView(view, updateUrl) {{
   if (view === 'install') {{
@@ -2650,7 +3509,8 @@ function switchView(view, updateUrl) {{
   if (updateUrl) {{
     history.replaceState(null, '', '/?view=' + encodeURIComponent(view));
   }}
-  if (view === 'home' || view === 'qwen4') {{ loadNetworkStatus(); loadQwenStatus(); }}
+  if (view === 'home' || view === 'qwen4') {{ loadNetworkStatus(); loadQwenStatus(); loadProfile(); }}
+  if (view === 'home' || view === 'fleet' || view === 'qwen4') {{ loadFleet(); }}
   if (view === 'qwen4') loadSitesList();
   if (view === 'comms') loadCommsStatus();
   if (view === 'games') loadGamesStatus();
@@ -2679,9 +3539,203 @@ async function loadNetworkStatus() {{
   }} catch (e) {{}}
 }}
 
+const profileDrawer = document.getElementById('profileDrawer');
+async function loadProfile() {{
+  try {{
+    const [, p] = await CeHub.get('/api/profile');
+    document.getElementById('profName').value = p.owner_name || '';
+    document.getElementById('profHandle').value = p.owner_handle || '';
+    document.getElementById('profOrg').value = p.org || '';
+    document.getElementById('profLocation').value = p.location || '';
+    document.getElementById('profMpesa').value = p.mpesa || '';
+    document.getElementById('profPriceKes').value = p.host_price_kes || 0;
+    document.getElementById('profTokHint').textContent = p.mesh_token_configured ? '(configured)' : '(not set)';
+    const mpesaPart = p.mpesa ? (' · M-Pesa ' + p.mpesa) : '';
+    document.getElementById('tutProfileSummary').textContent =
+      (p.owner_name || 'Builder') + ' (@' + (p.owner_handle || 'builder') + ') · ' + (p.org || 'ce-net Kenya') + mpesaPart;
+  }} catch (e) {{}}
+}}
+document.getElementById('btnEditProfile').addEventListener('click', () => {{
+  profileDrawer.classList.toggle('open');
+  loadProfile();
+}});
+document.getElementById('btnCloseProfile').addEventListener('click', () => profileDrawer.classList.remove('open'));
+document.getElementById('btnFleetEditProfile').addEventListener('click', () => {{
+  switchView('home', true);
+  tutorialPanel.style.display = 'block';
+  profileDrawer.classList.add('open');
+  loadProfile();
+}});
+document.getElementById('btnSaveProfile').addEventListener('click', async () => {{
+  const payload = {{
+    owner_name: document.getElementById('profName').value.trim(),
+    owner_handle: document.getElementById('profHandle').value.trim(),
+    org: document.getElementById('profOrg').value.trim(),
+    location: document.getElementById('profLocation').value.trim(),
+    mpesa: document.getElementById('profMpesa').value.trim(),
+    host_price_kes: Number(document.getElementById('profPriceKes').value || 0),
+    mesh_token: document.getElementById('profMeshToken').value.trim()
+  }};
+  const [st, d] = await CeHub.post('/api/profile', payload);
+  if (st < 300 && d.ok) {{
+    document.getElementById('profMeshToken').value = '';
+    profileDrawer.classList.remove('open');
+    notify('Profile saved & broadcasting to ce://comms/nodes!');
+    await Promise.all([loadProfile(), loadFleet()]);
+  }} else {{
+    notify('Could not save profile: ' + (d.error || st));
+  }}
+}});
+
+/* ── Peer Laptops, People & Orgs + Cross-Laptop Site Hosting ─────────────── */
+function openCommsDm(handle, name) {{
+  switchView('comms', true);
+  const chan = document.getElementById('commsChan');
+  const txt = document.getElementById('commsText');
+  chan.value = '@' + String(handle || 'builder').replace(/^@/, '');
+  txt.value = 'Habari ' + (name || handle || '') + '! Reaching out from ce-os on ce-net.';
+  txt.focus();
+  notify('Ready to chat with @' + String(handle || '').replace(/^@/, '') + ' via ce.comms!');
+}}
+
+async function deploySiteToPeer(slug, targetEndpoint, targetNodeId, ownerName) {{
+  const banner = document.getElementById('fleetDeployBanner');
+  if (banner) {{
+    banner.style.display = 'block';
+    banner.textContent = 'Pushing ce://site/' + slug + ' to ' + (ownerName || targetNodeId) + ' (' + targetEndpoint + ') and verifying SHA-256...';
+  }}
+  notify('Deploying ce://site/' + slug + ' to peer laptop...');
+  const [code, d] = await CeHub.post('/api/site/deploy-remote', {{
+    slug,
+    target_endpoint: targetEndpoint,
+    target_node_id: targetNodeId
+  }});
+  if (code < 300 && d.ok) {{
+    const shortSha = String(d.sha256 || '').slice(0, 12);
+    const msg = 'LIVE ON PEER! ce://site/' + slug + ' verified (sha256:' + shortSha + ') -> ' + d.remote_url;
+    if (banner) banner.innerHTML = esc(msg) + ' <a class="btn primary" style="margin-left:8px;" href="' + esc(d.remote_url) + '" target="_blank" rel="noopener">OPEN PEER SITE ↗</a>';
+    notify('Site hosted on peer laptop! SHA-256 verified.');
+    await loadFleet();
+  }} else {{
+    const err = (d && d.error) ? d.error : ('HTTP ' + code);
+    if (banner) banner.textContent = 'Peer hosting error: ' + err;
+    notify('Peer host failed: ' + err);
+  }}
+}}
+
+async function loadFleet() {{
+  try {{
+    const [, fl] = await CeHub.get('/api/mesh/fleet');
+    const nodes = Array.isArray(fl.nodes) ? fl.nodes : [];
+    const sites = Array.isArray(fl.sites) ? fl.sites : [];
+    lastFleetNodes = nodes;
+    const hfc = document.getElementById('homeFleetCount');
+    if (hfc) hfc.textContent = nodes.length + ' LAPTOP' + (nodes.length === 1 ? '' : 'S');
+    const fsb = document.getElementById('fleetSitesBadge');
+    if (fsb) fsb.textContent = sites.length + ' SITE' + (sites.length === 1 ? '' : 'S');
+    const bdg = document.getElementById('fleetBeaconBadge');
+    if (bdg) {{
+      const b = fl.beacon || {{}};
+      bdg.textContent = b.last_ok ? 'Beacon: ce://comms/nodes LIVE' : ('Beacon: ' + (b.last_status || 'local ready'));
+      bdg.className = b.last_ok ? 'badge-live' : 'badge-amber';
+    }}
+    const ng = document.getElementById('fleetNodesGrid');
+    if (ng) {{
+      if (nodes.length === 0) {{
+        ng.innerHTML = '<div class="well"><div class="sub">No laptops discovered yet — click Sync Fleet &amp; Beacon.</div></div>';
+      }} else {{
+        ng.innerHTML = nodes.map(n => {{
+          const caps = Array.isArray(n.capabilities) ? n.capabilities : [];
+          const price = Number(n.host_price_kes || 0);
+          const priceLabel = price > 0 ? (price + ' KES/mo') : 'FREE MESH HOST';
+          const online = n.online !== false;
+          const isSelf = !!n.is_self;
+          return `
+            <div class="card" style="border-color:${{isSelf ? 'rgba(245,165,36,.45)' : 'rgba(155,209,107,.35)'}};">
+              <div class="site-item-top">
+                <div class="kind">${{esc(n.org || 'ce-net Kenya')}} · ${{esc(n.location || 'Kenya')}}</div>
+                <span class="${{online ? 'badge-live' : 'badge-amber'}}">${{isSelf ? 'THIS LAPTOP · ONLINE' : (online ? 'ONLINE' : 'STANDBY')}}</span>
+              </div>
+              <h3>${{esc(n.owner_name || n.hostname || n.node_id)}} <span class="sub" style="font-weight:500;">@${{esc(n.owner_handle || 'builder')}}</span></h3>
+              <div class="summary">
+                ${{esc(n.hostname || 'ce-os')}} · ${{esc(n.cpu_cores || '?')}} cores · ${{esc(n.ram_gb || '?')}} GiB RAM · ${{esc(n.gpu || 'Mesa / Vulkan')}}<br/>
+                <span style="color:var(--acc);">${{esc(priceLabel)}}</span>${{n.mpesa ? (' · M-Pesa: ' + esc(n.mpesa)) : ''}}
+              </div>
+              <div class="caps-bar" style="margin-bottom:2px;">
+                ${{caps.map(c => `<span class="cap-chip">${{esc(c)}}</span>`).join('')}}
+              </div>
+              <div class="meta"><span>${{esc(n.node_id || '')}}</span><span>${{esc(n.host_endpoint || '')}}</span></div>
+              <div class="actions">
+                <button type="button" class="live-btn" data-chat-owner="${{esc(n.owner_handle || '')}}" data-chat-name="${{esc(n.owner_name || '')}}">Chat Owner</button>
+                ${{(!isSelf && n.host_endpoint) ? `<button type="button" class="primary" data-host-peer-ep="${{esc(n.host_endpoint)}}" data-host-peer-id="${{esc(n.node_id || '')}}" data-host-peer-name="${{esc(n.owner_name || n.hostname || 'Peer')}}">Host My Site Here</button>` : `<button type="button" data-nav-build="1">Build Site Locally</button>`}}
+              </div>
+            </div>
+          `;
+        }}).join('');
+        ng.querySelectorAll('[data-chat-owner]').forEach(btn => {{
+          btn.addEventListener('click', () => openCommsDm(btn.getAttribute('data-chat-owner'), btn.getAttribute('data-chat-name')));
+        }});
+        ng.querySelectorAll('[data-nav-build]').forEach(btn => {{
+          btn.addEventListener('click', () => switchView('qwen4', true));
+        }});
+        ng.querySelectorAll('[data-host-peer-ep]').forEach(btn => {{
+          btn.addEventListener('click', async () => {{
+            if (lastLocalSites.length === 0) {{
+              await loadSitesList();
+            }}
+            if (lastLocalSites.length === 0) {{
+              switchView('qwen4', true);
+              notify('Build a website first in Step 3, then click Host My Site Here!');
+              return;
+            }}
+            const slug = lastLocalSites[0].slug;
+            await deploySiteToPeer(
+              slug,
+              btn.getAttribute('data-host-peer-ep'),
+              btn.getAttribute('data-host-peer-id'),
+              btn.getAttribute('data-host-peer-name')
+            );
+          }});
+        }});
+      }}
+    }}
+    const sg = document.getElementById('fleetSitesGrid');
+    if (sg) {{
+      if (sites.length === 0) {{
+        sg.innerHTML = '<div class="well"><div class="sub">No mesh websites hosted yet — build one in Qwen 4 &amp; Website Builder!</div></div>';
+      }} else {{
+        sg.innerHTML = sites.map(s => `
+          <div class="card">
+            <div class="site-item-top">
+              <div class="kind">${{esc(s.org || 'ce-net')}} · ${{esc(s.owner_name || s.owner_handle || 'Builder')}}</div>
+              <span class="badge-live">${{esc(s.ce_uri || ('ce://site/' + (s.slug || '')))}}</span>
+            </div>
+            <h3>${{esc(s.title || s.slug)}}</h3>
+            <div class="meta"><span>host: ${{esc(s.host_node_id || 'local')}}</span><span>sha256: ${{esc(String(s.sha256 || '').slice(0, 12))}}</span></div>
+            <div class="actions">
+              <a class="btn primary" href="${{esc(s.live_url || s.live_path || '#')}}" target="_blank" rel="noopener">OPEN LIVE SITE ↗</a>
+              <button type="button" class="live-btn" data-site-chat-owner="${{esc(s.owner_handle || '')}}" data-site-chat-name="${{esc(s.owner_name || '')}}">Chat Owner</button>
+            </div>
+          </div>
+        `).join('');
+        sg.querySelectorAll('[data-site-chat-owner]').forEach(btn => {{
+          btn.addEventListener('click', () => openCommsDm(btn.getAttribute('data-site-chat-owner'), btn.getAttribute('data-site-chat-name')));
+        }});
+      }}
+    }}
+  }} catch (e) {{}}
+}}
+
+document.getElementById('btnFleetSync').addEventListener('click', async () => {{
+  notify('Registering laptop beacon & syncing fleet directory...');
+  await CeHub.post('/api/mesh/beacon', {{}});
+  await loadFleet();
+  notify('Fleet people, orgs & sites synced!');
+}});
+
 document.getElementById('btnTutCheckNet').addEventListener('click', async () => {{
-  await Promise.all([loadNetworkStatus(), loadQwenStatus(), loadAll()]);
-  notify('Connection, ce:// registry, and Qwen 4 refreshed!');
+  await Promise.all([loadNetworkStatus(), loadQwenStatus(), loadProfile(), loadFleet(), loadAll()]);
+  notify('Connection, profile, fleet & Qwen 4 refreshed!');
 }});
 
 document.querySelectorAll('[data-tut-ask]').forEach(btn => {{
@@ -2804,12 +3858,14 @@ async function loadSitesList() {{
   try {{
     const [, sites] = await CeHub.post('/api/site/list', {{}});
     const arr = Array.isArray(sites) ? sites : [];
+    lastLocalSites = arr;
     document.getElementById('sitesCountBadge').textContent = '~/Sites · ' + arr.length + ' LIVE';
     const box = document.getElementById('sitesList');
     if (arr.length === 0) {{
       box.innerHTML = `<div class="well"><div class="sub">No websites built yet — click an example above or type one sentence and hit "Build &amp; Host Website"!</div></div>`;
       return;
     }}
+    const peers = (lastFleetNodes || []).filter(n => !n.is_self && n.host_endpoint);
     box.innerHTML = arr.map(s => `
       <div class="site-item">
         <div class="site-item-top">
@@ -2821,9 +3877,22 @@ async function loadSitesList() {{
           <a class="btn primary" href="${{esc(s.live_path)}}" target="_blank" rel="noopener">OPEN LIVE SITE ↗</a>
           <button type="button" data-site-code="${{esc(s.slug)}}">EDIT IN VS CODE</button>
           <button type="button" class="live-btn" data-site-share="${{esc(s.title)}}|${{esc(s.ce_uri)}}|${{esc(s.lan_url)}}">SHARE IN ce.comms</button>
+          <button type="button" data-site-host-peer="${{esc(s.slug)}}">${{peers.length > 0 ? ('HOST ON ' + esc(peers[0].owner_name || 'PEER')) : 'HOST ON PEER LAPTOP'}}</button>
         </div>
       </div>
     `).join('');
+    box.querySelectorAll('[data-site-host-peer]').forEach(b => {{
+      b.addEventListener('click', async () => {{
+        const slug = b.getAttribute('data-site-host-peer');
+        const peersNow = (lastFleetNodes || []).filter(n => !n.is_self && n.host_endpoint);
+        if (peersNow.length > 0) {{
+          await deploySiteToPeer(slug, peersNow[0].host_endpoint, peersNow[0].node_id, peersNow[0].owner_name);
+        }} else {{
+          switchView('fleet', true);
+          notify('Pick any peer laptop on ce-net to host ce://site/' + slug + '!');
+        }}
+      }});
+    }});
     box.querySelectorAll('[data-site-code]').forEach(b => {{
       b.addEventListener('click', async () => {{
         const slug = b.getAttribute('data-site-code');
@@ -3185,6 +4254,7 @@ fn status_line(code: u16) -> &'static str {
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
+        413 => "413 Payload Too Large",
         429 => "429 Too Many Requests",
         502 => "502 Bad Gateway",
         _ => "500 Internal Server Error",
@@ -3209,6 +4279,7 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
     let path = raw_target.split('?').next().unwrap_or("/");
 
     let mut content_len: usize = 0;
+    let mut auth_token: Option<String> = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
@@ -3217,6 +4288,21 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse().unwrap_or(0).min(1_048_576);
+            } else if k.eq_ignore_ascii_case("authorization") {
+                let val = v.trim();
+                let tok = val
+                    .strip_prefix("Bearer ")
+                    .or_else(|| val.strip_prefix("bearer "))
+                    .unwrap_or(val)
+                    .trim();
+                if !tok.is_empty() {
+                    auth_token = Some(tok.to_string());
+                }
+            } else if k.eq_ignore_ascii_case("x-ce-cap-token") && auth_token.is_none() {
+                let tok = v.trim();
+                if !tok.is_empty() {
+                    auth_token = Some(tok.to_string());
+                }
             }
         }
     }
@@ -3265,6 +4351,67 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         ("GET", "/api/network/status") => {
             let json = serde_json::to_string_pretty(&probe_network_status(&store)).unwrap_or_else(|_| "{}".into());
             write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
+        ("GET", "/api/profile") => {
+            let prof = store.load_profile();
+            let token_masked = if prof.mesh_token.len() > 8 {
+                format!("{}...{}", &prof.mesh_token[..4], &prof.mesh_token[prof.mesh_token.len() - 3..])
+            } else if !prof.mesh_token.is_empty() {
+                "configured".into()
+            } else {
+                String::new()
+            };
+            let v = serde_json::json!({
+                "node_id": store.node_id,
+                "hostname": detect_hostname(),
+                "owner_handle": prof.owner_handle,
+                "owner_name": prof.owner_name,
+                "org": prof.org,
+                "location": prof.location,
+                "mpesa": prof.mpesa,
+                "host_price_kes": prof.host_price_kes,
+                "mesh_token_configured": !store.effective_mesh_token().is_empty(),
+                "mesh_token_masked": token_masked,
+                "beacon": store.beacon_state.lock().unwrap().clone()
+            });
+            write_http(stream, "200 OK", "application/json", v.to_string().as_bytes());
+        }
+        ("POST", "/api/profile") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            match store.save_profile(&v) {
+                Ok(prof) => {
+                    // Immediately re-register this laptop with ce://comms/nodes.register in background
+                    let st_bg = Arc::clone(&store);
+                    thread::spawn(move || {
+                        let _ = send_mesh_beacon(&st_bg, port);
+                    });
+                    let resp = serde_json::json!({
+                        "ok": true,
+                        "node_id": store.node_id,
+                        "owner_handle": prof.owner_handle,
+                        "owner_name": prof.owner_name,
+                        "org": prof.org,
+                        "location": prof.location,
+                        "mpesa": prof.mpesa,
+                        "host_price_kes": prof.host_price_kes,
+                        "mesh_token_configured": !store.effective_mesh_token().is_empty()
+                    });
+                    write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes());
+                }
+                Err(e) => {
+                    let err = serde_json::json!({"ok": false, "error": e}).to_string();
+                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                }
+            }
+        }
+        ("GET", "/api/mesh/fleet") => {
+            let json = serde_json::to_string_pretty(&fetch_mesh_fleet(&store, port)).unwrap_or_else(|_| "{}".into());
+            write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
+        ("POST", "/api/mesh/beacon") => {
+            let st = send_mesh_beacon(&store, port);
+            let resp = serde_json::json!({ "ok": true, "beacon": st });
+            write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes());
         }
         ("GET", "/api/registry") => {
             let json = serde_json::to_string_pretty(&store.list_registry()).unwrap_or_else(|_| "[]".into());
@@ -3358,6 +4505,16 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         ("POST", "/api/site/list") | ("GET", "/api/site/list") => {
             let json = serde_json::to_string_pretty(&store.list_sites(port)).unwrap_or_else(|_| "[]".into());
             write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
+        ("POST", "/api/site/receive") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let (code, resp) = receive_remote_site(&store, port, auth_token.as_deref(), &v);
+            write_http(stream, status_line(code), "application/json", resp.to_string().as_bytes());
+        }
+        ("POST", "/api/site/deploy-remote") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let (code, resp) = deploy_site_remote(&store, port, &v);
+            write_http(stream, status_line(code), "application/json", resp.to_string().as_bytes());
         }
         ("POST", "/api/site/open-vscode") => {
             let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
@@ -3583,6 +4740,8 @@ fn main() {
     for site in store.list_sites(actual_port) {
         store.register_site_cell(&site, actual_port);
     }
+    // Start lightweight 60s background mesh beacon (registers into ce://comms/nodes.register)
+    spawn_mesh_beacon_thread(Arc::clone(&store), actual_port);
     println!(
         "[ce-market] Live on ephemeral port {actual_port} (registry={}, sites={})",
         store.registry_dir.display(),
@@ -3639,16 +4798,21 @@ mod tests {
         let comms_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let comms_port = comms_listener.local_addr().unwrap().port();
         thread::spawn(move || {
-            if let Ok((mut s, _)) = comms_listener.accept() {
-                let (req_line, body) = read_http_req(&mut s);
-                assert!(req_line.contains("POST /ce/call"));
-                assert!(body.contains("ce://comms/contacts"));
-                write_http(
-                    s,
-                    "200 OK",
-                    "application/json",
-                    br#"{"ok":true,"cap":"ce://comms/contacts","contacts":[{"handle":"leif"}]}"#,
-                );
+            for _ in 0..4 {
+                if let Ok((mut s, _)) = comms_listener.accept() {
+                    let (req_line, body) = read_http_req(&mut s);
+                    assert!(req_line.contains("POST /ce/call"));
+                    if body.contains("ce://comms/contacts") {
+                        write_http(
+                            s,
+                            "200 OK",
+                            "application/json",
+                            br#"{"ok":true,"cap":"ce://comms/contacts","contacts":[{"handle":"leif"}]}"#,
+                        );
+                    } else {
+                        write_http(s, "200 OK", "application/json", br#"{"ok":true}"#);
+                    }
+                }
             }
         });
         let comms_reg = reg_dir.join("ce.comms.cell.json");
@@ -3775,6 +4939,267 @@ mod tests {
         client.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
         assert!(resp.contains("Nairobi Solar Shop"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sha256_known_vector_matches_nist() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"hello world"),
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        );
+    }
+
+    #[test]
+    fn cross_laptop_hosting_and_fleet_org_directory_integration() {
+        let base = env::temp_dir().join(format!("ce-market-p5-fleet-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Shared mock ce.comms hub storing registered nodes (ce://comms/nodes.register -> ce://comms/nodes)
+        //    and hosted mesh sites (ce://comms/sites.register -> ce://comms/sites)
+        let hub_nodes: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let hub_sites: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let hub_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let hub_port = hub_listener.local_addr().unwrap().port();
+        {
+            let nodes_arc = Arc::clone(&hub_nodes);
+            let sites_arc = Arc::clone(&hub_sites);
+            thread::spawn(move || {
+                for stream in hub_listener.incoming().flatten() {
+                    let mut s = stream;
+                    let (_line, body) = read_http_req(&mut s);
+                    let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let cap = req.get("cap").and_then(|v| v.as_str()).unwrap_or("");
+                    let reply = match cap {
+                        "ce://comms/nodes.register" => {
+                            let nid = req.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let mut guard = nodes_arc.lock().unwrap();
+                            guard.retain(|n| n.get("node_id").and_then(|v| v.as_str()) != Some(&nid));
+                            guard.push(req.clone());
+                            serde_json::json!({ "ok": true, "registered": nid })
+                        }
+                        "ce://comms/nodes" => {
+                            let guard = nodes_arc.lock().unwrap();
+                            serde_json::json!({ "ok": true, "nodes": *guard })
+                        }
+                        "ce://comms/sites.register" => {
+                            let key = format!(
+                                "{}@{}",
+                                req.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                                req.get("host_node_id").and_then(|v| v.as_str()).unwrap_or("")
+                            );
+                            let mut guard = sites_arc.lock().unwrap();
+                            guard.retain(|x| {
+                                format!(
+                                    "{}@{}",
+                                    x.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                                    x.get("host_node_id").and_then(|v| v.as_str()).unwrap_or("")
+                                ) != key
+                            });
+                            guard.push(req.clone());
+                            serde_json::json!({ "ok": true, "registered_site": key })
+                        }
+                        "ce://comms/sites" => {
+                            let guard = sites_arc.lock().unwrap();
+                            serde_json::json!({ "ok": true, "sites": *guard })
+                        }
+                        _ => serde_json::json!({ "ok": true, "cap": cap }),
+                    };
+                    write_http(s, "200 OK", "application/json", reply.to_string().as_bytes());
+                }
+            });
+        }
+
+        // Helper to write ce.comms.cell.json pointing at our mock hub
+        let write_comms_reg = |reg_dir: &Path| {
+            fs::create_dir_all(reg_dir).unwrap();
+            #[cfg(unix)]
+            let _ = fs::set_permissions(reg_dir, fs::Permissions::from_mode(0o700));
+            let p = reg_dir.join("ce.comms.cell.json");
+            fs::write(
+                &p,
+                serde_json::json!({
+                    "schema": "ce-cell-registry/v1",
+                    "cell": "ce.comms",
+                    "ce_uri": "ce://comms/hub",
+                    "endpoint": format!("http://127.0.0.1:{hub_port}"),
+                    "rpc_endpoint": format!("http://127.0.0.1:{hub_port}/ce/call"),
+                    "capabilities": ["ce://comms/hub", "ce://comms/nodes.register", "ce://comms/nodes", "ce://comms/sites.register", "ce://comms/sites"]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+        };
+
+        // 2. Spin up Laptop A (Nairobi Solar Student) and Laptop B (Mombasa Tech Hub Host)
+        let reg_a = base.join("a/reg");
+        let reg_b = base.join("b/reg");
+        write_comms_reg(&reg_a);
+        write_comms_reg(&reg_b);
+
+        let mut store_a = MarketStore::open_with_sites(base.join("a/data"), reg_a, base.join("a/sites"));
+        store_a.node_id = "nodekey:laptop-a-nairobi".into();
+        let mut store_b = MarketStore::open_with_sites(base.join("b/data"), reg_b.clone(), base.join("b/sites"));
+        store_b.node_id = "nodekey:laptop-b-mombasa".into();
+
+        let shared_token = "cecap1_kenya_fleet_host_token_2026";
+        store_a
+            .save_profile(&serde_json::json!({
+                "owner_handle": "amina-solar",
+                "owner_name": "Amina Wanjiku",
+                "org": "Nairobi Solar Youth",
+                "location": "Nairobi, Kenya",
+                "mpesa": "0712 345 678",
+                "host_price_kes": 0,
+                "mesh_token": shared_token
+            }))
+            .unwrap();
+        store_b
+            .save_profile(&serde_json::json!({
+                "owner_handle": "david-mombasa",
+                "owner_name": "David Ochieng",
+                "org": "Mombasa Tech Hub",
+                "location": "Mombasa, Kenya",
+                "mpesa": "0722 888 999",
+                "host_price_kes": 50,
+                "mesh_token": shared_token
+            }))
+            .unwrap();
+
+        let listener_a = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_a = listener_a.local_addr().unwrap().port();
+        let listener_b = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_b = listener_b.local_addr().unwrap().port();
+
+        let arc_a = Arc::new(store_a);
+        let arc_b = Arc::new(store_b);
+        {
+            let st = Arc::clone(&arc_a);
+            thread::spawn(move || {
+                for incoming in listener_a.incoming().flatten() {
+                    let s2 = Arc::clone(&st);
+                    thread::spawn(move || handle_client(incoming, s2, port_a));
+                }
+            });
+        }
+        {
+            let st = Arc::clone(&arc_b);
+            thread::spawn(move || {
+                for incoming in listener_b.incoming().flatten() {
+                    let s2 = Arc::clone(&st);
+                    thread::spawn(move || handle_client(incoming, s2, port_b));
+                }
+            });
+        }
+
+        // 3. Fire beacons on BOTH Laptop A and Laptop B -> prove ce://comms/nodes.register works
+        let ba = send_mesh_beacon(&arc_a, port_a);
+        let bb = send_mesh_beacon(&arc_b, port_b);
+        assert!(ba.last_ok, "Laptop A beacon failed: {}", ba.last_status);
+        assert!(bb.last_ok, "Laptop B beacon failed: {}", bb.last_status);
+
+        // 4. Laptop A writes a built website locally (atomic + SHA-256)
+        let site_html = "<!doctype html><html><head><title>Nairobi Solar Shop</title></head><body><h1>Nairobi Solar Shop</h1><p>Hosted across ce-net laptops!</p></body></html>";
+        let expected_sha = sha256_hex(site_html.as_bytes());
+        let site_dir_a = base.join("a/sites/nairobi-solar-shop");
+        fs::create_dir_all(&site_dir_a).unwrap();
+        fs::write(site_dir_a.join("index.html"), site_html).unwrap();
+
+        // 5. Security checks on Laptop B POST /api/site/receive:
+        //    (a) Missing token -> 401
+        let recv_url_b = format!("http://127.0.0.1:{port_b}/api/site/receive");
+        let (c_unauth, _) = post_json_ureq(
+            &recv_url_b,
+            &serde_json::json!({"slug":"nairobi-solar-shop","html":site_html}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c_unauth, 401);
+
+        //    (b) Wrong token -> 403
+        let (c_wrong, _) = post_json_ureq(
+            &recv_url_b,
+            &serde_json::json!({"slug":"nairobi-solar-shop","html":site_html}),
+            Some("wrong-token"),
+        )
+        .unwrap();
+        assert_eq!(c_wrong, 403);
+
+        //    (c) Bad slug traversal -> 400
+        let (c_badslug, _) = post_json_ureq(
+            &recv_url_b,
+            &serde_json::json!({"slug":"../etc","html":site_html}),
+            Some(shared_token),
+        )
+        .unwrap();
+        assert_eq!(c_badslug, 400);
+
+        //    (d) Oversized HTML (> 512 KiB) -> 413
+        let big_html = "a".repeat(MAX_REMOTE_SITE_BYTES + 16);
+        let (c_big, _) = post_json_ureq(
+            &recv_url_b,
+            &serde_json::json!({"slug":"too-large","html":big_html}),
+            Some(shared_token),
+        )
+        .unwrap();
+        assert_eq!(c_big, 413);
+
+        // 6. Real Cross-Laptop Hosting: Laptop A calls POST /api/site/deploy-remote -> Laptop B!
+        let deploy_url_a = format!("http://127.0.0.1:{port_a}/api/site/deploy-remote");
+        let (c_dep, dep_resp) = post_json_ureq(
+            &deploy_url_a,
+            &serde_json::json!({
+                "slug": "nairobi-solar-shop",
+                "target_endpoint": format!("http://127.0.0.1:{port_b}"),
+                "target_node_id": "nodekey:laptop-b-mombasa"
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c_dep, 200, "deploy failed: {dep_resp}");
+        assert_eq!(dep_resp["ok"], true);
+        assert_eq!(dep_resp["verified_sha256"], true);
+        assert_eq!(dep_resp["sha256"], expected_sha);
+        assert_eq!(dep_resp["comms_announced"], true);
+        assert_eq!(dep_resp["host_node_id"], "nodekey:laptop-b-mombasa");
+
+        // Verify Laptop B saved index.html atomically, registered ce://site/nairobi-solar-shop in registry, and serves HTTP 200!
+        assert!(base.join("b/sites/nairobi-solar-shop/index.html").is_file());
+        assert!(reg_b.join("site.nairobi-solar-shop.cell.json").is_file());
+        let served_b = http_agent()
+            .get(&format!("http://127.0.0.1:{port_b}/sites/nairobi-solar-shop/"))
+            .call()
+            .expect("GET Laptop B hosted site")
+            .into_string()
+            .unwrap();
+        assert_eq!(sha256_hex(served_b.as_bytes()), expected_sha);
+
+        // 7. Verify Fleet People/Orgs & Hosted Sites Directory via GET http://LaptopA/api/mesh/fleet
+        let fleet_text = http_agent()
+            .get(&format!("http://127.0.0.1:{port_a}/api/mesh/fleet"))
+            .call()
+            .expect("GET /api/mesh/fleet")
+            .into_string()
+            .unwrap();
+        let fleet: serde_json::Value = serde_json::from_str(&fleet_text).unwrap();
+        assert_eq!(fleet["ok"], true);
+        assert_eq!(fleet["nodes_count"], 2);
+        let nodes = fleet["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|n| n["owner_name"] == "Amina Wanjiku" && n["org"] == "Nairobi Solar Youth"));
+        assert!(nodes.iter().any(|n| n["owner_name"] == "David Ochieng" && n["org"] == "Mombasa Tech Hub" && n["host_price_kes"] == 50));
+        let sites = fleet["sites"].as_array().unwrap();
+        assert!(sites.iter().any(|s| s["ce_uri"] == "ce://site/nairobi-solar-shop" && s["host_node_id"] == "nodekey:laptop-b-mombasa" && s["sha256"] == expected_sha));
 
         let _ = fs::remove_dir_all(&base);
     }
