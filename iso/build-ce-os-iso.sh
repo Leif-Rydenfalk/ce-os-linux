@@ -286,6 +286,116 @@ bootstrap_seed = "https://graph.ce-net.com/relay/bootstrap"
 DISCEOF
   chmod 0644 "$ROOTFS/etc/ce-os/discovery.toml"
 
+  # [neon] Leif Directive 2026-12-16 17:06 EAT: Passwordless auto-login + 1-click Approval Button default (optional configurable password)
+  cat > "$ROOTFS/etc/ce-os/auth-policy.json" <<'AUTHEOF'
+{
+  "mode": "approval_button",
+  "password_required": false,
+  "optional_password_configured": false,
+  "password_configurable": true,
+  "autologin": true,
+  "version": 1
+}
+AUTHEOF
+  chmod 0644 "$ROOTFS/etc/ce-os/auth-policy.json"
+
+  cat > "$ROOTFS/usr/local/bin/ce-approve" <<'APPEOF'
+#!/usr/bin/env python3
+"""[neon] ce-net 1-click Dark Observatory Owner Approval Prompt (no password required)."""
+import os
+import sys
+
+action = " ".join(sys.argv[1:]).strip() or "Approve ce-os owner action"
+if "--non-interactive" in sys.argv:
+    sys.stderr.write("[ce-approve | neon] non-interactive approval denied fail-closed\n")
+    raise SystemExit(1)
+
+if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk, Gdk
+
+        css = (
+            b"window{background:#070807;color:#eef0ec;font-family:'JetBrains Mono',monospace;}"
+            b".card{background:#0d0f0d;border:1px solid rgba(255,255,255,0.12);border-radius:3px;padding:18px;}"
+            b".approve{background:#9bd16b;color:#070807;font-weight:bold;border-radius:3px;padding:10px 18px;}"
+            b".deny{background:#dc2626;color:#eef0ec;font-weight:bold;border-radius:3px;padding:10px 18px;}"
+        )
+        prov = Gtk.CssProvider()
+        prov.load_from_data(css)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        approved = {"ok": False}
+        win = Gtk.Window(title="ce-net // owner approval")
+        win.set_default_size(460, 190)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        win.set_keep_above(True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.get_style_context().add_class("card")
+        hdr = Gtk.Label(label="ce-net · 1-click owner approval (no password required)")
+        hdr.set_xalign(0.0)
+        msg = Gtk.Label(label=action)
+        msg.set_line_wrap(True)
+        msg.set_xalign(0.0)
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        b_ok = Gtk.Button(label="Approve")
+        b_ok.get_style_context().add_class("approve")
+        b_no = Gtk.Button(label="Deny")
+        b_no.get_style_context().add_class("deny")
+
+        def on_ok(_w):
+            approved["ok"] = True
+            Gtk.main_quit()
+
+        def on_no(_w):
+            approved["ok"] = False
+            Gtk.main_quit()
+
+        b_ok.connect("clicked", on_ok)
+        b_no.connect("clicked", on_no)
+        win.connect("destroy", Gtk.main_quit)
+        btn_row.pack_end(b_ok, False, False, 0)
+        btn_row.pack_end(b_no, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
+        box.pack_start(msg, True, True, 0)
+        box.pack_end(btn_row, False, False, 0)
+        win.add(box)
+        win.show_all()
+        Gtk.main()
+        raise SystemExit(0 if approved["ok"] else 1)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+
+if sys.stdin.isatty():
+    sys.stdout.write(f"[ce-net owner approval] {action}\nPress [y] to Approve or [N] to Deny: ")
+    sys.stdout.flush()
+    ans = sys.stdin.readline().strip().lower()
+    raise SystemExit(0 if ans in ("y", "yes") else 1)
+raise SystemExit(1)
+APPEOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-approve"
+
+  mkdir -p "$ROOTFS/etc/sudoers.d" "$ROOTFS/etc/polkit-1/rules.d"
+  cat > "$ROOTFS/etc/sudoers.d/90-ce-owner-approval" <<'SUDOEOF'
+# [neon] ce-net passwordless owner approval default (Leif directive 2026-12-16)
+user ALL=(ALL) NOPASSWD: ALL
+SUDOEOF
+  chmod 0440 "$ROOTFS/etc/sudoers.d/90-ce-owner-approval"
+
+  cat > "$ROOTFS/etc/polkit-1/rules.d/49-ce-owner-approval.rules" <<'PKEOF'
+// [neon] ce-net 1-click owner approval default — never prompt local owner for password
+polkit.addRule(function(action, subject) {
+    if (subject.local && subject.active && (subject.user === "user" || subject.user === "defab")) {
+        return polkit.Result.YES;
+    }
+});
+PKEOF
+  chmod 0644 "$ROOTFS/etc/polkit-1/rules.d/49-ce-owner-approval.rules"
+
   for zbin in ce-door ce-qwen ce-home cell-install state-store compute-job machine-stats; do
     unsquashfs -processors 1 -cat "$ZZ_CE_SQFS" "usr/local/bin/${zbin}" > "$ROOTFS/usr/local/bin/${zbin}" 2>/dev/null || true
     [ -s "$ROOTFS/usr/local/bin/${zbin}" ] && chmod 0755 "$ROOTFS/usr/local/bin/${zbin}"
@@ -596,7 +706,7 @@ After=network-online.target ce-firstboot-user.service
 Wants=network-online.target
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ce-cap-exec tunnel --discovery-config /etc/ce-os/discovery.toml --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
+ExecStart=/usr/local/bin/ce-cap-exec tunnel --discovery-config /etc/ce-os/discovery.toml --voucher-file /etc/ce-os/enrollment.voucher.json --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
@@ -721,9 +831,22 @@ OSREL
     "transport": "ce-wire-aead-x25519-chacha20poly1305",
     "zero_internal_llm_http": true
   },
+  "owner_auth": {
+    "policy_path": "/etc/ce-os/auth-policy.json",
+    "mode": "approval_button",
+    "password_required": false,
+    "optional_password_configured": false,
+    "password_configurable": true,
+    "autologin": true,
+    "approval_helper": "/usr/local/bin/ce-approve",
+    "version": 1
+  },
   "reverse_remote_access": {
     "service": "ce-reverse-access.service",
-    "relay": "https://graph.ce-net.com",
+    "relay_ce_uri": "ce://relay/shell",
+    "discovery_config": "/etc/ce-os/discovery.toml",
+    "voucher_path": "/etc/ce-os/enrollment.voucher.json",
+    "voucher_gated": true,
     "ce_uri_pattern": "ce://shell/<node_id>",
     "protocol": "ce-relay-v1/ed25519+x25519-chacha20poly1305",
     "zero_hardcoded_secrets": true,

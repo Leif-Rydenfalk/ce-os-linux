@@ -23,6 +23,7 @@ if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" =
   TARGET_ROOT=""
   TARGET_DEV=""
   INITRD_SRC=""
+  VOUCHER_SRC=""
   EXPECTED_SHA=""
   ALLOW_UNVERIFIED=0
   NEW_HOST="ce-os-node"
@@ -33,6 +34,7 @@ if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" =
       --target-root) TARGET_ROOT="$2"; shift 2 ;;
       --device) TARGET_DEV="$2"; shift 2 ;;
       --initrd) INITRD_SRC="$2"; shift 2 ;;
+      --voucher) VOUCHER_SRC="$2"; shift 2 ;;
       --sha256) EXPECTED_SHA="$2"; shift 2 ;;
       --allow-unverified) ALLOW_UNVERIFIED=1; shift 1 ;;
       --hostname) NEW_HOST="$2"; shift 2 ;;
@@ -112,6 +114,30 @@ if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" =
     "$TARGET_ROOT/run/ce-os/sockets"
   printf '%s\n' "$NEW_HOST" > "$TARGET_ROOT/etc/hostname"
   : > "$TARGET_ROOT/etc/machine-id"
+
+  # [neon] Leif Directive 2026-12-16: NEVER prompt for a password on install; guarantee passwordless approval_button default!
+  if [ ! -f "$TARGET_ROOT/etc/ce-os/auth-policy.json" ]; then
+    cat > "$TARGET_ROOT/etc/ce-os/auth-policy.json" <<'AUTHEOF'
+{
+  "mode": "approval_button",
+  "password_required": false,
+  "optional_password_configured": false,
+  "password_configurable": true,
+  "autologin": true,
+  "version": 1
+}
+AUTHEOF
+    chmod 0644 "$TARGET_ROOT/etc/ce-os/auth-policy.json"
+  fi
+
+  # Provision foreman-signed fleet enrollment voucher (0600) outside SquashFS when supplied or present on USB media
+  if [ -z "$VOUCHER_SRC" ] && [ -f /run/live/medium/ce-os/enrollment.voucher.json ]; then
+    VOUCHER_SRC=/run/live/medium/ce-os/enrollment.voucher.json
+  fi
+  if [ -n "$VOUCHER_SRC" ] && [ -f "$VOUCHER_SRC" ]; then
+    install -m 0600 "$VOUCHER_SRC" "$TARGET_ROOT/etc/ce-os/enrollment.voucher.json"
+    echo "[ce-install | neon] Provisioned fleet enrollment voucher (0600) -> $TARGET_ROOT/etc/ce-os/enrollment.voucher.json"
+  fi
 
   if [ "$MOUNTED_DEV" -eq 1 ]; then
     ROOT_UUID=$(blkid -s UUID -o value "$PART" 2>/dev/null || echo "")
