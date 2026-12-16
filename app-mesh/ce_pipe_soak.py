@@ -303,13 +303,22 @@ def _soak_usbc_preflash() -> dict[str, Any]:
     rel_env = os.environ.get("DEFAB_RELEASE_DIR")
     man_env = os.environ.get("DEFAB_MANIFEST")
     vm_env = os.environ.get("DEFAB_VMLINUZ")
+    initrd_env = os.environ.get("DEFAB_INITRD")
     mode = "real-release" if (rel_env and man_env) else "synthetic-self-test"
 
     if rel_env and man_env:
-        res = run_preflash_strict(Path(rel_env), Path(man_env), vmlinuz_path=Path(vm_env) if vm_env else None)
+        res = run_preflash_strict(
+            Path(rel_env),
+            Path(man_env),
+            vmlinuz_path=Path(vm_env) if vm_env else None,
+            initrd_path=Path(initrd_env) if initrd_env else None,
+        )
         if res.get("safe_to_flash") is not True:
             failures.append(f"real_preflash_failed:{res.get('failures')}")
+        max_mode_score = 15.0
     else:
+        # Synthetic self-test honestly caps at 12.0/15.0 so full 15/15 credit requires real release media!
+        max_mode_score = 12.0
         with tempfile.TemporaryDirectory() as td:
             rd = Path(td)
             (rd / "layers").mkdir()
@@ -320,28 +329,70 @@ def _soak_usbc_preflash() -> dict[str, Any]:
                 inputs[f"layers/l{i}.squashfs"] = hashlib.sha256(p.read_bytes()).hexdigest()
             kern = rd / "vmlinuz"
             kern.write_bytes(b"GOOD-KERNEL-SOAK")
-            inputs["vmlinuz"] = hashlib.sha256(kern.read_bytes()).hexdigest()
-            man = rd / "manifest.json"
-            man.write_text(json.dumps({"build": "soak-test", "inputs": inputs}), encoding="utf-8")
+            kern_sha = hashlib.sha256(kern.read_bytes()).hexdigest()
+            inputs["vmlinuz"] = kern_sha
 
-            good = run_preflash_strict(rd, man, vmlinuz_path=kern)
+            initrd = rd / "initrd.img"
+            initrd.write_bytes(b"GOOD-INITRD-SOAK")
+            initrd_sha = hashlib.sha256(initrd.read_bytes()).hexdigest()
+            inputs["initrd.img"] = initrd_sha
+
+            man = rd / "manifest.json"
+            man.write_text(
+                json.dumps(
+                    {
+                        "build": "soak-test",
+                        "inputs": inputs,
+                        "verified": [
+                            f"checked vmlinuz {kern.stat().st_size} {kern_sha}",
+                            f"checked initrd.img {initrd.stat().st_size} {initrd_sha}",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            good = run_preflash_strict(rd, man, vmlinuz_path=kern, initrd_path=initrd)
             if good.get("safe_to_flash") is not True:
-                failures.append("synthetic_good_preflash_failed")
+                failures.append(f"synthetic_good_preflash_failed:{good.get('failures')}")
+
+            # Tamper initrd.img -> MUST fail closed
+            initrd.write_bytes(b"EVIL-INITRD")
+            bad_initrd = run_preflash_strict(rd, man, vmlinuz_path=kern, initrd_path=initrd)
+            if bad_initrd.get("safe_to_flash") is not False:
+                failures.append("tampered_initrd_passed")
+            initrd.write_bytes(b"GOOD-INITRD-SOAK")
+
+            # Malformed uppercase `checked initrd.img` line in verified -> MUST fail closed
+            man_bad_verified = rd / "manifest-bad-verified.json"
+            man_bad_verified.write_text(
+                json.dumps(
+                    {
+                        "build": "soak-test",
+                        "inputs": {k: v for k, v in inputs.items() if k != "initrd.img"},
+                        "verified": [f"checked initrd.img {initrd.stat().st_size} {initrd_sha.upper()}"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_ver = run_preflash_strict(rd, man_bad_verified, vmlinuz_path=kern)
+            if bad_ver.get("safe_to_flash") is not False:
+                failures.append("malformed_verified_initrd_line_passed")
 
             # Tamper vmlinuz -> MUST fail closed
             kern.write_bytes(b"EVIL-KERNEL")
-            bad_kern = run_preflash_strict(rd, man, vmlinuz_path=kern)
+            bad_kern = run_preflash_strict(rd, man, vmlinuz_path=kern, initrd_path=initrd)
             if bad_kern.get("safe_to_flash") is not False:
                 failures.append("tampered_vmlinuz_passed")
 
             # Omit vmlinuz from manifest -> MUST fail closed
-            inputs.pop("vmlinuz")
-            man.write_text(json.dumps({"build": "soak-test", "inputs": inputs}), encoding="utf-8")
-            missing_digest = run_preflash_strict(rd, man, vmlinuz_path=kern)
+            inputs_no_vm = {k: v for k, v in inputs.items() if k != "vmlinuz"}
+            man.write_text(json.dumps({"build": "soak-test", "inputs": inputs_no_vm}), encoding="utf-8")
+            missing_digest = run_preflash_strict(rd, man, vmlinuz_path=kern, initrd_path=initrd)
             if missing_digest.get("safe_to_flash") is not False:
                 failures.append("missing_vmlinuz_digest_passed")
 
-    score = 15.0 if not failures else max(0.0, 15.0 - 5.0 * len(failures))
+    score = max_mode_score if not failures else max(0.0, max_mode_score - 5.0 * len(failures))
     return {"score": score, "max_score": 15.0, "mode": mode, "ok": len(failures) == 0, "failures": failures}
 
 
@@ -350,17 +401,23 @@ def append_soak_score(md_path: Path, run_id: str, report: dict[str, Any]) -> Pat
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     if not md_path.exists():
         md_path.write_text(
-            "# Defab App-Mesh, Isolation & `.cell` Economy Soak Scores\n\n"
+            "# [neon] Defab App-Mesh, Isolation & `.cell` Economy Soak Scores\n\n"
             "| Timestamp (UTC) | Run ID | Mesh (20) | CapMesh (20) | Isolation (20) | Economy (25) | Preflash (15) | Total (100) | Elapsed (s) | Notes |\n"
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n",
             encoding="utf-8",
         )
     d = report["dimensions"]
-    notes = report["critique"] or "All mesh, capability, isolation, economy & preflash soak checks passed"
+    preflash_mode = d["usbc_preflash_soak"].get("mode", "unknown")
+    default_note = (
+        "All mesh, capability, isolation, economy & real-release preflash checks passed"
+        if preflash_mode == "real-release"
+        else "All live mesh/cap/isolation/economy checks passed; preflash ran in synthetic-self-test mode (capped 12/15; pass DEFAB_RELEASE_DIR+DEFAB_MANIFEST for 15/15)"
+    )
+    notes = report["critique"] or default_note
     row = (
         f"| {ts} | `{run_id}` | {d['ce_net_mesh_probes']['score']:.1f} | "
         f"{d['app_cap_mesh_soak']['score']:.1f} | {d['stranger_isolation_soak']['score']:.1f} | "
-        f"{d['economy_cell_soak']['score']:.1f} | {d['usbc_preflash_soak']['score']:.1f} | "
+        f"{d['economy_cell_soak']['score']:.1f} | {d['usbc_preflash_soak']['score']:.1f} (`{preflash_mode}`) | "
         f"**{report['grade']:.1f}** | {report['elapsed_s']:.2f} | {notes} |\n"
     )
     with md_path.open("a", encoding="utf-8") as f:

@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -65,7 +66,7 @@ class LedgerError(Exception):
 
 
 def canonical_json(obj: Any) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def sign_work_receipt(receipt_body: dict[str, Any], worker: AppIdentity) -> dict[str, Any]:
@@ -225,10 +226,19 @@ class PopReplayCache:
                     raise LedgerError("CorruptedReplayCache", f"unreadable replay cache: {exc}") from exc
                 if not isinstance(disk, dict):
                     raise LedgerError("CorruptedReplayCache", "replay cache must be a JSON object")
-                try:
-                    self._seen = {str(k): float(v) for k, v in disk.items()}
-                except (TypeError, ValueError) as exc:
-                    raise LedgerError("CorruptedReplayCache", f"invalid timestamp in replay cache: {exc}") from exc
+                parsed_seen: dict[str, float] = {}
+                for k, v in disk.items():
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        raise LedgerError(
+                            "CorruptedReplayCache", f"invalid timestamp type in replay cache for {k!r}"
+                        )
+                    fv = float(v)
+                    if not math.isfinite(fv) or fv < 0.0:
+                        raise LedgerError(
+                            "CorruptedReplayCache", f"non-finite or negative timestamp in replay cache for {k!r}"
+                        )
+                    parsed_seen[str(k)] = fv
+                self._seen = parsed_seen
             cutoff = now - self.ttl_s
             self._seen = {k: ts for k, ts in self._seen.items() if ts >= cutoff}
             if key in self._seen:
@@ -413,11 +423,29 @@ class ComputeEconomyLedger:
         sig = self._signer.sign_ed25519(LEDGER_CHECKPOINT_DOMAIN + canonical_json(body))
         atomic_write_json(self._checkpoint_path, {**body, "checkpoint_sig": sig})
 
-    def _verify_row_hash_and_sig(self, row: dict[str, Any], expected_seq: int, expected_prev: str) -> str:
+    def _verify_row_hash_and_sig(self, row: Any, expected_seq: int, expected_prev: str) -> str:
+        if not isinstance(row, dict):
+            raise LedgerError("CorruptedJournal", f"row at seq {expected_seq} must be a JSON object")
         if row.get("seq") != expected_seq or row.get("prev") != expected_prev:
             raise LedgerError("CorruptedJournal", f"sequence/prev mismatch at seq {expected_seq}")
+        kind = row.get("kind")
+        entries = row.get("entries")
+        meta = row.get("meta")
+        if not isinstance(kind, str) or not isinstance(entries, list) or not isinstance(meta, dict):
+            raise LedgerError("CorruptedJournal", f"malformed row structure at seq {expected_seq}")
+        for entry in entries:
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("account"), str)
+                or isinstance(entry.get("delta"), bool)
+                or type(entry.get("delta")) is not int
+            ):
+                raise LedgerError("CorruptedJournal", f"malformed entry in row at seq {expected_seq}")
         body = {k: v for k, v in row.items() if k not in ("hash", "ledger_node_id", "ledger_sig")}
-        expected_hash = hashlib.sha256(canonical_json(body)).hexdigest()
+        try:
+            expected_hash = hashlib.sha256(canonical_json(body)).hexdigest()
+        except (TypeError, ValueError) as exc:
+            raise LedgerError("CorruptedJournal", f"non-canonical row at seq {expected_seq}: {exc}") from exc
         if expected_hash != row.get("hash"):
             raise LedgerError("CorruptedJournal", f"hash mismatch at seq {expected_seq}")
         if self._signer is not None:
@@ -429,8 +457,8 @@ class ComputeEconomyLedger:
                 row_signer, LEDGER_ROW_DOMAIN + expected_hash.encode("ascii"), row_sig
             ):
                 raise LedgerError("BadRowSignature", f"invalid Ed25519 row signature at seq {expected_seq}")
-        if row["kind"] not in ("mint", "payout", "register_worker", "register_attester"):
-            if sum(e["delta"] for e in row["entries"]) != 0:
+        if kind not in ("mint", "payout", "register_worker", "register_attester"):
+            if sum(e["delta"] for e in entries) != 0:
                 raise LedgerError("CorruptedJournal", f"unbalanced entries at seq {expected_seq}")
         return expected_hash
 

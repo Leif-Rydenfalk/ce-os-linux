@@ -18,21 +18,178 @@ Honesty & safety invariants:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
+import math
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 MAX_BODY_BYTES = 262144
 MAX_WORKERS = 512
 HEARTBEAT_TTL_S = 120.0
+DEFAULT_BRIDGE_PORT = 18955
+DEFAULT_ALLOWED_WORKER_PORTS: frozenset[int] = frozenset({8080, 8081, 8790, 11434, 19653})
+ALLOWED_BACKEND_KINDS: frozenset[str] = frozenset(
+    {"llama-server", "mesh-llm-gateway", "ollama", "ce-pod-node-ring"}
+)
+DEFAULT_ALLOWED_WORKER_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT mesh
+    ipaddress.ip_network("10.77.0.0/16"),   # CE-Net private mesh
+)
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+def _loads_strict_json(raw: bytes | str) -> Any:
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    return json.loads(text, parse_constant=_reject_non_finite_json)
+
+
+def _dumps_strict_json(obj: Any, *, sort_keys: bool = False) -> str:
+    return json.dumps(obj, sort_keys=sort_keys, allow_nan=False)
+
+
+def _deny_register(_headers: dict[str, str], _body: dict[str, Any]) -> bool:
+    return False
+
+
+def make_bearer_register_authorizer(secret: str) -> Callable[[dict[str, str], dict[str, Any]], bool]:
+    """Constant-time bearer token authorizer for /api/cluster/register."""
+    expected = secret.strip()
+    if not expected:
+        return _deny_register
+
+    def _auth(headers: dict[str, str], _body: dict[str, Any]) -> bool:
+        norm = {k.lower(): v.strip() for k, v in headers.items()}
+        auth_hdr = norm.get("authorization", "")
+        token = ""
+        if auth_hdr.lower().startswith("bearer "):
+            token = auth_hdr[7:].strip()
+        elif "x-ce-register-token" in norm:
+            token = norm["x-ce-register-token"]
+        return bool(token) and hmac.compare_digest(token, expected)
+
+    return _auth
+
+
+def make_ce_iam_register_authorizer(
+    ce_iam_authorizer: Any,
+    right: str = "llm.cluster:register",
+) -> Callable[[dict[str, str], dict[str, Any]], bool]:
+    """Adapter wrapping `economy-cell/ledger.py:CeIamAuthorizer` for fail-closed worker registration."""
+
+    def _auth(headers: dict[str, str], ctx: dict[str, Any]) -> bool:
+        norm = {k.lower(): v.strip() for k, v in headers.items()}
+        token = norm.get("x-ce-token", "").lower()
+        requester = norm.get("x-ce-requester", "").lower()
+        pop_msg = norm.get("x-ce-pop-msg", "").lower()
+        pop_sig = norm.get("x-ce-pop-sig", "").lower()
+        if not (token and requester and pop_msg and pop_sig):
+            return False
+        raw_body = ctx.get("_raw_body")
+        if not isinstance(raw_body, (bytes, bytearray)):
+            raw_body = _dumps_strict_json(
+                {k: v for k, v in ctx.items() if not str(k).startswith("_")}
+            ).encode("utf-8")
+        pop = {
+            "pop_msg": pop_msg,
+            "pop_sig": pop_sig,
+            "method": str(ctx.get("_method", "POST")),
+            "path": str(ctx.get("_path", "/api/cluster/register")),
+            "body_sha256": hashlib.sha256(bytes(raw_body)).hexdigest(),
+        }
+        try:
+            return bool(
+                ce_iam_authorizer.authorize_request(
+                    token=token,
+                    requester_node_id=requester,
+                    action=right,
+                    pop=pop,
+                    require_pop=True,
+                )
+            )
+        except Exception:
+            return False
+
+    return _auth
+
+
+def validate_worker_base_url(
+    raw_url: str,
+    *,
+    backend_kind: str,
+    allowed_ports: Optional[Iterable[int]] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+) -> tuple[str, int]:
+    """Strictly validate and canonicalize a worker base_url (anti-SSRF & anti-ring-probe spoofing)."""
+    if not isinstance(raw_url, str):
+        raise ValueError("base_url must be a string")
+    cleaned = raw_url.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError("base_url contains whitespace or control characters")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("base_url scheme must be http or https")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not contain credentials")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError("base_url must have empty path, query, and fragment")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("base_url missing hostname")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in base_url: {exc}") from exc
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    if not (1 <= port <= 65535):
+        raise ValueError("base_url port out of range")
+
+    port_allowlist = frozenset(allowed_ports) if allowed_ports is not None else DEFAULT_ALLOWED_WORKER_PORTS
+    if port not in port_allowlist:
+        raise ValueError(f"Worker port {port} is not in allowlisted worker ports")
+
+    # Host allowlist check: reject cloud metadata / link-local / unspecified / arbitrary public hosts
+    host_lower = hostname.lower()
+    explicit_hosts = {h.strip().lower() for h in (allowed_hosts or ())}
+    host_allowed = host_lower in explicit_hosts
+    if not host_allowed:
+        if host_lower == "localhost":
+            host_allowed = True
+        else:
+            try:
+                ip_obj = ipaddress.ip_address(host_lower)
+            except ValueError as exc:
+                raise ValueError(f"Unallowlisted worker hostname: {hostname}") from exc
+            if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+                raise ValueError(f"Disallowed IP address for worker: {hostname}")
+            host_allowed = any(ip_obj in net for net in DEFAULT_ALLOWED_WORKER_NETS)
+    if not host_allowed:
+        raise ValueError(f"Worker host {hostname} is outside allowlisted loopback/mesh networks")
+
+    # Prevent ring_probe_only spoofing: port 8081 is reserved for ce-pod-node-ring
+    if port == 8081 and backend_kind != "ce-pod-node-ring":
+        raise ValueError("Port 8081 is reserved for ce-pod-node-ring and cannot claim another backend_kind")
+
+    host_fmt = f"[{host_lower}]" if ":" in host_lower else host_lower
+    canonical = f"{parsed.scheme}://{host_fmt}:{port}"
+    return canonical, port
 
 QWEN_FLEET_CATALOG: list[dict[str, Any]] = [
     {
@@ -78,19 +235,19 @@ def _http_json(
     timeout: float = 10.0,
 ) -> tuple[int, Any, float]:
     t0 = time.monotonic()
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    data = None if payload is None else _dumps_strict_json(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method=("POST" if data is not None else "GET"))
     try:
         with NO_PROXY.open(req, timeout=timeout) as resp:
             raw = resp.read(2**20 + 1)
             ms = round((time.monotonic() - t0) * 1000.0, 2)
-            return resp.status, json.loads(raw.decode("utf-8")), ms
+            return resp.status, _loads_strict_json(raw), ms
     except urllib.error.HTTPError as err:
         raw = err.read(8192)
         ms = round((time.monotonic() - t0) * 1000.0, 2)
         try:
-            body = json.loads(raw.decode("utf-8")) if raw else {}
+            body = _loads_strict_json(raw) if raw else {}
         except ValueError:
             body = {"raw": raw.decode("utf-8", errors="replace")}
         return err.code, body, ms
@@ -100,9 +257,14 @@ def plan_qwen4_fleet(workers: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute honest local/distributed Qwen4 deployment plan for current healthy laptops."""
     healthy = [w for w in workers if w.get("healthy")]
     count = len(healthy)
-    total_ram_gb = round(sum(float(w.get("ram_gb", 0.0)) for w in healthy), 2)
-    total_cores = sum(int(w.get("cores", 0)) for w in healthy)
-    min_ram_gb = round(min((float(w.get("ram_gb", 0.0)) for w in healthy), default=0.0), 2)
+
+    def _safe_ram(w: dict[str, Any]) -> float:
+        val = float(w.get("ram_gb", 0.0))
+        return val if math.isfinite(val) and val > 0 else 0.0
+
+    total_ram_gb = round(sum(_safe_ram(w) for w in healthy), 2)
+    total_cores = sum(max(0, int(w.get("cores", 0))) for w in healthy)
+    min_ram_gb = round(min((_safe_ram(w) for w in healthy), default=0.0), 2)
 
     recommended = QWEN_FLEET_CATALOG[0]
     for entry in reversed(QWEN_FLEET_CATALOG):
@@ -181,48 +343,115 @@ def probe_local_backends(
 
 
 class ClusterLLMState:
-    """Thread-safe multi-laptop LLM registry with automatic failover routing."""
+    """Thread-safe, fail-closed multi-laptop LLM registry with automatic failover routing."""
 
     def __init__(
         self,
         local_probe_candidates: Optional[list[tuple[str, str, str]]] = None,
-        register_authorizer: Optional[Callable[[dict[str, str]], bool]] = None,
+        register_authorizer: Optional[Callable[..., bool]] = None,
+        register_secret: Optional[str] = None,
+        allowed_worker_ports: Optional[Iterable[int]] = None,
+        allowed_worker_hosts: Optional[Iterable[str]] = None,
     ) -> None:
         self._lock = threading.RLock()
         self._workers: dict[str, dict[str, Any]] = {}
         self._rr_index = 0
         self._local_candidates = local_probe_candidates
-        self._register_authorizer = register_authorizer
+        if register_authorizer is not None:
+            self._register_authorizer: Callable[..., bool] = register_authorizer
+        elif register_secret is not None and register_secret.strip():
+            self._register_authorizer = make_bearer_register_authorizer(register_secret)
+        else:
+            # Fail-closed by default: never allow unauthenticated open worker registration!
+            self._register_authorizer = _deny_register
+        self._allowed_worker_ports = (
+            frozenset(allowed_worker_ports) if allowed_worker_ports is not None else DEFAULT_ALLOWED_WORKER_PORTS
+        )
+        self._allowed_worker_hosts = (
+            frozenset(h.strip().lower() for h in allowed_worker_hosts) if allowed_worker_hosts is not None else None
+        )
         self._requests_served = 0
         self._failovers = 0
 
-    def register_worker(self, payload: dict[str, Any], headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        if self._register_authorizer is not None and not self._register_authorizer(headers or {}):
+    def _authorize_registration(self, headers: dict[str, str], payload: dict[str, Any]) -> bool:
+        try:
+            return bool(self._register_authorizer(headers, payload))
+        except TypeError:
+            # Backward-compatible support for 1-arg authorizer(headers)
+            return bool(self._register_authorizer(headers))
+
+    def register_worker(
+        self,
+        payload: dict[str, Any],
+        headers: Optional[dict[str, str]] = None,
+        *,
+        raw_body: Optional[bytes] = None,
+        request_path: str = "/api/cluster/register",
+    ) -> dict[str, Any]:
+        auth_ctx = dict(payload)
+        if raw_body is not None:
+            auth_ctx["_raw_body"] = raw_body
+        auth_ctx["_method"] = "POST"
+        auth_ctx["_path"] = request_path
+        if not self._authorize_registration(headers or {}, auth_ctx):
             raise PermissionError("Unauthorized worker registration")
-        node_id = str(payload.get("node_id", "")).strip()
-        base_url = str(payload.get("base_url", "")).strip().rstrip("/")
-        parsed = urllib.parse.urlsplit(base_url)
-        if not node_id or len(node_id) > 128 or parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError("Invalid node_id or base_url")
-        ram_gb = float(payload.get("ram_gb", 8.0))
-        cores = int(payload.get("cores", 4))
-        if ram_gb <= 0 or cores <= 0:
-            raise ValueError("ram_gb and cores must be positive")
-        models = payload.get("models") or ["qwen4-4b-q4"]
-        if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
-            raise ValueError("models must be a list of strings")
-        backend_kind = str(payload.get("backend_kind", "llama-server"))
+        node_id_raw = payload.get("node_id", "")
+        if not isinstance(node_id_raw, str):
+            raise ValueError("node_id must be a string")
+        node_id = node_id_raw.strip()
+        if not node_id or len(node_id) > 128 or any(ch.isspace() or ord(ch) < 32 for ch in node_id):
+            raise ValueError("Invalid node_id")
+
+        backend_kind_raw = payload.get("backend_kind", "llama-server")
+        if not isinstance(backend_kind_raw, str) or backend_kind_raw not in ALLOWED_BACKEND_KINDS:
+            raise ValueError(f"Unsupported backend_kind: {backend_kind_raw!r}")
+        backend_kind = backend_kind_raw
+
+        canonical_url, port = validate_worker_base_url(
+            payload.get("base_url", ""),
+            backend_kind=backend_kind,
+            allowed_ports=self._allowed_worker_ports,
+            allowed_hosts=self._allowed_worker_hosts,
+        )
+
+        # Refuse ring_probe_only spoofing
+        is_ring_probe = backend_kind == "ce-pod-node-ring" or port == 8081
+        if is_ring_probe and payload.get("ring_probe_only") is False:
+            raise ValueError("Cannot override ring_probe_only=false for ce-pod-node-ring / port 8081")
+
+        ram_raw = payload.get("ram_gb", 8.0)
+        cores_raw = payload.get("cores", 4)
+        if isinstance(ram_raw, bool) or not isinstance(ram_raw, (int, float)):
+            raise ValueError("ram_gb must be a finite positive number")
+        ram_gb = float(ram_raw)
+        if not math.isfinite(ram_gb) or ram_gb <= 0.0 or ram_gb > 16384.0:
+            raise ValueError("ram_gb must be finite and in (0, 16384]")
+        if isinstance(cores_raw, bool) or not isinstance(cores_raw, int):
+            raise ValueError("cores must be a positive integer")
+        cores = int(cores_raw)
+        if cores <= 0 or cores > 4096:
+            raise ValueError("cores must be in [1, 4096]")
+
+        models = payload.get("models") if "models" in payload else ["qwen4-4b-q4"]
+        if (
+            not isinstance(models, list)
+            or not models
+            or len(models) > 64
+            or not all(isinstance(m, str) and m.strip() and len(m) <= 128 for m in models)
+        ):
+            raise ValueError("models must be a non-empty list of valid model ID strings")
+
         with self._lock:
             if node_id not in self._workers and len(self._workers) >= MAX_WORKERS:
                 raise ValueError("Worker registry full")
             row = {
                 "node_id": node_id,
-                "base_url": base_url,
+                "base_url": canonical_url,
                 "ram_gb": ram_gb,
                 "cores": cores,
-                "models": list(models),
+                "models": [m.strip() for m in models],
                 "backend_kind": backend_kind,
-                "ring_probe_only": backend_kind == "ce-pod-node-ring",
+                "ring_probe_only": is_ring_probe,
                 "last_seen": time.time(),
                 "healthy": True,
                 "consecutive_errors": 0,
@@ -338,24 +567,51 @@ class ClusterLLMState:
         return 503, {"error": f"All LLM workers failed ({attempts} tried): {last_err}"}, "none"
 
 
-def make_handler(state: ClusterLLMState):
+def make_handler(
+    state: ClusterLLMState,
+    allowed_origins: Optional[Iterable[str]] = None,
+):
+    origin_allowlist = frozenset(
+        o.strip().rstrip("/") for o in (allowed_origins or ()) if isinstance(o, str) and o.strip() and o.strip() != "*"
+    )
+
     class BridgeHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _is_origin_allowed(self, origin: str) -> bool:
+            norm = origin.strip().rstrip("/")
+            if norm in origin_allowlist:
+                return True
+            host = (self.headers.get("Host") or "").strip()
+            if host and norm in (f"http://{host}", f"https://{host}"):
+                return True
+            return False
+
         def _send(self, code: int, body: dict[str, Any], extra_headers: Optional[dict[str, str]] = None) -> None:
-            raw = json.dumps(body, sort_keys=True).encode("utf-8")
+            raw = _dumps_strict_json(body, sort_keys=True).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CE-Token, X-CE-Requester")
+            self.send_header("Vary", "Origin")
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin and self._is_origin_allowed(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, Authorization, X-CE-Token, X-CE-Requester, X-CE-Pop-Msg, X-CE-Pop-Sig, X-CE-Register-Token",
+                )
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             for k, v in (extra_headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
 
         def do_OPTIONS(self) -> None:
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin and not self._is_origin_allowed(origin):
+                self._send(403, {"error": "OriginNotAllowed"})
+                return
             self._send(200, {"ok": True})
 
         def do_GET(self) -> None:
@@ -382,6 +638,10 @@ def make_handler(state: ClusterLLMState):
             self._send(404, {"error": "NotFound"})
 
         def do_POST(self) -> None:
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin and not self._is_origin_allowed(origin):
+                self._send(403, {"error": "OriginNotAllowed"})
+                return
             path = urllib.parse.urlsplit(self.path).path
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -393,7 +653,7 @@ def make_handler(state: ClusterLLMState):
                 return
             raw = self.rfile.read(length)
             try:
-                body = json.loads(raw.decode("utf-8")) if raw else {}
+                body = _loads_strict_json(raw) if raw else {}
             except ValueError:
                 self._send(400, {"error": "InvalidJSON"})
                 return
@@ -402,7 +662,12 @@ def make_handler(state: ClusterLLMState):
                 return
             if path == "/api/cluster/register":
                 try:
-                    row = state.register_worker(body, headers=dict(self.headers.items()))
+                    row = state.register_worker(
+                        body,
+                        headers=dict(self.headers.items()),
+                        raw_body=raw,
+                        request_path=self.path,
+                    )
                     self._send(200, {"ok": True, "worker": row})
                 except PermissionError as exc:
                     self._send(403, {"error": str(exc)})
@@ -420,30 +685,59 @@ def make_handler(state: ClusterLLMState):
 
 def start_bridge(
     host: str = "127.0.0.1",
-    port: int = 18950,
+    port: int = DEFAULT_BRIDGE_PORT,
     local_probe_candidates: Optional[list[tuple[str, str, str]]] = None,
-    register_authorizer: Optional[Callable[[dict[str, str]], bool]] = None,
+    register_authorizer: Optional[Callable[..., bool]] = None,
+    register_secret: Optional[str] = None,
+    allowed_origins: Optional[Iterable[str]] = None,
+    allowed_worker_ports: Optional[Iterable[int]] = None,
+    allowed_worker_hosts: Optional[Iterable[str]] = None,
 ) -> tuple[ThreadingHTTPServer, ClusterLLMState]:
     state = ClusterLLMState(
         local_probe_candidates=local_probe_candidates,
         register_authorizer=register_authorizer,
+        register_secret=register_secret,
+        allowed_worker_ports=allowed_worker_ports,
+        allowed_worker_hosts=allowed_worker_hosts,
     )
-    srv = ThreadingHTTPServer((host, port), make_handler(state))
+    srv = ThreadingHTTPServer((host, port), make_handler(state, allowed_origins=allowed_origins))
     return srv, state
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Defab Multi-Laptop Qwen4 / Local-LLM Foreman Bridge")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("CE_LLM_BRIDGE_PORT", "18950")))
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("CE_LLM_BRIDGE_PORT", str(DEFAULT_BRIDGE_PORT))),
+    )
+    parser.add_argument(
+        "--register-secret",
+        default=os.environ.get("CE_LLM_BRIDGE_REGISTER_SECRET", ""),
+        help="Shared secret for Bearer/X-CE-Register-Token auth on /api/cluster/register (fail-closed if unset)",
+    )
+    parser.add_argument(
+        "--allowed-origins",
+        default=os.environ.get("CE_LLM_BRIDGE_ALLOWED_ORIGINS", ""),
+        help="Comma-separated explicit CORS origins (never '*'; same-origin only if unset)",
+    )
     args = parser.parse_args(argv)
-    srv, _ = start_bridge(host=args.host, port=args.port)
+    origins = [o.strip() for o in args.allowed_origins.split(",") if o.strip()]
+    srv, _ = start_bridge(
+        host=args.host,
+        port=args.port,
+        register_secret=args.register_secret or None,
+        allowed_origins=origins,
+    )
     print(
-        json.dumps(
+        _dumps_strict_json(
             {
                 "event": "listening",
                 "service": "defab-foreman-llm-bridge",
                 "url": f"http://{args.host}:{srv.server_address[1]}",
+                "registration_auth": "bearer-secret" if bool(args.register_secret.strip()) else "fail-closed-deny",
+                "allowed_origins": origins,
             }
         ),
         flush=True,

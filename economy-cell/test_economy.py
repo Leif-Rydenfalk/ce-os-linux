@@ -291,14 +291,15 @@ class TestComputeEconomyLedgerHardened(unittest.TestCase):
                         NO_PROXY.open(req_case, timeout=10)
                     self.assertEqual(ctx.exception.code, 409, f"Hex-case replay bypassed cache!")
 
-                # Corrupted pop-replay.json MUST fail closed (never silently ignore)!
+                # Corrupted pop-replay.json (invalid JSON, NaN, Infinity, boolean) MUST fail closed!
                 from ledger import PopReplayCache
-                bad_cache_file = root / "bad-replay.json"
-                bad_cache_file.write_text("{corrupt json", encoding="utf-8")
-                bad_cache = PopReplayCache(cache_path=bad_cache_file)
-                with self.assertRaises(LedgerError) as ctx_c:
-                    bad_cache.check_and_consume(admin.node_id, pop_r)
-                self.assertEqual(ctx_c.exception.code, "CorruptedReplayCache")
+                for payload in ("{corrupt json", '{"abc": NaN}', '{"abc": Infinity}', '{"abc": true}', '{"abc": -1}'):
+                    bad_cache_file = root / "bad-replay.json"
+                    bad_cache_file.write_text(payload, encoding="utf-8")
+                    bad_cache = PopReplayCache(cache_path=bad_cache_file)
+                    with self.assertRaises(LedgerError) as ctx_c:
+                        bad_cache.check_and_consume(admin.node_id, pop_r)
+                    self.assertEqual(ctx_c.exception.code, "CorruptedReplayCache", f"Failed on {payload}")
 
                 # Malformed non-dict receipt returns 400 cleanly (never crashes!)
                 status_bad, _ = _http_call(
@@ -380,6 +381,14 @@ class TestComputeEconomyLedgerHardened(unittest.TestCase):
             jp.write_text("\n".join(tampered_lines) + "\n")
             res_tamper = running.verify_integrity()
             self.assertFalse(res_tamper["ok"], "Running ledger failed to detect in-place disk tamper of row 1!")
+
+            # Non-dict JSON row (`[]`) in journal MUST raise LedgerError("CorruptedJournal"), never AttributeError!
+            bad_lines = list(lines)
+            bad_lines[0] = "[]"
+            jp.write_text("\n".join(bad_lines) + "\n")
+            with self.assertRaises(LedgerError) as ctx_nondict:
+                ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            self.assertEqual(ctx_nondict.exception.code, "CorruptedJournal")
 
 
 if __name__ == "__main__":

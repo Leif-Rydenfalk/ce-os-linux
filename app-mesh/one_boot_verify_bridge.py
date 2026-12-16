@@ -20,7 +20,8 @@ def run_preflash_strict(
         raise FileNotFoundError(f"Release manifest not found: {manifest_path}")
     script = Path(__file__).resolve().parent.parent / "usb-deploy/one-boot-verify.py"
     spec = importlib.util.spec_from_file_location("one_boot_verify", script)
-    assert spec and spec.loader
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load one-boot-verify module from {script}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.verify_preflash(

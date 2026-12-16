@@ -4,7 +4,7 @@ Prepared by `ce-os-usbc-neon` (`work.queue` `w5` + scrutiny rework `w8`) in coor
 
 ## 1. Wiring (`usb-deploy/install-defab-stack.sh`)
 - Wired into `iso/build-ce-os-iso.sh`, `installer/ce-install.sh`, and `laptop/flash-raw-laptop.sh`.
-- Installs Build 13 systemd user drop-ins (`defab-inference.service.d/ordering.conf`, `xfconfd.service.d/xdg-env.conf`) and `ce-economy-ledger.service` (capability-gated `economy-cell/server.py` on loopback `127.0.0.1:18940`), supporting both `--root <staging-rootfs>` for image builds and live laptop sessions.
+- Installs Build 13 systemd user drop-ins (`defab-inference.service.d/ordering.conf`, `xfconfd.service.d/xdg-env.conf`) and `ce-economy-ledger.service` (capability-gated `economy-cell/server.py` on loopback `127.0.0.1:18945`), supporting both `--root <staging-rootfs>` for image builds and live laptop sessions.
 
 ## 2. Pre-Flash & Trial Verifier (`usb-deploy/one-boot-verify.py`)
 - Verifies all 5 `*.squashfs` layers, `grub.cfg`, `vmlinuz` SHA-256 (fail-closed when missing or mismatched), optional `initrd.img`, zero leaked keys, and honestly surfaces `manifest_desktop_boot_verified` / `manifest_production_ready` (with `--require-production-ready` strict mode).

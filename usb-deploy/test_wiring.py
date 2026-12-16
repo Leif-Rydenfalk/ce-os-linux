@@ -161,6 +161,16 @@ class TestDefabWiring(unittest.TestCase):
             man2.write_text(json.dumps({"inputs": {**inputs, "initrd.img": ""}}))
             res_b = obv.verify_preflash(rd, man2, vmlinuz_path=kern)
             self.assertFalse(res_b["safe_to_flash"], f"Empty initrd digest passed: {res_b}")
+            # Case C: malformed/uppercase `checked initrd.img` in manifest["verified"] -> MUST fail closed!
+            for bad_line in (
+                f"checked initrd.img 123 {'A'*64}",
+                "checked initrd.img 123 not-a-hex-hash",
+                "checked initrd.img badsize " + "a" * 64,
+            ):
+                man3 = rd / "m3.json"
+                man3.write_text(json.dumps({"inputs": inputs, "verified": [bad_line]}))
+                res_c = obv.verify_preflash(rd, man3, vmlinuz_path=kern)
+                self.assertFalse(res_c["safe_to_flash"], f"Malformed verified line passed: {bad_line} -> {res_c}")
 
 
 if __name__ == "__main__":

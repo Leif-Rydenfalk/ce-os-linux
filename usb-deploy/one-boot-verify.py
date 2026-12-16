@@ -43,15 +43,29 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def parse_verified_digests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def inspect_verified_lines(manifest: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Parse `manifest["verified"]` lines and report malformed/uppercase `checked ...` lines."""
     out: dict[str, dict[str, Any]] = {}
-    for line in manifest.get("verified", []):
+    errors: list[str] = []
+    verified = manifest.get("verified", [])
+    if not isinstance(verified, list):
+        return out, ["manifest['verified'] must be a list"]
+    for idx, line in enumerate(verified):
         if not isinstance(line, str):
+            errors.append(f"manifest['verified'][{idx}] is not a string")
             continue
-        m = VERIFIED_LINE_RE.match(line.strip())
+        stripped = line.strip()
+        m = VERIFIED_LINE_RE.match(stripped)
         if m:
             out[m.group(1)] = {"bytes": int(m.group(2)), "sha256": m.group(3)}
-    return out
+        elif stripped.lower().startswith("checked ") or "initrd" in stripped.lower() or "vmlinuz" in stripped.lower():
+            errors.append(f"Malformed/non-canonical verified digest line in manifest: {stripped!r}")
+    return out, errors
+
+
+def parse_verified_digests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    digests, _ = inspect_verified_lines(manifest)
+    return digests
 
 
 def verify_preflash(
@@ -64,9 +78,9 @@ def verify_preflash(
     """Verify squashfs layers, vmlinuz, grub.cfg, optional initrd & secret hygiene."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     inputs: dict[str, str] = manifest.get("inputs", {})
-    verified_digests = parse_verified_digests(manifest)
+    verified_digests, verified_errors = inspect_verified_lines(manifest)
     checked: list[dict[str, Any]] = []
-    failures: list[str] = []
+    failures: list[str] = list(verified_errors)
 
     # 1. Verify all 5 squashfs layers
     squashfs_entries = {k: v for k, v in inputs.items() if k.endswith(".squashfs")}
@@ -118,7 +132,11 @@ def verify_preflash(
 
     # 4. Verify initrd: MANDATORY whenever declared in manifest (inputs OR verified) or present/supplied
     initrd_in_inputs = inputs.get("initrd.img")
-    expected_initrd = initrd_in_inputs or verified_digests.get("initrd.img", {}).get("sha256")
+    if initrd_in_inputs is not None and (not isinstance(initrd_in_inputs, str) or not HEX64_RE.fullmatch(initrd_in_inputs)):
+        failures.append(f"Malformed/non-canonical initrd.img SHA-256 in manifest inputs: {initrd_in_inputs!r}")
+        expected_initrd = None
+    else:
+        expected_initrd = initrd_in_inputs or verified_digests.get("initrd.img", {}).get("sha256")
     if expected_initrd or "initrd.img" in inputs or initrd_path is not None or (release_dir / "initrd.img").is_file():
         init_f = initrd_path if initrd_path is not None else (release_dir / "initrd.img")
         if not expected_initrd:
