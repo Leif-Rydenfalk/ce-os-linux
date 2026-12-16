@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin
+[meta]
+id = "nordic-mono"
+name = "Nordic Mono"
+tagline = "Ultra-crisp Scandinavian monochrome engineering workstation with left vertical rail"
+author = "neon"
+version = "1.0.0"
+target_hardware = "Engineering Workstations / Ultrawide & Retina Displays"
+description = "Minimalist Dieter Rams / Scandinavian architectural monochrome Wayland shell with a slim left vertical rail, crisp 1px hairlines, and zero visual noise."
+
+[compositor]
+backend = "niri"
+tiling_mode = "scrollable-strip"
+focus_follows_mouse = true
+workspaces = ["01", "02", "03", "04"]
+
+[layout]
+chrome_style = "left-rail"
+bar_height_px = 0
+dock_enabled = false
+dock_height_px = 0
+rail_width_px = 72
+outer_gap_px = 10
+inner_gap_px = 10
+corner_radius_px = 4
+border_width_px = 1
+shadow_radius_px = 4
+shadow_opacity = 0.10
+blur_radius_px = 0
+surface_opacity = 1.0
+
+[palette]
+wallpaper_top = "#ECECE8"
+wallpaper_bottom = "#E4E4DF"
+wallpaper_accent = "#1D4ED8"
+wallpaper_pattern = "nordic-grid"
+surface = "#F7F7F5"
+surface_elevated = "#FFFFFF"
+surface_glass = "#F7F7F5FF"
+text_primary = "#111214"
+text_secondary = "#3F4248"
+text_muted = "#6B7078"
+accent_primary = "#1D4ED8"
+accent_secondary = "#111214"
+border_active = "#111214"
+border_inactive = "#C9C9C3"
+status_ok = "#15803D"
+status_warn = "#B45309"
+status_danger = "#B91C1C"
+
+[typography]
+display_font = "Geist"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 13
+title_weight = 500
+letter_spacing = 0.6
+
+[animation]
+enabled = true
+duration_ms = 120
+curve = "snappy"
+spring_damping = 0.98
+spring_stiffness = 600.0
+
+[widgets]
+bar_left = ["workspaces-vertical", "sovereign-hash"]
+bar_center = ["mesh-pulse"]
+bar_right = ["cap-lock", "ceiling-meter", "clock-vertical"]
+hud_cards = ["mesh-topology", "active-cells"]
+launcher_style = "command-palette"
+show_mpesa_yield = false
+show_thermal_probes = false
+touch_target_min_px = 36

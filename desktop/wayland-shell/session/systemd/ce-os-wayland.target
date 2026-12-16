@@ -1,0 +1,7 @@
+# [neon] author: neon
+# Graphical Wayland session target for ce-os (replaces XFCE session target)
+[Unit]
+Description=ce-os Native Wayland Graphical Session Target [neon]
+BindsTo=graphical-session.target
+Wants=ce-os-shell.service
+After=graphical-session-pre.target

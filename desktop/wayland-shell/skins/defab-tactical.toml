@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin
+[meta]
+id = "defab-tactical"
+name = "DeFab Tactical"
+tagline = "Factory & field diagnostics OS with live telemetry HUD, thermal ceilings & hardware probe bar"
+author = "neon"
+version = "1.0.0"
+target_hardware = "DeFab Test Benches / Industrial Edge Nodes / Factory Terminals"
+description = "High-signal diagnostic Wayland shell built for DeFab hardware test benches and field recovery, featuring live thermal/power ceiling gauges, hardware probe telemetry, and instant capability-audited controls."
+
+[compositor]
+backend = "niri"
+tiling_mode = "scrollable-strip"
+focus_follows_mouse = true
+workspaces = ["DIAG", "PROBES", "MESH", "FLASH"]
+
+[layout]
+chrome_style = "minimal-hud"
+bar_height_px = 34
+dock_enabled = true
+dock_height_px = 42
+rail_width_px = 0
+outer_gap_px = 8
+inner_gap_px = 8
+corner_radius_px = 6
+border_width_px = 1
+shadow_radius_px = 8
+shadow_opacity = 0.35
+blur_radius_px = 6
+surface_opacity = 0.94
+
+[palette]
+wallpaper_top = "#080D0A"
+wallpaper_bottom = "#0E1611"
+wallpaper_accent = "#22C55E"
+wallpaper_pattern = "tactical-matrix"
+surface = "#101914"
+surface_elevated = "#16241C"
+surface_glass = "#101914F0"
+text_primary = "#E6F4EA"
+text_secondary = "#A3C2AE"
+text_muted = "#63806D"
+accent_primary = "#22C55E"
+accent_secondary = "#F59E0B"
+border_active = "#22C55E"
+border_inactive = "#24382B"
+status_ok = "#22C55E"
+status_warn = "#F59E0B"
+status_danger = "#EF4444"
+
+[typography]
+display_font = "Michroma"
+ui_font = "JetBrains Mono"
+mono_font = "JetBrains Mono"
+base_size_px = 13
+title_weight = 600
+letter_spacing = 0.8
+
+[animation]
+enabled = false
+duration_ms = 0
+curve = "linear"
+spring_damping = 1.0
+spring_stiffness = 1000.0
+
+[widgets]
+bar_left = ["tactical-node", "workspaces", "pqc-attest"]
+bar_center = ["thermal-power-hud"]
+bar_right = ["hw-probe-bar", "ceiling-lock", "clock-utc"]
+hud_cards = ["thermal-probes", "compute-ceiling", "mesh-topology"]
+launcher_style = "tactical-drawer"
+show_mpesa_yield = false
+show_thermal_probes = true
+touch_target_min_px = 42

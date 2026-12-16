@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin (Electronics Shop / Refurbisher Edition)
+[meta]
+id = "shop-host"
+name = "Shop Host"
+tagline = "Electronics shop & refurbisher OS — live hosted ce://moms-shop, shelf cluster & 1-click customer handoff"
+author = "neon"
+version = "1.0.0"
+target_hardware = "Refurbished Shelf Laptops / Retail Shop Clusters (50-Laptop Rack)"
+description = "Purpose-built retail electronics shop Wayland OS skin: turns every shelf laptop into a live ce-scale node hosting ce://moms-shop with free AI assistant and 1-click Customer Bought This Laptop clean handoff."
+
+[compositor]
+backend = "cosmic-comp"
+tiling_mode = "auto-tile"
+focus_follows_mouse = false
+workspaces = ["Shop", "Cluster", "AI", "Handoff"]
+
+[layout]
+chrome_style = "bottom-dock"
+bar_height_px = 40
+dock_enabled = true
+dock_height_px = 64
+rail_width_px = 0
+outer_gap_px = 14
+inner_gap_px = 12
+corner_radius_px = 16
+border_width_px = 2
+shadow_radius_px = 14
+shadow_opacity = 0.28
+blur_radius_px = 12
+surface_opacity = 0.95
+
+[palette]
+wallpaper_top = "#0F1B24"
+wallpaper_bottom = "#162A36"
+wallpaper_accent = "#10B981"
+wallpaper_pattern = "shop-commerce"
+surface = "#13232E"
+surface_elevated = "#1B3140"
+surface_glass = "#13232EF0"
+text_primary = "#F3FAF7"
+text_secondary = "#B8D4C9"
+text_muted = "#799B90"
+accent_primary = "#10B981"
+accent_secondary = "#F59E0B"
+border_active = "#10B981"
+border_inactive = "#294657"
+status_ok = "#10B981"
+status_warn = "#F59E0B"
+status_danger = "#F43F5E"
+
+[typography]
+display_font = "Michroma"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 15
+title_weight = 700
+letter_spacing = 0.3
+
+[animation]
+enabled = true
+duration_ms = 190
+curve = "ease-out-expo"
+spring_damping = 0.88
+spring_stiffness = 400.0
+
+[widgets]
+bar_left = ["shop-url-pill", "shelf-cluster-count"]
+bar_center = ["free-ai-assistant-btn"]
+bar_right = ["customer-handoff-btn", "clock"]
+hud_cards = ["shop-storefront", "shelf-cluster", "customer-handoff"]
+launcher_style = "touch-grid"
+show_mpesa_yield = true
+show_thermal_probes = false
+touch_target_min_px = 52

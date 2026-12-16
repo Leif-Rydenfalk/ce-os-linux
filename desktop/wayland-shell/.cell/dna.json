@@ -1,0 +1,56 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ce.os.shell@0.1.0",
+  "name": "ce.os.shell",
+  "version": "0.1.0",
+  "author": "neon",
+  "runtime": "rust-native",
+  "entrypoint": "ce-os-shell",
+  "zero_touch_upstream": true,
+  "backward_compatible_cell_toml": true,
+  "capabilities": [
+    "ce.os.shell",
+    "os.skin",
+    "os.ceiling",
+    "os.install",
+    "ce.design.tokens"
+  ],
+  "ops": [
+    {
+      "name": "skin_set",
+      "capability": "ce.os.shell",
+      "summary": "Hot-switch the declarative Wayland OS skin without restarting the compositor (foreman-observatory default + 6 skins).",
+      "needs_scope": "os.skin"
+    },
+    {
+      "name": "ceiling_set",
+      "capability": "ce.os.shell",
+      "summary": "Update sovereign Owner Ceiling & Compute Worker Guard parameters or 1-click work pause/drain via Ed25519 ce-cap.",
+      "needs_scope": "os.ceiling"
+    },
+    {
+      "name": "hud_snapshot",
+      "capability": "ce.os.shell",
+      "summary": "Collect live Dark Observatory HUD telemetry: local/mesh specs via ce-gpu-fabric, ce://market apps, and split work FOR You vs ON Your Machines.",
+      "needs_scope": "ce.os.shell:hud"
+    },
+    {
+      "name": "install_market_cell",
+      "capability": "ce.os.shell",
+      "summary": "1-click Ed25519 ce-cap verified .cell installation from emergent ce://market discovery.",
+      "needs_scope": "os.install"
+    },
+    {
+      "name": "tokens_export",
+      "capability": "ce.design.tokens",
+      "summary": "Export canonical Dark Observatory token contract (tokens/ce-os-observatory.json) synced with https://design.ce-net.com/v1/tokens.css.",
+      "needs_scope": "ce.design.tokens:read"
+    },
+    {
+      "name": "render_preview",
+      "capability": "ce.os.shell",
+      "summary": "Render a 1280x720 RGBA PNG desktop preview for any installed declarative OS skin.",
+      "needs_scope": "ce.os.shell:render_preview"
+    }
+  ]
+}

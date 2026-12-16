@@ -1,0 +1,33 @@
+# [neon] ce-gpu-fabric: ce-os Kernel GPU Driver Abstraction & One-Device Work Dispatcher
+# author: neon
+
+[package]
+name = "ce-gpu-fabric"
+version = "0.1.0"
+edition = "2021"
+authors = ["neon <neon@ce-net.local>"]
+description = "[neon] ce-os kernel-level multi-vendor GPU fabric (nvdriver/NVIDIA + amdgpu/ROCm + Apple Metal) and capability-gated One-Device work dispatcher"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "ce_gpu_fabric"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-gpu-fabric"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

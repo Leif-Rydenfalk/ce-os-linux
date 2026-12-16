@@ -1,0 +1,78 @@
+# [neon] author: neon — Canonical CE-Net Dark Observatory Wayland OS skin
+# Canonical token spec: https://design.ce-net.com/v1/tokens.css
+# Synced via tokens/ce-os-observatory.json across wayland-shell, ce-orch-craft,
+# launchpad, work-show, live-shop, and CE Browser.
+
+[meta]
+id = "foreman-observatory"
+name = "Foreman Observatory"
+tagline = "Canonical CE-Net Dark Observatory HUD — Twinton Amber telemetry, 3px square corners & live mesh command"
+author = "neon"
+version = "1.0.0"
+target_hardware = "All CE-OS Workstations / Laptops / Datacenter Consoles"
+description = "Unified CE-Net / Foreman / Digital-Twin Dark Observatory desktop shell using the exact design.ce-net.com/v1/tokens.css specification: #070807 ground, #0d0f0d surface, #141614 well, #f5a524 Twinton Amber accent, #9bd16b live telemetry green, Michroma/Geist/JetBrains Mono typography, 64px left rail, 3px square corners, and live hardware, ce://market, and split mesh work HUD."
+
+[compositor]
+backend = "niri"
+tiling_mode = "scrollable-strip"
+focus_follows_mouse = false
+workspaces = ["Observatory", "Market", "Work", "Nodes"]
+
+[layout]
+chrome_style = "left-rail"
+bar_height_px = 38
+dock_enabled = false
+dock_height_px = 0
+rail_width_px = 64
+outer_gap_px = 8
+inner_gap_px = 8
+corner_radius_px = 3
+border_width_px = 1
+shadow_radius_px = 0
+shadow_opacity = 0.0
+blur_radius_px = 10
+surface_opacity = 0.78
+
+[palette]
+wallpaper_top = "#070807"
+wallpaper_bottom = "#070807"
+wallpaper_accent = "#F5A524"
+wallpaper_pattern = "observatory-grid"
+surface = "#0D0F0D"
+surface_elevated = "#141614"
+surface_glass = "#0A0C0AC7"
+text_primary = "#F2F3EF"
+text_secondary = "#8A8F87"
+text_muted = "#5D625B"
+accent_primary = "#F5A524"
+accent_secondary = "#FFC35A"
+border_active = "#F5A524"
+border_inactive = "#FFFFFF1A"
+status_ok = "#9BD16B"
+status_warn = "#FFC35A"
+status_danger = "#EF4444"
+
+[typography]
+display_font = "Michroma"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 13
+title_weight = 400
+letter_spacing = 0.12
+
+[animation]
+enabled = true
+duration_ms = 150
+curve = "cubic-bezier(.2,.7,.1,1)"
+spring_damping = 1.0
+spring_stiffness = 600.0
+
+[widgets]
+bar_left = ["ce-brand", "observatory-crumb", "workspaces"]
+bar_center = ["hardware-gpu-fabric", "gameguard-pill"]
+bar_right = ["ce-market-btn", "work-split-badge", "clock-utc"]
+hud_cards = ["local-mesh-specs", "ce-market-browser", "work-for-you", "work-on-machines"]
+launcher_style = "observatory-rail"
+show_mpesa_yield = false
+show_thermal_probes = true
+touch_target_min_px = 44

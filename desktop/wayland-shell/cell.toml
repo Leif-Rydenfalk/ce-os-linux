@@ -1,0 +1,26 @@
+# [neon] author: neon — Native Rust cell manifest for ce-os-shell (dual-interop with .cell/dna.json)
+[cell]
+api = "ce.os.shell"
+name = "ce-os-shell"
+kind = "service"
+crate = "ce-os-shell"
+args = ["daemon"]
+owner = "neon"
+depends_on = ["net.scale", "ce.door"]
+
+[launch]
+health = "HealthOp"
+start_timeout_ms = 5000
+restart_backoff_ms = [1000, 60000]
+
+[limits]
+disk_bytes = "128M"
+
+[stamp]
+id = "cell:ce.os.shell"
+kind = "cell"
+path = "desktop/wayland-shell/cell.toml"
+version = "0.1.0"
+access = "internal"
+owner = "neon"
+source_of_truth = "ce-os-linux/desktop/wayland-shell"

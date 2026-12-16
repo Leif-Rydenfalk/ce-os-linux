@@ -1,0 +1,169 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ce.gpu-fabric@0.1.0",
+  "name": "ce.gpu-fabric",
+  "version": "0.1.0",
+  "author": "neon",
+  "runtime": "rust",
+  "entrypoint": "ce-gpu-fabric",
+  "source_dir": "kernel/ce-gpu-fabric",
+  "zero_touch_upstream": true,
+  "backward_compatible_cell_toml": true,
+  "reproduction": {
+    "primary_mode": "native",
+    "build_command": "cargo build --release",
+    "test_command": "cargo test",
+    "docker_present": false
+  },
+  "capabilities": [
+    "gpu.fabric:list",
+    "gpu.fabric:lease",
+    "gpu.fabric:dispatch",
+    "gpu.fabric:admin"
+  ],
+  "ops": [
+    {
+      "name": "ListDevices",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Discover local and federated ce-net GPUs (nvdriver, nvidia, amdgpu/amdkfd, Apple Metal) as one SSI pool.",
+      "params": [
+        { "name": "include_peers", "type": "bool" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/ListDevices",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "ListDevices",
+      "needs_scope": "gpu.fabric:list"
+    },
+    {
+      "name": "AcquireLease",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Acquire an Ed25519 ce-cap gated GPU lease with placement filtering and host owner-ceiling enforcement.",
+      "params": [
+        { "name": "payload", "type": "object" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/AcquireLease",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "AcquireLease",
+      "needs_scope": "gpu.fabric:lease"
+    },
+    {
+      "name": "DispatchKernel",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Dispatch a capability-gated, digest-pinned compute workload to a local or remote GPU peer over ce-vgpu-v1.",
+      "params": [
+        { "name": "payload", "type": "object" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/DispatchKernel",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "DispatchKernel",
+      "needs_scope": "gpu.fabric:dispatch"
+    },
+    {
+      "name": "ReleaseLease",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Release an active GPU lease (Ed25519 ce-cap authenticated), preempt in-flight kernels via SIGKILL, and reclaim VRAM immediately.",
+      "params": [
+        { "name": "lease_id", "type": "string" },
+        { "name": "capability", "type": "object" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/ReleaseLease",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "ReleaseLease",
+      "needs_scope": "gpu.fabric:lease"
+    },
+    {
+      "name": "CheckpointShard",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Snapshot an active shard's KV-cache / model layer state and optionally preempt its GPU lease for lossless failover.",
+      "params": [
+        { "name": "payload", "type": "object" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/CheckpointShard",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "CheckpointShard",
+      "needs_scope": "gpu.fabric:lease"
+    },
+    {
+      "name": "RerouteShard",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Migrate a checkpointed shard with verified KV-cache state onto a standby GPU peer.",
+      "params": [
+        { "name": "payload", "type": "object" }
+      ],
+      "http_method": "POST",
+      "http_path": "/ops/RerouteShard",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "RerouteShard",
+      "needs_scope": "gpu.fabric:lease"
+    },
+    {
+      "name": "ExportCeMount",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Export unified virtual GPU pool topology in ce-mount JSON format.",
+      "params": [],
+      "http_method": "GET",
+      "http_path": "/ops/ExportCeMount",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "ExportCeMount",
+      "needs_scope": "gpu.fabric:list"
+    },
+    {
+      "name": "Status",
+      "capability": "ce.gpu-fabric",
+      "summary": "[neon] Return sovereign daemon status, active leases, owner ceilings, and peer connectivity.",
+      "params": [],
+      "http_method": "GET",
+      "http_path": "/ops/Status",
+      "source_file": "src/cell_bridge.rs",
+      "symbol": "Status",
+      "needs_scope": "gpu.fabric:list"
+    }
+  ],
+  "apis": [
+    "ce-vgpu-v1",
+    "ce-wire",
+    "ce-dotcell",
+    "ce-mount"
+  ],
+  "mesh_primitives": [
+    "mesh.auth@1",
+    "mesh.discover@1",
+    "mesh.route@1",
+    "mesh.session@1"
+  ],
+  "requirements": {
+    "min_cpus": 1,
+    "min_ram_mb": 32,
+    "gpu_required": false,
+    "targets": {
+      "platforms": ["linux", "macos"],
+      "arches": ["x86_64", "arm64"]
+    }
+  },
+  "resource_dna": {
+    "schema": "ce-dot/resource-dna@1",
+    "tier": "system_daemon",
+    "budget": {
+      "slice": "ce-cells.slice",
+      "cpu_weight": 100,
+      "io_weight": 80,
+      "memory_low_mb": 16,
+      "memory_max_mb": 256,
+      "oom_score_adjust": -200
+    },
+    "placement": {
+      "allowed_node_roles": ["ops", "desktop", "laptop", "workstation", "gpu", "llm"]
+    }
+  },
+  "auth": {
+    "multi_tenant": true,
+    "default_deny": true,
+    "schemes": ["ce-cap-v1", "ce-dot-v1"],
+    "state_isolation": "cgroups-v2-per-lease"
+  }
+}

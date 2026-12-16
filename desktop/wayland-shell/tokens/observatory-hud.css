@@ -1,0 +1,252 @@
+/* [neon] author: neon
+   CE-Net Dark Observatory Shared Live HUD Stylesheet
+   Canonical token source: https://design.ce-net.com/v1/tokens.css
+   Mirrored JSON contract: tokens/ce-os-observatory.json
+   Shared across wayland-shell, ce-orch-craft (CE Orchestrator), launchpad,
+   work-show Observatory, live-shop ce://market, and CE Browser.
+   Rules: #070807 ground, #0d0f0d surface, #141614 well, #f5a524 Twinton Amber,
+   #9bd16b live telemetry green, Michroma/Geist/JetBrains Mono, 3px corners,
+   8px amber corner ticks on featured card, zero gradients, zero round pills. */
+
+.ce-obs-hud {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 1.5rem;
+  font-family: var(--sans, Geist, Inter, system-ui, sans-serif);
+  color: var(--ink, #f2f3ef);
+}
+
+.ce-obs-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  background: var(--panel, rgba(10, 12, 10, 0.78));
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  border-radius: var(--r, 3px);
+  backdrop-filter: var(--blur, blur(10px));
+}
+
+.ce-obs-title {
+  font: 400 13px/1.2 var(--disp, Michroma, Orbitron, system-ui, sans-serif);
+  letter-spacing: var(--track-disp, 0.06em);
+  text-transform: uppercase;
+  color: var(--ink, #f2f3ef);
+}
+
+.ce-obs-title .acc {
+  color: var(--acc, #f5a524);
+}
+
+.ce-obs-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: 500 10.5px var(--mono, "JetBrains Mono", ui-monospace, monospace);
+}
+
+.ce-obs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: var(--r-pill, 2px);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  background: var(--well, #141614);
+  color: var(--ink-2, #8a8f87);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-obs-pill.live {
+  color: var(--live, #9bd16b);
+  border-color: color-mix(in srgb, var(--live, #9bd16b) 40%, var(--line, rgba(255,255,255,.1)));
+}
+
+.ce-obs-pill.acc {
+  color: var(--acc, #f5a524);
+  border-color: color-mix(in srgb, var(--acc, #f5a524) 45%, var(--line, rgba(255,255,255,.1)));
+}
+
+.ce-obs-pill.bad {
+  color: var(--bad, #ef4444);
+  border-color: color-mix(in srgb, var(--bad, #ef4444) 45%, var(--line, rgba(255,255,255,.1)));
+}
+
+.ce-obs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--acc, #f5a524);
+  flex: none;
+}
+
+.ce-obs-dot.live { background: var(--live, #9bd16b); }
+.ce-obs-dot.bad { background: var(--bad, #ef4444); }
+
+.ce-obs-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 8px;
+}
+
+.ce-obs-card {
+  position: relative;
+  background: var(--surface, #0d0f0d);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  border-radius: var(--r, 3px);
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.ce-obs-card.featured::before,
+.ce-obs-card.featured::after {
+  content: "";
+  position: absolute;
+  width: var(--tick, 8px);
+  height: var(--tick, 8px);
+  border: 1px solid var(--acc, #f5a524);
+  pointer-events: none;
+}
+.ce-obs-card.featured::before { left: -1px; top: -1px; border-right: 0; border-bottom: 0; }
+.ce-obs-card.featured::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; }
+
+.ce-obs-specs { grid-column: span 12; }
+.ce-obs-market { grid-column: span 5; }
+.ce-obs-work { grid-column: span 7; }
+
+@media (max-width: 960px) {
+  .ce-obs-market, .ce-obs-work { grid-column: span 12; }
+}
+
+.ce-obs-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  font: 500 9.5px var(--sans, Geist, sans-serif);
+  letter-spacing: var(--track-label, 0.12em);
+  text-transform: uppercase;
+  color: var(--ink-2, #8a8f87);
+}
+
+.ce-obs-specs-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 6px;
+}
+
+.ce-obs-well {
+  background: var(--well, #141614);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  border-radius: var(--r-sm, 2px);
+  padding: 7px 9px;
+}
+
+.ce-obs-k {
+  font: 500 9.5px var(--sans, Geist, sans-serif);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-2, #8a8f87);
+}
+
+.ce-obs-v {
+  margin-top: 4px;
+  font: 500 13px/1.2 var(--mono, "JetBrains Mono", monospace);
+  color: var(--ink, #f2f3ef);
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-obs-v.acc { color: var(--acc, #f5a524); }
+.ce-obs-v.live { color: var(--live, #9bd16b); }
+
+.ce-obs-sub {
+  margin-top: 3px;
+  font: 400 10px var(--mono, "JetBrains Mono", monospace);
+  color: var(--ink-3, #5d625b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ce-obs-bar {
+  height: 4px;
+  margin-top: 6px;
+  background: var(--raise, #1c1f1c);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ce-obs-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--acc, #f5a524);
+}
+.ce-obs-bar.live > span { background: var(--live, #9bd16b); }
+
+.ce-obs-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 700px) {
+  .ce-obs-split { grid-template-columns: 1fr; }
+}
+
+.ce-obs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ce-obs-row {
+  background: var(--well, #141614);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.10));
+  border-radius: var(--r-sm, 2px);
+  padding: 6px 8px;
+  font: 400 10.5px/1.35 var(--mono, "JetBrains Mono", monospace);
+}
+
+.ce-obs-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ce-obs-uri {
+  color: var(--acc, #f5a524);
+  font-weight: 500;
+}
+
+.ce-obs-btn {
+  font: 600 9.5px var(--mono, "JetBrains Mono", monospace);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: var(--r-sm, 2px);
+  border: 1px solid var(--acc, #f5a524);
+  background: var(--acc-soft, rgba(245, 165, 36, 0.14));
+  color: var(--acc, #f5a524);
+  cursor: pointer;
+}
+
+.ce-obs-btn:hover {
+  background: var(--acc, #f5a524);
+  color: var(--acc-ink, #130d00);
+}
+
+.ce-obs-gh {
+  color: var(--ink-2, #8a8f87);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--line-2, rgba(255,255,255,0.14));
+}
+.ce-obs-gh:hover { color: var(--ink, #f2f3ef); }

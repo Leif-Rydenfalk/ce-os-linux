@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin
+[meta]
+id = "nairobi-solar"
+name = "Nairobi Solar"
+tagline = "Sunlight-readable Kenya laptop OS with M-Pesa compute yield strip & touch-first launcher"
+author = "neon"
+version = "1.0.0"
+target_hardware = "Field Laptops / Touchbooks / Outdoor Daylight Displays"
+description = "High-contrast warm daylight Wayland shell built for outdoor readability in Nairobi, featuring a bottom M-Pesa compute-yield strip, owner-ceiling AC guard, and big touch-friendly ce:// launcher tiles."
+
+[compositor]
+backend = "cosmic-comp"
+tiling_mode = "auto-tile"
+focus_follows_mouse = false
+workspaces = ["Home", "Yield", "Apps", "Mesh"]
+
+[layout]
+chrome_style = "bottom-dock"
+bar_height_px = 38
+dock_enabled = true
+dock_height_px = 68
+rail_width_px = 0
+outer_gap_px = 16
+inner_gap_px = 14
+corner_radius_px = 18
+border_width_px = 2
+shadow_radius_px = 14
+shadow_opacity = 0.22
+blur_radius_px = 8
+surface_opacity = 0.96
+
+[palette]
+wallpaper_top = "#FBF5E9"
+wallpaper_bottom = "#F3E5CE"
+wallpaper_accent = "#D95D24"
+wallpaper_pattern = "solar-horizon"
+surface = "#FFFDF9"
+surface_elevated = "#F7EFE1"
+surface_glass = "#FFFDF9F2"
+text_primary = "#1C140E"
+text_secondary = "#4B3B2F"
+text_muted = "#7D6857"
+accent_primary = "#D95D24"
+accent_secondary = "#0E7C52"
+border_active = "#D95D24"
+border_inactive = "#DECBB0"
+status_ok = "#0E7C52"
+status_warn = "#B45309"
+status_danger = "#BE123C"
+
+[typography]
+display_font = "Michroma"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 16
+title_weight = 700
+letter_spacing = 0.2
+
+[animation]
+enabled = true
+duration_ms = 180
+curve = "ease-out-expo"
+spring_damping = 0.90
+spring_stiffness = 420.0
+
+[widgets]
+bar_left = ["mpesa-yield-strip", "ceiling-guard"]
+bar_center = ["touch-launcher-btn", "workspaces"]
+bar_right = ["solar-battery", "mesh-peers", "clock"]
+hud_cards = ["mpesa-yield", "compute-ceiling", "mesh-topology"]
+launcher_style = "touch-grid"
+show_mpesa_yield = true
+show_thermal_probes = false
+touch_target_min_px = 56

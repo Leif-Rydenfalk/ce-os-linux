@@ -1,0 +1,19 @@
+# [neon] author: neon
+# User systemd unit for ce-os-shell native Wayland daemon
+[Unit]
+Description=ce-os Native Rust Wayland Shell Daemon [neon]
+Documentation=file:///usr/local/share/ce-os/CE-OS-WAYLAND-SHELL.md
+PartOf=ce-os-wayland.target
+After=ce-os-wayland.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-os-shell daemon
+Restart=on-failure
+RestartSec=2
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=ce-os
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=ce-os-wayland.target

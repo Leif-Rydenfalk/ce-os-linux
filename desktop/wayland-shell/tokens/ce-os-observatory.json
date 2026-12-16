@@ -1,0 +1,226 @@
+{
+  "schema": "ce.design.tokens/v1",
+  "version": "1.0.0",
+  "author": "neon",
+  "source_css": "https://design.ce-net.com/v1/tokens.css",
+  "default_theme": "dark",
+  "default_skin": "foreman-observatory",
+  "storage_key": "ce-theme",
+  "consumers": [
+    "wayland-shell",
+    "ce-orch-craft",
+    "launchpad",
+    "work-show",
+    "live-shop",
+    "ce-browser"
+  ],
+  "dark": {
+    "color_scheme": "dark",
+    "ground": "#070807",
+    "surface": "#0d0f0d",
+    "well": "#141614",
+    "raise": "#1c1f1c",
+    "panel": "rgba(10,12,10,.78)",
+    "ink": "#f2f3ef",
+    "ink_2": "#8a8f87",
+    "ink_3": "#5d625b",
+    "line": "rgba(255,255,255,.10)",
+    "line_2": "rgba(255,255,255,.14)",
+    "hover": "rgba(255,255,255,.04)",
+    "press": "rgba(255,255,255,.08)",
+    "acc": "#f5a524",
+    "acc_hi": "#ffc35a",
+    "acc_ink": "#130d00",
+    "acc_soft": "rgba(245,165,36,.14)",
+    "live": "#9bd16b",
+    "ok": "#9bd16b",
+    "warn": "#ffc35a",
+    "bad": "#ef4444",
+    "chart": [
+      "#f5a524",
+      "#7ab2a0",
+      "#ab9fd8",
+      "#8fb1dd"
+    ],
+    "theme_color": "#070807"
+  },
+  "light": {
+    "color_scheme": "light",
+    "ground": "#f2f2ee",
+    "surface": "#ffffff",
+    "well": "#e8e8e3",
+    "raise": "#f7f7f4",
+    "panel": "rgba(255,255,255,.82)",
+    "ink": "#0d0f0d",
+    "ink_2": "#5d625b",
+    "ink_3": "#8a8f87",
+    "line": "rgba(13,15,13,.12)",
+    "line_2": "rgba(13,15,13,.20)",
+    "hover": "rgba(13,15,13,.04)",
+    "press": "rgba(13,15,13,.07)",
+    "acc": "#b8730a",
+    "acc_hi": "#d98a10",
+    "acc_ink": "#ffffff",
+    "acc_soft": "rgba(184,115,10,.12)",
+    "live": "#3f8f2a",
+    "ok": "#3f8f2a",
+    "warn": "#b8730a",
+    "bad": "#dc2626",
+    "chart": [
+      "#b8730a",
+      "#3c7378",
+      "#65559d",
+      "#4a6ea4"
+    ],
+    "theme_color": "#f2f2ee"
+  },
+  "typography": {
+    "display": "Michroma",
+    "body": "Geist",
+    "mono": "JetBrains Mono",
+    "display_stack": "Michroma,Orbitron,system-ui,sans-serif",
+    "body_stack": "Geist,Inter,system-ui,-apple-system,sans-serif",
+    "mono_stack": "\"JetBrains Mono\",\"Geist Mono\",ui-monospace,SFMono-Regular,Menlo,monospace",
+    "sizes_px": {
+      "2xl": "clamp(26px,3.4vw,40px)",
+      "2xs": "9.5px",
+      "3xl": "clamp(32px,4.4vw,56px)",
+      "base": "15px",
+      "md": "13px",
+      "num": "21px",
+      "sm": "12px",
+      "xl": "clamp(19px,2.4vw,27px)",
+      "xs": "10.5px"
+    },
+    "tracking": {
+      "crumb": ".18em",
+      "disp": ".06em",
+      "label": ".12em"
+    }
+  },
+  "shape": {
+    "radius_card_px": 3,
+    "radius_button_px": 2,
+    "radius_pill_px": 2,
+    "corner_tick_px": 8,
+    "border_width_px": 1,
+    "rail_width_px": 64,
+    "blur_px": 10,
+    "space_base_px": 4
+  },
+  "motion": {
+    "ease": "cubic-bezier(.2,.7,.1,1)",
+    "fast_ms": 150,
+    "mid_ms": 250,
+    "slow_ms": 600,
+    "bounce": false
+  },
+  "products": {
+    "drive": {
+      "name": "Drive",
+      "dark_acc": "#8fb1dd",
+      "light_acc": "#4a6ea4",
+      "ramp": [
+        "#8fb1dd",
+        "#6a8fc5",
+        "#4a6ea4",
+        "#365383"
+      ]
+    },
+    "fleet": {
+      "name": "Fleet",
+      "dark_acc": "#ab9fd8",
+      "light_acc": "#65559d",
+      "ramp": [
+        "#ab9fd8",
+        "#8878c0",
+        "#65559d",
+        "#4b3e7c"
+      ]
+    },
+    "foreman": {
+      "name": "Foreman",
+      "dark_acc": "#e3b866",
+      "light_acc": "#a3741f",
+      "ramp": [
+        "#e3b866",
+        "#c9963f",
+        "#a3741f",
+        "#7f5914"
+      ]
+    },
+    "ocean": {
+      "name": "Ocean",
+      "dark_acc": "#7ab2a0",
+      "light_acc": "#3c7378",
+      "ramp": [
+        "#7ab2a0",
+        "#5a968c",
+        "#3c7378",
+        "#2c5a5e"
+      ]
+    },
+    "trana": {
+      "name": "Trana",
+      "dark_acc": "#eba48c",
+      "light_acc": "#ab5945",
+      "ramp": [
+        "#eba48c",
+        "#d27c63",
+        "#ab5945",
+        "#874233"
+      ]
+    }
+  },
+  "hot_switchable_skins": [
+    {
+      "id": "foreman-observatory",
+      "name": "Foreman Observatory",
+      "default": true,
+      "chrome_style": "left-rail",
+      "compositor": "niri"
+    },
+    {
+      "id": "obsidian-glass",
+      "name": "Obsidian Glass",
+      "default": false,
+      "chrome_style": "top-island",
+      "compositor": "niri"
+    },
+    {
+      "id": "nairobi-solar",
+      "name": "Nairobi Solar",
+      "default": false,
+      "chrome_style": "bottom-dock",
+      "compositor": "cosmic-comp"
+    },
+    {
+      "id": "nordic-mono",
+      "name": "Nordic Mono",
+      "default": false,
+      "chrome_style": "left-rail",
+      "compositor": "niri"
+    },
+    {
+      "id": "defab-tactical",
+      "name": "DeFab Tactical",
+      "default": false,
+      "chrome_style": "minimal-hud",
+      "compositor": "niri"
+    },
+    {
+      "id": "shop-host",
+      "name": "Shop Host",
+      "default": false,
+      "chrome_style": "bottom-dock",
+      "compositor": "cosmic-comp"
+    },
+    {
+      "id": "school-studio",
+      "name": "School Studio",
+      "default": false,
+      "chrome_style": "top-island",
+      "compositor": "niri"
+    }
+  ]
+}

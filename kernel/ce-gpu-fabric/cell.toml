@@ -1,0 +1,40 @@
+# [neon] Native Rust ce-wire / ce-door manifest for ce.gpu-fabric
+# author: neon
+
+[cell]
+name = "ce.gpu-fabric"
+api = "ce.gpu-fabric"
+version = "0.1.0"
+kind = "service"
+crate = "ce-gpu-fabric"
+binary = "ce-gpu-fabric"
+args = ["daemon", "--bind", "127.0.0.1:7840"]
+owner = "neon"
+author = "neon"
+description = "[neon] Sovereign ce-os kernel GPU fabric (nvdriver + amdgpu/amdkfd + Apple Metal) and capability-gated One-Device SSI work dispatcher"
+capabilities = [
+  "gpu.fabric:list",
+  "gpu.fabric:lease",
+  "gpu.fabric:dispatch",
+  "gpu.fabric:admin",
+]
+depends_on = []
+
+[launch]
+health = "Status"
+start_timeout_ms = 5000
+restart_backoff_ms = [1000, 60000]
+
+[stamp]
+id = "cell:ce.gpu-fabric"
+kind = "cell"
+path = "cell.toml"
+updated_at = "2026-12-16T05:00:00Z"
+version = "0.1.0"
+access = "internal"
+owner = "neon"
+author = "neon"
+canonical_of = []
+duplicate_of = ""
+source_of_truth = "kernel/ce-gpu-fabric"
+stale_after = 180

@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin (School & Student Builder Edition)
+[meta]
+id = "school-studio"
+name = "School Studio"
+tagline = "Student builder OS — ce://school web host, free offline/mesh AI STEM tutor & zero-cost ce-scale publish"
+author = "neon"
+version = "1.0.0"
+target_hardware = "Student Laptops / Classroom Labs / 1-USB-C Boot Sticks"
+description = "Clean, inspiring classroom & student creator Wayland OS skin featuring hosted ce://school publishing, a built-in free offline/mesh AI coding & STEM tutor, and zero-cost ce-scale host deployment."
+
+[compositor]
+backend = "niri"
+tiling_mode = "scrollable-strip"
+focus_follows_mouse = false
+workspaces = ["Learn", "Code", "SchoolWeb", "Mesh"]
+
+[layout]
+chrome_style = "top-island"
+bar_height_px = 42
+dock_enabled = true
+dock_height_px = 56
+rail_width_px = 0
+outer_gap_px = 14
+inner_gap_px = 12
+corner_radius_px = 14
+border_width_px = 2
+shadow_radius_px = 12
+shadow_opacity = 0.18
+blur_radius_px = 10
+surface_opacity = 0.96
+
+[palette]
+wallpaper_top = "#EEF4FF"
+wallpaper_bottom = "#E2ECFF"
+wallpaper_accent = "#4F46E5"
+wallpaper_pattern = "studio-canvas"
+surface = "#FFFFFF"
+surface_elevated = "#F4F7FF"
+surface_glass = "#FFFFFFF2"
+text_primary = "#131A2C"
+text_secondary = "#3C4866"
+text_muted = "#6E7B9C"
+accent_primary = "#4F46E5"
+accent_secondary = "#0EA5E9"
+border_active = "#4F46E5"
+border_inactive = "#CBD6F0"
+status_ok = "#059669"
+status_warn = "#D97706"
+status_danger = "#DC2626"
+
+[typography]
+display_font = "Michroma"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 15
+title_weight = 600
+letter_spacing = 0.25
+
+[animation]
+enabled = true
+duration_ms = 200
+curve = "spring"
+spring_damping = 0.86
+spring_stiffness = 390.0
+
+[widgets]
+bar_left = ["school-url-pill", "workspaces"]
+bar_center = ["ai-stem-tutor-pill"]
+bar_right = ["ce-scale-publish-btn", "mesh-status", "clock"]
+hud_cards = ["school-site", "ai-stem-tutor", "zero-cost-publish"]
+launcher_style = "floating-spotlight"
+show_mpesa_yield = false
+show_thermal_probes = false
+touch_target_min_px = 48

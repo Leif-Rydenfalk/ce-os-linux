@@ -1,0 +1,74 @@
+# [neon] author: neon — ce-os declarative Wayland OS skin
+[meta]
+id = "obsidian-glass"
+name = "Obsidian Glass"
+tagline = "Flagship spatial dark OS with Dynamic Island, frosted glass dock & Niri scrollable workspaces"
+author = "neon"
+version = "1.0.0"
+target_hardware = "Desktop / Laptop / HiDPI Workstation"
+description = "Sleek obsidian spatial Wayland shell combining a floating top Dynamic Island, frosted glass bottom dock, and Niri infinite horizontal workspace strip."
+
+[compositor]
+backend = "niri"
+tiling_mode = "scrollable-strip"
+focus_follows_mouse = false
+workspaces = ["Mesh", "Studio", "Terminal", "Compute"]
+
+[layout]
+chrome_style = "top-island"
+bar_height_px = 40
+dock_enabled = true
+dock_height_px = 58
+rail_width_px = 0
+outer_gap_px = 14
+inner_gap_px = 12
+corner_radius_px = 16
+border_width_px = 2
+shadow_radius_px = 20
+shadow_opacity = 0.55
+blur_radius_px = 24
+surface_opacity = 0.78
+
+[palette]
+wallpaper_top = "#070913"
+wallpaper_bottom = "#10172A"
+wallpaper_accent = "#38BDF8"
+wallpaper_pattern = "aurora-mesh"
+surface = "#111827"
+surface_elevated = "#1A2338"
+surface_glass = "#151E32CC"
+text_primary = "#F8FAFC"
+text_secondary = "#CBD5E1"
+text_muted = "#7C8BA1"
+accent_primary = "#38BDF8"
+accent_secondary = "#A78BFA"
+border_active = "#38BDF8"
+border_inactive = "#26334D"
+status_ok = "#34D399"
+status_warn = "#FBBF24"
+status_danger = "#FB7185"
+
+[typography]
+display_font = "Michroma"
+ui_font = "Geist"
+mono_font = "JetBrains Mono"
+base_size_px = 14
+title_weight = 600
+letter_spacing = 0.4
+
+[animation]
+enabled = true
+duration_ms = 220
+curve = "spring"
+spring_damping = 0.82
+spring_stiffness = 380.0
+
+[widgets]
+bar_left = ["sovereign-id", "workspaces"]
+bar_center = ["dynamic-island-mesh"]
+bar_right = ["pqc-badge", "ceiling-pill", "clock"]
+hud_cards = ["mesh-topology", "active-cells", "compute-ceiling"]
+launcher_style = "floating-spotlight"
+show_mpesa_yield = false
+show_thermal_probes = false
+touch_target_min_px = 40
