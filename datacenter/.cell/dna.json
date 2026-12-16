@@ -1,34 +1,48 @@
 {
   "schema": "ce.dotcell/dna/1",
   "api": "datacenter.llm",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "runtime": "rust-native-cell",
   "binary": "ce-datacenter-cell",
   "crate": "datacenter/Cargo.toml",
   "python_reference": "datacenter/foreman_llm_bridge.py",
   "emergent_discovery": true,
+  "ephemeral_bind": true,
   "ce_disc_1": {
     "multicast": "239.77.67.69:47769",
-    "envelope": "ce.disc.1/shard-node-capability",
+    "envelope": "ce-disc-1|advert",
+    "lan_frame": "LanFrame::Advert(StoredAdvert)",
     "signature": "ed25519"
   },
   "ce_uris": [
     "ce://llm/auto",
+    "ce://llm/qwen4-local",
+    "ce://llm/rpc-shard",
+    "ce://llm/gpu-offload",
     "ce://datacenter"
   ],
   "capabilities": {
     "provides": [
       "ai.llm.infer@1",
       "compute.llm.shard",
+      "compute.ggml.rpc",
+      "compute.gpu.offload",
       "datacenter.planner@1"
     ],
     "requires": [
-      "cell.registry@2",
-      "org.registry@3"
+      "cell.registry@3",
+      "org.registry@4"
     ]
+  },
+  "gpu_offload": {
+    "backends": ["cuda", "rocm", "metal", "vulkan", "cpu"],
+    "distributed_engine": "ggml-rpc",
+    "kv_cache_quant": "q8_0",
+    "flash_attn": true
   },
   "resource_dna": {
     "zero_hardcoded_endpoints": true
   },
+  "brand": "ce-net",
   "produced_by": "[neon]"
 }

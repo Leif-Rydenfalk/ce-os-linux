@@ -1,8 +1,8 @@
 [package]
 name = "ce-datacenter-cell"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
-description = "[neon] Pure-Rust multi-laptop Qwen4/MoE datacenter planner, anti-SSRF worker validator, failover router & CE-DISC-1 signed beacon codec"
+description = "[neon] Pure-Rust multi-laptop Qwen4/MoE datacenter planner, CUDA/Vulkan discrete GPU/VRAM offload + ggml-rpc distributed pooling engine, anti-SSRF validator & canonical CE-DISC-1 beacon codec"
 license = "MIT"
 
 [dependencies]
@@ -17,3 +17,4 @@ subtle = "2.6"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+panic = "unwind"
