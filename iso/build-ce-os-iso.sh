@@ -275,11 +275,16 @@ EXCL
     "$ROOTFS/run/ce-os/cell-registry" \
     "$ROOTFS/run/ce-os/sockets"
 
-  # Bake ONLY the foreman-ops-1 Ed25519 PUBLIC verifying key (ZERO secrets in image!)
+  # Bake ONLY the foreman-ops-1 Ed25519 PUBLIC verifying key & public bootstrap seed (ZERO secrets/tokens/keys in image!)
   local FOREMAN_PUB="${CE_FOREMAN_ROOT_PUB:-$HOME/.local/state/ce-os/foreman-root.pub}"
   if [ -f "$FOREMAN_PUB" ]; then
     install -m 0644 "$FOREMAN_PUB" "$ROOTFS/etc/ce-os/identity/foreman-root.pub"
   fi
+  cat > "$ROOTFS/etc/ce-os/discovery.toml" <<'DISCEOF'
+# [neon] ce-net CE-DISC-1 emergent capability bootstrap seed (zero secrets; every advert Ed25519-verified against /etc/ce-os/identity/foreman-root.pub)
+bootstrap_seed = "https://graph.ce-net.com/relay/bootstrap"
+DISCEOF
+  chmod 0644 "$ROOTFS/etc/ce-os/discovery.toml"
 
   for zbin in ce-door ce-qwen ce-home cell-install state-store compute-job machine-stats; do
     unsquashfs -processors 1 -cat "$ZZ_CE_SQFS" "usr/local/bin/${zbin}" > "$ROOTFS/usr/local/bin/${zbin}" 2>/dev/null || true
@@ -340,8 +345,8 @@ if [ -z "$URL" ] && [ -x /usr/local/bin/ce-os-hub ]; then
   USR_REG="${HOME:-/tmp}/.local/state/ce-os/cell-registry"
   mkdir -p "$USR_REG"
   /usr/local/bin/ce-os-hub --bind 127.0.0.1:0 --registry-dir "$USR_REG" >/dev/null 2>&1 &
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 0.2
+  for _ in 1 2 3 4 5; do
+    sleep 1
     URL="$(resolve_target "$RAW_URI" || true)"
     [ -n "$URL" ] && break
   done
@@ -405,7 +410,7 @@ command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "#070807" || true
 command -v xset >/dev/null 2>&1 && { xset s off; xset -dpms; xset s noblank; } || true
 if command -v xfwm4 >/dev/null 2>&1; then
   xfwm4 --compositor=off --replace >/dev/null 2>&1 &
-  sleep 0.3
+  sleep 1
 fi
 
 # Auto-respawn loop: closing browser cleanly (exit 0) never drops the user out of X11!
@@ -586,12 +591,12 @@ UNIT
 
   cat > "$ROOTFS/etc/systemd/system/ce-reverse-access.service" <<'UNIT'
 [Unit]
-Description=ce-net zero-SSH persistent reverse remote-access tunnel (ce://shell/<node_id> via https://graph.ce-net.com)
+Description=ce-net capability-based remote operator tunnel & CE-DISC-1 auto-discovery (ce://shell/<node_id>, ce://llm/qwen4-api, ce://comms/hub)
 After=network-online.target ce-firstboot-user.service
 Wants=network-online.target
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ce-cap-exec tunnel --relay https://graph.ce-net.com --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
+ExecStart=/usr/local/bin/ce-cap-exec tunnel --discovery-config /etc/ce-os/discovery.toml --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
