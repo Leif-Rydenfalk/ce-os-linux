@@ -1,0 +1,20 @@
+# [neon] author: neon — Instant Auto-Join Mesh & Live Compute Unit on Boot
+# Runs automatically on BOTH live USB-C boot AND installed disk boot (zero user clicks, zero unsupervised & daemons).
+[Unit]
+Description=ce-os Instant Auto-Join Mesh & Sovereign Compute Unit [neon]
+After=ce-clock-heal.service ce-wifi-autoconnect.service
+Wants=ce-clock-heal.service ce-wifi-autoconnect.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ce-mesh-autojoin
+TimeoutStartSec=25
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=40%
+
+[Install]
+WantedBy=multi-user.target

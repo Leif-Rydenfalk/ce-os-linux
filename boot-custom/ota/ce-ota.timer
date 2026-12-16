@@ -1,0 +1,12 @@
+# [neon] author: neon — ce-ota Periodic Update Timer (Flash Once, Update Forever)
+# Monotonic timer (no Persistent=true) to prevent 50-laptop thundering herd on CMOS 0271 clock heal.
+[Unit]
+Description=ce-os Remote OTA Sync Timer (15m interval with LAN jitter) [neon]
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+RandomizedDelaySec=90s
+
+[Install]
+WantedBy=timers.target

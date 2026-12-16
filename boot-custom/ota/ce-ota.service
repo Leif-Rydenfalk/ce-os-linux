@@ -1,8 +1,10 @@
 # [neon] author: neon — ce-ota Periodic Signed OTA Sync Service
 [Unit]
-Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First release-cache)
-After=network-online.target ce-sovereign-controller.service
-Wants=network-online.target
+Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First release-cache) [neon]
+After=ce-clock-heal.service network-online.target ce-sovereign-controller.service
+Wants=ce-clock-heal.service network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=oneshot
@@ -13,3 +15,7 @@ ExecStartPost=-/bin/sh -c 'if [ -f /var/lib/ce-os/ota/next-manifest.json ] && [ 
 ExecStartPost=-/bin/sh -c '[ -x /usr/local/bin/ce-apply-observatory-desktop ] && /usr/local/bin/ce-apply-observatory-desktop --all-users --force --quiet || true'
 Nice=10
 IOSchedulingClass=idle
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64

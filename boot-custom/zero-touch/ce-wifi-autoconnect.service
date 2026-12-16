@@ -1,0 +1,21 @@
+# [neon] author: neon — Zero-Touch Startup Wi-Fi & Ethernet Auto-Connect (non-blocking on offline boot)
+# Reads /run/live/medium/ce-wifi.conf, /media/*/CEPAYLOAD/ce-wifi.conf, or /etc/ce-os/wifi.conf
+# and writes NetworkManager profiles cleanly with bounded timeout (zero 50s offline boot stall!).
+[Unit]
+Description=ce-os Zero-Touch Startup Wi-Fi & Ethernet Auto-Connect [neon]
+After=NetworkManager.service
+Wants=NetworkManager.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ce-wifi-autoconnect
+TimeoutStartSec=15
+MemoryHigh=48M
+MemoryMax=64M
+CPUQuota=30%
+
+[Install]
+WantedBy=multi-user.target

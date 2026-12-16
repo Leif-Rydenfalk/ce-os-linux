@@ -1,0 +1,21 @@
+# [neon] author: neon — ce-gpu-fabric Sovereign Compute & Multi-Vendor GPU Daemon (zero hardcoded ports)
+[Unit]
+Description=ce-os Sovereign GPU & Compute Fabric Daemon (gpu.pool, compute.worker) [neon]
+After=network-online.target ce-wifi-autoconnect.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-gpu-fabric-launch
+Restart=always
+RestartSec=3
+MemoryHigh=128M
+MemoryMax=192M
+CPUQuota=50%
+TasksMax=64
+OOMScoreAdjust=100
+
+[Install]
+WantedBy=multi-user.target

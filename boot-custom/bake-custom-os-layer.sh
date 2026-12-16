@@ -236,6 +236,59 @@ cat > "${STAGE}/etc/ce-os/auth-policy.json" <<'EOF'
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/auth-policy.json"
 
+# [neon][CRIT-05] 4 GB RAM OOM resilience: 50% zstd zRAM swap + tuned sysctl + earlyoom priority protection
+mkdir -p "${STAGE}/etc/systemd" "${STAGE}/etc/sysctl.d" "${STAGE}/etc/default"
+cat > "${STAGE}/etc/systemd/zram-generator.conf" <<'EOF'
+# [neon] 50% RAM zstd compressed zRAM swap for 4 GB RAM laptops
+[zram0]
+zram-size = min(ram / 2, 4096)
+compression-algorithm = zstd
+swap-priority = 100
+EOF
+cat > "${STAGE}/etc/sysctl.d/99-ce-os-zram.conf" <<'EOF'
+# [neon] Optimal zRAM paging for 4 GB RAM laptops
+vm.swappiness = 120
+vm.page-cluster = 0
+vm.watermark_boost_factor = 0
+EOF
+cat > "${STAGE}/etc/default/earlyoom" <<'EOF'
+# [neon] Protect core ce-net & OS daemons; shed heavy browser/hydrator first under 4 GB OOM
+EARLYOOM_ARGS="-r 60 -m 5 -s 10 --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|sshd)$' --prefer '(^|/)(chromium|firefox|ce-hydrate)$'"
+EOF
+
+# [neon][CRIT-01] Dead-CMOS 0271 clock floor guard (prevents 1970/2000 boot from breaking OTA/caps before NTP syncs)
+cat > "${STAGE}/usr/local/bin/ce-clock-heal" <<'EOF'
+#!/usr/bin/env sh
+# [neon] Dead-CMOS 0271 floor clock guard: if RTC < 2024-01-01, advance to build floor (>= 2026-12-01)
+set -eu
+NOW="$(date -u +%s 2>/dev/null || echo 0)"
+FLOOR=1796083200
+if [ "$NOW" -lt 1704067200 ]; then
+  date -u -s "@${FLOOR}" >/dev/null 2>&1 || true
+  printf '[ce-clock-heal | neon] CMOS clock was %s (<2024); stepped to safe build floor %s\n' "$NOW" "$FLOOR"
+fi
+exit 0
+EOF
+chmod 0755 "${STAGE}/usr/local/bin/ce-clock-heal"
+cat > "${STAGE}/etc/systemd/system/ce-clock-heal.service" <<'EOF'
+# [neon] Dead-CMOS 0271 floor clock guard before OTA & mesh services
+[Unit]
+Description=ce-os Dead-CMOS Clock Floor Guard [neon]
+DefaultDependencies=no
+After=local-fs.target
+Before=ce-ota.service ce-mesh-autojoin.service ce-market.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-clock-heal
+RemainAfterExit=yes
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sfn /etc/systemd/system/ce-clock-heal.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-clock-heal.service"
+
 # Wave-1 RT-6: bubblewrap (bwrap) availability check hook
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" "${STAGE}/etc/systemd/system/ce-bwrap-check.service"
 ln -sfn /etc/systemd/system/ce-bwrap-check.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bwrap-check.service"

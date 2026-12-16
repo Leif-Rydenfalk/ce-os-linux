@@ -1,0 +1,22 @@
+# [neon] author: neon — ce-ota 120s Automatic Rollback Watchdog
+# Verifies ce-scale + ce-market/ce-door + desktop health after an A/B slot switch.
+# Automatically reverts GRUB & /opt/ce-os/slots/current to last-known-good Slot A if unconfirmed after 120s.
+[Unit]
+Description=ce-os OTA 120s Post-Boot Health Confirmation & Auto-Rollback Watchdog [neon]
+After=ce-mesh-autojoin.service ce-market.service lightdm.service
+Wants=ce-market.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-ota watchdog --target-root /
+Restart=on-failure
+RestartSec=15
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=25%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

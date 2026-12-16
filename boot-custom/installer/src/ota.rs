@@ -1,0 +1,1742 @@
+//! [neon] author: neon
+//! Remote OTA Update Engine (`ce-ota`, `src/ota.rs`).
+//!
+//! Flash a laptop ONCE with a USB stick, then remotely push updates forever across 3 tiers:
+//! 1. `CellApp`: Live hot-swap of apps & `.cell` packages via `cell.install` / `ce-scale` (zero reboot).
+//! 2. `ShellFabric`: Atomic A/B symlink switch in `/opt/ce-os/slots/{a,b}` for OS Shell,
+//!    Custom Skins, `ce-builder-kit` & `ce-gpu-fabric` + service reload (zero reboot).
+//! 3. `FullOsLayer`: Full OS SquashFS / Kernel / `nvdriver`+`amdgpu` A/B slot staging with
+//!    Ed25519 release signature verification + streaming SHA-256 digest check + GRUB next-boot pointer.
+//!
+//! LAN-First Peer Mirroring (`release-cache`):
+//! - Before touching WAN, queries local cache and LAN peer mirrors (real HTTP/1.1 over TCP or
+//!   shared cache directories) so 50 laptops on slow Nairobi Wi-Fi only fetch a release ONCE
+//!   over WAN and mirror it over LAN with cryptographic SHA-256 verification.
+//!
+//! Automatic Rollback Watchdog (`WATCHDOG_DEADLINE_SECS = 120`):
+//! - Marks every newly switched slot `pending`.
+//! - Probes `ce-scale`, `ce-door`, and `ce-os-shell` post-boot.
+//! - If all 3 confirm healthy within 120s -> promotes slot to `confirmed` (`last_known_good`).
+//! - If health checks fail past 120s -> automatically reverts `/opt/ce-os/slots/current`
+//!   symlink AND `/boot/grub/ce-ota-slot.env` back to `last_known_good` (Slot A)!
+
+use crate::cap::{
+    now_unix, verify_detached_signature, CapabilityToken, SovereignIdentity, SCOPE_OTA_APPLY,
+    SCOPE_OTA_ROLLBACK,
+};
+use crate::install::sha256_file;
+use anyhow::{anyhow, Context, Result};
+use ed25519_dalek::{Signature, Signer, SigningKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const OTA_MANIFEST_SCHEMA: &str = "ce-ota-release/v1";
+pub const WATCHDOG_DEADLINE_SECS: u64 = 120;
+
+/// [neon] Canonical local build-server & sovereign capability packages bundled in `FullOsLayer`.
+pub const FULL_OS_LAYER_TOOLCHAIN_PACKAGES: &[&str] = &[
+    "rustc",
+    "cargo",
+    "gcc",
+    "git",
+    "pkg-config",
+    "src-checkout",
+    "ce-mount",
+    "cell-build",
+    "ui.window.open",
+    "ai.llm.*",
+    "bwrap",
+];
+
+pub fn full_os_layer_build_packages() -> Vec<String> {
+    FULL_OS_LAYER_TOOLCHAIN_PACKAGES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OtaTier {
+    /// Tier 1: Apps & `.cell` packages — live hot-swap via `cell.install` / `ce-scale`, zero reboot.
+    CellApp,
+    /// Tier 2: OS Shell, Custom Skins, `ce-builder-kit`, `ce-gpu-fabric` — atomic A/B symlink switch, zero reboot.
+    ShellFabric,
+    /// Tier 3: Full OS SquashFS / Kernel / `nvdriver`+`amdgpu` layers — A/B slot staging + GRUB env switch.
+    FullOsLayer,
+}
+
+impl OtaTier {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cell-app" | "cell" | "app" => Ok(Self::CellApp),
+            "shell-fabric" | "shell" | "skins" | "fabric" => Ok(Self::ShellFabric),
+            "full-os-layer" | "os" | "kernel" | "squashfs" => Ok(Self::FullOsLayer),
+            other => Err(anyhow!(
+                "unknown OTA tier '{other}' (expected cell-app | shell-fabric | full-os-layer)"
+            )),
+        }
+    }
+
+    pub fn requires_reboot(self) -> bool {
+        matches!(self, Self::FullOsLayer)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CellApp => "Tier 1: Cell/App Live Hot-Swap (Zero Reboot)",
+            Self::ShellFabric => "Tier 2: Shell/Skins/Builder/GPU-Fabric Atomic A/B (Zero Reboot)",
+            Self::FullOsLayer => "Tier 3: Full OS SquashFS/Kernel/Drivers A/B Slot",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotId {
+    A,
+    B,
+}
+
+impl SlotId {
+    pub fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SlotHealthState {
+    Confirmed,
+    Pending,
+    RolledBack,
+}
+
+/// Per-channel anti-rollback high-water mark persisted in `slot-state.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ChannelHighWater {
+    pub max_applied_version: String,
+    pub max_published_at_unix: u64,
+}
+
+/// Persistent A/B slot state saved at `<root>/var/lib/ce-os/ota/slot-state.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OtaSlotState {
+    pub active_slot: SlotId,
+    pub last_known_good: SlotId,
+    pub state: SlotHealthState,
+    pub active_version: String,
+    pub last_known_good_version: String,
+    pub pending_tier: Option<OtaTier>,
+    pub switched_at_unix: u64,
+    pub deadline_secs: u64,
+    pub rollback_count: u32,
+    pub last_event: String,
+    /// [neon] Global monotonic high-water applied version (backwards-compatible default).
+    #[serde(default)]
+    pub max_applied_version: String,
+    /// [neon] Global monotonic high-water manifest `published_at_unix` timestamp.
+    #[serde(default)]
+    pub max_published_at_unix: u64,
+    /// [neon] Per-channel (`shell-fabric`, `full-os-layer`, `cell-app:<component>`) anti-rollback high-water marks.
+    #[serde(default)]
+    pub channel_highwater: BTreeMap<String, ChannelHighWater>,
+}
+
+impl Default for OtaSlotState {
+    fn default() -> Self {
+        Self {
+            active_slot: SlotId::A,
+            last_known_good: SlotId::A,
+            state: SlotHealthState::Confirmed,
+            active_version: "0.1.0-initial".to_string(),
+            last_known_good_version: "0.1.0-initial".to_string(),
+            pending_tier: None,
+            switched_at_unix: now_unix(),
+            deadline_secs: WATCHDOG_DEADLINE_SECS,
+            rollback_count: 0,
+            last_event: "initial-slot-a-confirmed".to_string(),
+            max_applied_version: String::new(),
+            max_published_at_unix: 0,
+            channel_highwater: BTreeMap::new(),
+        }
+    }
+}
+
+/// [neon] Strict SemVer `(major, minor, patch)` + optional prerelease precedence for anti-rollback enforcement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Option<String>,
+}
+
+impl Ord for ParsedSemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => std::cmp::Ordering::Equal,
+                // Per SemVer 2.0.0: normal release > prerelease (e.g. 2.0.0 > 2.0.0-rc1)
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => {
+                    for (pa, pb) in a.split('.').zip(b.split('.')) {
+                        let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                            (Err(_), Err(_)) => pa.cmp(pb),
+                        };
+                        if ord != std::cmp::Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    a.split('.').count().cmp(&b.split('.').count())
+                }
+            })
+    }
+}
+
+impl PartialOrd for ParsedSemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parse a SemVer string (`major.minor.patch[-pre][+build]`, optional leading `v`). Fail-closed on invalid syntax.
+pub fn parse_semver(raw: &str) -> Result<ParsedSemVer> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("empty OTA version string"));
+    }
+    let no_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    // Strip optional +build metadata (ignored for version precedence)
+    let without_build = no_v.split('+').next().unwrap_or(no_v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, if p.is_empty() { None } else { Some(p.to_string()) }),
+        None => (without_build, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return Err(anyhow!(
+            "invalid SemVer version '{raw}' (expected major.minor.patch)"
+        ));
+    }
+    let major = parts[0]
+        .parse::<u64>()
+        .with_context(|| format!("invalid major version in '{raw}'"))?;
+    let minor = parts[1]
+        .parse::<u64>()
+        .with_context(|| format!("invalid minor version in '{raw}'"))?;
+    let patch = if parts.len() == 3 {
+        parts[2]
+            .parse::<u64>()
+            .with_context(|| format!("invalid patch version in '{raw}'"))?
+    } else {
+        0
+    };
+    Ok(ParsedSemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+/// Canonical anti-rollback channel key per OTA tier/component.
+pub fn channel_key_for(tier: OtaTier, component: &str) -> String {
+    match tier {
+        OtaTier::CellApp => format!("cell-app:{component}"),
+        OtaTier::ShellFabric => "shell-fabric".to_string(),
+        OtaTier::FullOsLayer => "full-os-layer".to_string(),
+    }
+}
+
+/// Cryptographically signed Ed25519 OTA release manifest.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OtaReleaseManifest {
+    pub schema_version: String,
+    pub release_id: String,
+    pub version: String,
+    pub tier: OtaTier,
+    /// e.g. `ce.compute-market`, `ce-os-shell+skins+builder+gpu-fabric`, `ce-os-rootfs+kernel+nvdriver-amdgpu`.
+    pub component: String,
+    pub artifact_name: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub published_at_unix: u64,
+    pub wan_url: String,
+    /// Services to hot-reload for Tier 1 / Tier 2 zero-reboot updates.
+    pub reload_services: Vec<String>,
+    pub signer_pk_hex: String,
+    pub signature_hex: String,
+}
+
+impl OtaReleaseManifest {
+    /// Deterministic canonical SHA-256 payload covered by the Ed25519 release signature.
+    pub fn canonical_digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"ce-ota-release/v1\n");
+        h.update(self.schema_version.as_bytes());
+        h.update(b"\n");
+        h.update(self.release_id.as_bytes());
+        h.update(b"\n");
+        h.update(self.version.as_bytes());
+        h.update(b"\n");
+        h.update(serde_json::to_string(&self.tier).unwrap_or_default().as_bytes());
+        h.update(b"\n");
+        h.update(self.component.as_bytes());
+        h.update(b"\n");
+        h.update(self.artifact_name.as_bytes());
+        h.update(b"\n");
+        h.update(self.sha256.to_ascii_lowercase().as_bytes());
+        h.update(b"\n");
+        h.update(self.size_bytes.to_be_bytes());
+        h.update(self.published_at_unix.to_be_bytes());
+        h.update(self.wan_url.as_bytes());
+        h.update(b"\n");
+        for svc in &self.reload_services {
+            h.update(svc.as_bytes());
+            h.update(b",");
+        }
+        h.update(b"\n");
+        h.update(self.signer_pk_hex.as_bytes());
+        h.finalize().into()
+    }
+
+    /// Create and sign an OTA release manifest directly from an artifact file on disk.
+    pub fn sign_for_artifact(
+        release_key: &SigningKey,
+        tier: OtaTier,
+        component: impl Into<String>,
+        version: impl Into<String>,
+        artifact_path: &Path,
+        wan_url: impl Into<String>,
+        reload_services: Vec<String>,
+    ) -> Result<Self> {
+        let (sha256, size_bytes) = sha256_file(artifact_path)?;
+        let component = component.into();
+        let version = version.into();
+        let artifact_name = artifact_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("{component}-{version}.bin"));
+        let release_id = format!("{component}@{version}");
+        let signer_pk_hex = hex::encode(release_key.verifying_key().as_bytes());
+
+        let mut m = Self {
+            schema_version: OTA_MANIFEST_SCHEMA.to_string(),
+            release_id,
+            version,
+            tier,
+            component,
+            artifact_name,
+            sha256,
+            size_bytes,
+            published_at_unix: now_unix(),
+            wan_url: wan_url.into(),
+            reload_services,
+            signer_pk_hex,
+            signature_hex: String::new(),
+        };
+        let digest = m.canonical_digest();
+        let sig: Signature = release_key.sign(&digest);
+        m.signature_hex = hex::encode(sig.to_bytes());
+        Ok(m)
+    }
+
+    /// Verify Ed25519 release signature against pinned trusted release signing public key(s).
+    pub fn verify_signature(&self, trusted_release_pks_hex: &[String]) -> Result<()> {
+        if self.schema_version != OTA_MANIFEST_SCHEMA {
+            return Err(anyhow!(
+                "unsupported OTA manifest schema '{}'",
+                self.schema_version
+            ));
+        }
+        if !trusted_release_pks_hex
+            .iter()
+            .any(|pk| pk.eq_ignore_ascii_case(&self.signer_pk_hex))
+        {
+            return Err(anyhow!(
+                "untrusted OTA release signing key '{}'",
+                self.signer_pk_hex
+            ));
+        }
+        let digest = self.canonical_digest();
+        verify_detached_signature(&self.signer_pk_hex, &digest, &self.signature_hex)
+            .context("OTA release Ed25519 signature verification failed")?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// LAN-First Peer Mirroring via `release-cache`
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum FetchSource {
+    LocalCache,
+    LanPeerHttp(String),
+    LanPeerDir(PathBuf),
+    WanOrigin(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheFetchResult {
+    pub cached_path: PathBuf,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub source: FetchSource,
+    pub wan_bytes_downloaded: u64,
+    pub lan_bytes_downloaded: u64,
+}
+
+/// Peer-first release cache resolver:
+/// 1. Local `release-cache/<sha256>.bin`
+/// 2. LAN HTTP peer mirrors (`http://<peer>/release-cache/<sha256>.bin`)
+/// 3. LAN mounted/shared peer cache directories
+/// 4. WAN origin (HTTP or local staging dir) -> verified & stored in local `release-cache`!
+#[derive(Debug, Clone)]
+pub struct LanReleaseCache {
+    pub local_cache_dir: PathBuf,
+    pub lan_http_peers: Vec<String>,
+    pub lan_dir_peers: Vec<PathBuf>,
+    pub wan_staging_dir: Option<PathBuf>,
+}
+
+impl LanReleaseCache {
+    pub fn new(local_cache_dir: PathBuf) -> Self {
+        Self {
+            local_cache_dir,
+            lan_http_peers: Vec::new(),
+            lan_dir_peers: Vec::new(),
+            wan_staging_dir: None,
+        }
+    }
+
+    pub fn cache_path_for(&self, sha256: &str) -> PathBuf {
+        self.local_cache_dir
+            .join(format!("{}.bin", sha256.to_ascii_lowercase()))
+    }
+
+    /// Fetch artifact with strict LAN-first ordering and mandatory SHA-256 verification.
+    pub fn fetch_verified(&self, manifest: &OtaReleaseManifest) -> Result<CacheFetchResult> {
+        fs::create_dir_all(&self.local_cache_dir)?;
+        let expected = manifest.sha256.to_ascii_lowercase();
+        let dest = self.cache_path_for(&expected);
+
+        // 1. Check local cache first
+        if dest.exists() {
+            if let Ok((sha, sz)) = sha256_file(&dest) {
+                if sha == expected && (manifest.size_bytes == 0 || sz == manifest.size_bytes) {
+                    return Ok(CacheFetchResult {
+                        cached_path: dest,
+                        sha256: sha,
+                        size_bytes: sz,
+                        source: FetchSource::LocalCache,
+                        wan_bytes_downloaded: 0,
+                        lan_bytes_downloaded: 0,
+                    });
+                }
+            }
+            // Corrupted local cache file — remove and re-fetch
+            let _ = fs::remove_file(&dest);
+        }
+
+        // 2. Try LAN HTTP peer mirrors (so 50 laptops share 1 WAN download!)
+        for peer in &self.lan_http_peers {
+            let tmp = self.local_cache_dir.join(format!(".{expected}.lan.part"));
+            if fetch_http_artifact(peer, &format!("/release-cache/{expected}.bin"), &tmp).is_ok() {
+                if verify_and_commit_cached(&tmp, &dest, &expected, manifest.size_bytes).is_ok() {
+                    let (_, sz) = sha256_file(&dest)?;
+                    return Ok(CacheFetchResult {
+                        cached_path: dest,
+                        sha256: expected,
+                        size_bytes: sz,
+                        source: FetchSource::LanPeerHttp(peer.clone()),
+                        wan_bytes_downloaded: 0,
+                        lan_bytes_downloaded: sz,
+                    });
+                }
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+
+        // 3. Try LAN shared/mounted peer directories
+        for peer_dir in &self.lan_dir_peers {
+            let candidate = peer_dir.join(format!("{expected}.bin"));
+            if candidate.exists() {
+                let tmp = self.local_cache_dir.join(format!(".{expected}.dir.part"));
+                if fs::copy(&candidate, &tmp).is_ok()
+                    && verify_and_commit_cached(&tmp, &dest, &expected, manifest.size_bytes).is_ok()
+                {
+                    let (_, sz) = sha256_file(&dest)?;
+                    return Ok(CacheFetchResult {
+                        cached_path: dest,
+                        sha256: expected,
+                        size_bytes: sz,
+                        source: FetchSource::LanPeerDir(peer_dir.clone()),
+                        wan_bytes_downloaded: 0,
+                        lan_bytes_downloaded: sz,
+                    });
+                }
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+
+        // 4. Fallback to WAN origin (HTTP host:port/path or local wan_staging_dir)
+        if let Some(wan_dir) = &self.wan_staging_dir {
+            let by_hash = wan_dir.join(format!("{expected}.bin"));
+            let by_name = wan_dir.join(&manifest.artifact_name);
+            let src = if by_hash.exists() {
+                Some(by_hash)
+            } else if by_name.exists() {
+                Some(by_name)
+            } else {
+                None
+            };
+            if let Some(src_path) = src {
+                let tmp = self.local_cache_dir.join(format!(".{expected}.wan.part"));
+                fs::copy(&src_path, &tmp)?;
+                verify_and_commit_cached(&tmp, &dest, &expected, manifest.size_bytes)
+                    .context("WAN artifact failed SHA-256 verification (tampered bundle rejected)")?;
+                let (_, sz) = sha256_file(&dest)?;
+                return Ok(CacheFetchResult {
+                    cached_path: dest,
+                    sha256: expected,
+                    size_bytes: sz,
+                    source: FetchSource::WanOrigin(src_path.display().to_string()),
+                    wan_bytes_downloaded: sz,
+                    lan_bytes_downloaded: 0,
+                });
+            }
+        }
+
+        if let Some((host_port, req_path)) = parse_http_url(&manifest.wan_url) {
+            let tmp = self.local_cache_dir.join(format!(".{expected}.wanhttp.part"));
+            fetch_http_artifact(&host_port, &req_path, &tmp)?;
+            verify_and_commit_cached(&tmp, &dest, &expected, manifest.size_bytes)
+                .context("WAN HTTP artifact failed SHA-256 verification (tampered bundle rejected)")?;
+            let (_, sz) = sha256_file(&dest)?;
+            return Ok(CacheFetchResult {
+                cached_path: dest,
+                sha256: expected,
+                size_bytes: sz,
+                source: FetchSource::WanOrigin(manifest.wan_url.clone()),
+                wan_bytes_downloaded: sz,
+                lan_bytes_downloaded: 0,
+            });
+        }
+
+        Err(anyhow!(
+            "release artifact '{}' (sha256={}) not found in local cache, LAN peers, or WAN origin",
+            manifest.artifact_name,
+            expected
+        ))
+    }
+}
+
+fn verify_and_commit_cached(
+    tmp: &Path,
+    dest: &Path,
+    expected_sha: &str,
+    expected_size: u64,
+) -> Result<()> {
+    let (actual_sha, actual_size) = sha256_file(tmp)?;
+    if actual_sha != expected_sha {
+        let _ = fs::remove_file(tmp);
+        return Err(anyhow!(
+            "SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+        ));
+    }
+    if expected_size > 0 && actual_size != expected_size {
+        let _ = fs::remove_file(tmp);
+        return Err(anyhow!(
+            "size mismatch: expected {expected_size}, got {actual_size}"
+        ));
+    }
+    fs::rename(tmp, dest)?;
+    Ok(())
+}
+
+fn parse_http_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("http://")?;
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+    let hp = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    Some((hp, path.to_string()))
+}
+
+/// Pure-Rust minimal HTTP/1.1 GET client over `std::net::TcpStream` for LAN peer cache fetch.
+pub fn fetch_http_artifact(host_port: &str, path: &str, dest: &Path) -> Result<()> {
+    let mut stream = TcpStream::connect(host_port)
+        .with_context(|| format!("failed to connect to peer {host_port}"))?;
+    let _ = stream.set_nonblocking(false);
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nUser-Agent: ce-ota/0.1.0\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line)?;
+    if !status_line.contains(" 200 ") {
+        return Err(anyhow!("peer {host_port}{path} returned: {}", status_line.trim()));
+    }
+
+    // Consume headers until blank CRLF line
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+
+    let mut out = File::create(dest)?;
+    std::io::copy(&mut reader, &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Built-in lightweight LAN `release-cache` HTTP peer mirror server (pure `std::net::TcpListener`).
+/// Serves `GET /release-cache/<64-hex-sha256>.bin` directly from `cache_dir`.
+///
+/// [neon][RT-7] Immediately clears inherited `O_NONBLOCK` on every accepted `TcpStream` (critical on
+/// macOS/BSD where accepted sockets inherit listener non-blocking mode) and sets sane 10s read/write
+/// timeouts so concurrent 256 KiB+ LAN mirror transfers complete deterministically without `WouldBlock` drops.
+pub fn serve_release_cache_http(
+    listener: TcpListener,
+    cache_dir: PathBuf,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    listener.set_nonblocking(true)?;
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                let dir = cache_dir.clone();
+                std::thread::spawn(move || {
+                    let _ = handle_cache_http_conn(&mut stream, &dir);
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
+fn handle_cache_http_conn(stream: &mut TcpStream, cache_dir: &Path) -> Result<()> {
+    let _ = stream.set_nonblocking(false);
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line)? == 0 {
+        return Ok(());
+    }
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 || parts[0] != "GET" {
+        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
+    let path = parts[1];
+    // Strict allowlist: `/release-cache/<64 lowercase hex>.bin` (blocks path traversal completely)
+    let valid_name = path
+        .strip_prefix("/release-cache/")
+        .and_then(|rest| rest.strip_suffix(".bin"))
+        .filter(|h| h.len() == 64 && h.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+
+    if let Some(hash) = valid_name {
+        let file_path = cache_dir.join(format!("{hash}.bin"));
+        if let Ok(mut file) = File::open(&file_path) {
+            let meta = file.metadata()?;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                meta.len()
+            );
+            stream.write_all(hdr.as_bytes())?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..n])?;
+            }
+            stream.flush()?;
+            return Ok(());
+        }
+    }
+    stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")?;
+    Ok(())
+}
+
+// ============================================================================
+// Core A/B Slot Manager & 3-Tier OTA Apply Engine
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OtaApplyReport {
+    pub release_id: String,
+    pub version: String,
+    pub tier: OtaTier,
+    pub target_slot: Option<SlotId>,
+    pub requires_reboot: bool,
+    pub fetch: CacheFetchResult,
+    pub state: OtaSlotState,
+    pub reload_actions: Vec<String>,
+}
+
+pub struct OtaEngine {
+    pub root: PathBuf,
+    pub cache: LanReleaseCache,
+}
+
+impl OtaEngine {
+    pub fn new(root: PathBuf, cache: LanReleaseCache) -> Self {
+        Self { root, cache }
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.root.join("var/lib/ce-os/ota/slot-state.json")
+    }
+
+    pub fn grub_slot_env_path(&self) -> PathBuf {
+        self.root.join("boot/grub/ce-ota-slot.env")
+    }
+
+    pub fn shell_slots_dir(&self) -> PathBuf {
+        self.root.join("opt/ce-os/slots")
+    }
+
+    pub fn os_slots_dir(&self) -> PathBuf {
+        self.root.join("opt/ce-os/os-slots")
+    }
+
+    pub fn cells_dir(&self) -> PathBuf {
+        self.root.join("var/lib/ce-os/cells")
+    }
+
+    /// Initialize `/opt/ce-os/slots/{a,b}`, `current -> a`, and confirmed Slot A state.
+    pub fn ensure_initialized(&self) -> Result<OtaSlotState> {
+        let slots = self.shell_slots_dir();
+        fs::create_dir_all(slots.join("a"))?;
+        fs::create_dir_all(slots.join("b"))?;
+        fs::create_dir_all(self.os_slots_dir().join("a"))?;
+        fs::create_dir_all(self.os_slots_dir().join("b"))?;
+        fs::create_dir_all(self.cells_dir())?;
+        fs::create_dir_all(self.root.join("boot/grub"))?;
+
+        let current_link = slots.join("current");
+        if !current_link.exists() && fs::symlink_metadata(&current_link).is_err() {
+            atomic_symlink(&current_link, Path::new("a"))?;
+        }
+
+        let sp = self.state_path();
+        if sp.exists() {
+            let raw = fs::read_to_string(&sp)?;
+            Ok(serde_json::from_str(&raw)?)
+        } else {
+            let initial = OtaSlotState::default();
+            self.save_state(&initial)?;
+            self.write_grub_slot_env(&initial)?;
+            Ok(initial)
+        }
+    }
+
+    pub fn load_state(&self) -> Result<OtaSlotState> {
+        self.ensure_initialized()
+    }
+
+    pub fn save_state(&self, state: &OtaSlotState) -> Result<()> {
+        let sp = self.state_path();
+        if let Some(p) = sp.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let tmp = sp.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
+        fs::rename(&tmp, &sp)?;
+        Ok(())
+    }
+
+    pub fn write_grub_slot_env(&self, state: &OtaSlotState) -> Result<()> {
+        let env_path = self.grub_slot_env_path();
+        if let Some(p) = env_path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let state_str = match state.state {
+            SlotHealthState::Confirmed => "confirmed",
+            SlotHealthState::Pending => "pending",
+            SlotHealthState::RolledBack => "rolled-back",
+        };
+        let body = format!(
+            "# [neon] author: neon — ce-ota GRUB A/B boot slot state\n\
+             set ce_ota_slot={}\n\
+             set ce_ota_fallback={}\n\
+             set ce_ota_state={}\n\
+             set ce_ota_version=\"{}\"\n",
+            state.active_slot.as_str(),
+            state.last_known_good.as_str(),
+            state_str,
+            state.active_version
+        );
+        let tmp = env_path.with_extension("env.tmp");
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, &env_path)?;
+        Ok(())
+    }
+
+    /// Apply a cryptographically signed OTA release after verifying:
+    /// 1. Ed25519 release signature against `trusted_release_pks`
+    /// 2. `ce-cap/v1` capability token (`ce.ota.apply`) against `trusted_device_roots`
+    /// 3. Strict per-channel anti-rollback monotonicity (SemVer + `published_at_unix`, fail-closed!)
+    /// 4. LAN-first fetch + streaming SHA-256 verification of the artifact
+    /// 5. Atomic staging + symlink/GRUB switch matching the release's `OtaTier`
+    pub fn apply_release(
+        &self,
+        manifest: &OtaReleaseManifest,
+        trusted_release_pks: &[String],
+        capability: &CapabilityToken,
+        trusted_device_roots: &[String],
+        target_node_id: &str,
+    ) -> Result<OtaApplyReport> {
+        self.apply_release_with_options(
+            manifest,
+            trusted_release_pks,
+            capability,
+            trusted_device_roots,
+            target_node_id,
+            false,
+        )
+    }
+
+    /// [neon][RT-12] Apply a cryptographically signed OTA release with strict anti-rollback monotonicity.
+    ///
+    /// Rejects any manifest whose SemVer `(major, minor, patch)` OR `published_at_unix` is strictly
+    /// older than the channel's persisted high-water mark, UNLESS `allow_rollback == true` AND the
+    /// presented Ed25519 `ce-cap/v1` capability cryptographically grants `ce.ota.rollback` (or `ota:rollback`).
+    pub fn apply_release_with_options(
+        &self,
+        manifest: &OtaReleaseManifest,
+        trusted_release_pks: &[String],
+        capability: &CapabilityToken,
+        trusted_device_roots: &[String],
+        target_node_id: &str,
+        allow_rollback: bool,
+    ) -> Result<OtaApplyReport> {
+        let now = now_unix();
+
+        // 1. Verify Ed25519 release signature
+        manifest.verify_signature(trusted_release_pks)?;
+
+        // 2. Verify device ce-cap/v1 capability
+        capability
+            .verify(trusted_device_roots, target_node_id, &[SCOPE_OTA_APPLY], now)
+            .context("ce-cap/v1 capability rejected for OTA apply")?;
+
+        // 3. [neon][RT-12] Strict anti-rollback monotonicity check (SemVer + published_at_unix)
+        let mut state = self.ensure_initialized()?;
+        let manifest_ver = parse_semver(&manifest.version)
+            .with_context(|| format!("anti-rollback rejected unparseable manifest version '{}'", manifest.version))?;
+        let ch_key = channel_key_for(manifest.tier, &manifest.component);
+
+        let (hw_ver_str, hw_ver_parsed, hw_published_at): (Option<String>, Option<ParsedSemVer>, u64) =
+            if let Some(hw) = state.channel_highwater.get(&ch_key) {
+                let parsed = if hw.max_applied_version.is_empty() {
+                    None
+                } else {
+                    parse_semver(&hw.max_applied_version).ok()
+                };
+                (
+                    Some(hw.max_applied_version.clone()),
+                    parsed,
+                    hw.max_published_at_unix,
+                )
+            } else if matches!(manifest.tier, OtaTier::ShellFabric | OtaTier::FullOsLayer) {
+                // Backwards-compatible fallback for pre-RT-12 slot-state.json files without channel_highwater
+                let candidates = [
+                    state.max_applied_version.as_str(),
+                    state.active_version.as_str(),
+                    state.last_known_good_version.as_str(),
+                ];
+                let mut best: Option<(String, ParsedSemVer)> = None;
+                for c in candidates {
+                    if let Ok(pv) = parse_semver(c) {
+                        if best.as_ref().map(|(_, b)| pv > *b).unwrap_or(true) {
+                            best = Some((c.to_string(), pv));
+                        }
+                    }
+                }
+                match best {
+                    Some((s, pv)) => (Some(s), Some(pv), state.max_published_at_unix),
+                    None => (None, None, state.max_published_at_unix),
+                }
+            } else {
+                (None, None, 0)
+            };
+
+        let is_version_downgrade = hw_ver_parsed
+            .as_ref()
+            .map(|hw| manifest_ver < *hw)
+            .unwrap_or(false);
+        let is_timestamp_downgrade =
+            hw_published_at > 0 && manifest.published_at_unix < hw_published_at;
+
+        if is_version_downgrade || is_timestamp_downgrade {
+            if !allow_rollback {
+                return Err(anyhow!(
+                    "OTA anti-rollback rejected downgrade replay on channel '{ch_key}': manifest version '{}' (published_at={}) < high-water version '{}' (published_at={}); pass --allow-rollback with ce.ota.rollback capability for emergency downgrade",
+                    manifest.version,
+                    manifest.published_at_unix,
+                    hw_ver_str.as_deref().unwrap_or("none"),
+                    hw_published_at
+                ));
+            }
+            // Emergency rollback requires explicit Ed25519 ce-cap rollback scope!
+            let has_rollback_cap = capability
+                .verify(trusted_device_roots, target_node_id, &[SCOPE_OTA_ROLLBACK], now)
+                .or_else(|_| {
+                    capability.verify(trusted_device_roots, target_node_id, &["ota:rollback"], now)
+                });
+            has_rollback_cap.context(
+                "OTA emergency --allow-rollback rejected: capability missing ce.ota.rollback / ota:rollback scope",
+            )?;
+        }
+
+        // 4. LAN-first fetch & SHA-256 verification (tampered bundles rejected BEFORE touching slots)
+        let fetch = self.cache.fetch_verified(manifest)?;
+
+        // Helper closure to advance persisted monotonic high-water marks after staging succeeds
+        let update_highwater = |st: &mut OtaSlotState| {
+            let entry = st
+                .channel_highwater
+                .entry(ch_key.clone())
+                .or_default();
+            let should_advance_ch_ver = entry.max_applied_version.is_empty()
+                || parse_semver(&entry.max_applied_version)
+                    .map(|cur| manifest_ver > cur)
+                    .unwrap_or(true);
+            if should_advance_ch_ver {
+                entry.max_applied_version = manifest.version.clone();
+            }
+            if manifest.published_at_unix > entry.max_published_at_unix {
+                entry.max_published_at_unix = manifest.published_at_unix;
+            }
+            if matches!(manifest.tier, OtaTier::ShellFabric | OtaTier::FullOsLayer) {
+                let should_advance_global = st.max_applied_version.is_empty()
+                    || parse_semver(&st.max_applied_version)
+                        .map(|cur| manifest_ver > cur)
+                        .unwrap_or(true);
+                if should_advance_global {
+                    st.max_applied_version = manifest.version.clone();
+                }
+                if manifest.published_at_unix > st.max_published_at_unix {
+                    st.max_published_at_unix = manifest.published_at_unix;
+                }
+            }
+        };
+
+        let mut reload_actions = Vec::new();
+        let target_slot: Option<SlotId>;
+
+        match manifest.tier {
+            OtaTier::CellApp => {
+                // Tier 1: Live hot-swap via cell.install / ce-scale (zero reboot)
+                let cell_root = self.cells_dir().join(&manifest.component);
+                let ver_dir = cell_root.join(&manifest.version);
+                fs::create_dir_all(&ver_dir)?;
+                fs::copy(&fetch.cached_path, ver_dir.join(&manifest.artifact_name))?;
+                fs::write(
+                    ver_dir.join("release-manifest.json"),
+                    serde_json::to_string_pretty(manifest)?,
+                )?;
+                atomic_symlink(&cell_root.join("current"), Path::new(&manifest.version))?;
+                reload_actions.push(format!(
+                    "cell.install hot-swap {}@{} (zero reboot)",
+                    manifest.component, manifest.version
+                ));
+                for svc in &manifest.reload_services {
+                    reload_actions.push(format!("reload:{svc}"));
+                }
+                state.last_event = format!("cell-hotswap:{}@{}", manifest.component, manifest.version);
+                update_highwater(&mut state);
+                self.save_state(&state)?;
+                target_slot = None;
+            }
+            OtaTier::ShellFabric => {
+                // Tier 2: Atomic A/B symlink switch in /opt/ce-os/slots/{a,b} (zero reboot)
+                let next_slot = state.active_slot.other();
+                let slot_dir = self.shell_slots_dir().join(next_slot.as_str());
+                fs::create_dir_all(&slot_dir)?;
+                fs::copy(&fetch.cached_path, slot_dir.join(&manifest.artifact_name))?;
+                fs::write(
+                    slot_dir.join("release-manifest.json"),
+                    serde_json::to_string_pretty(manifest)?,
+                )?;
+
+                // Atomic POSIX symlink switch: /opt/ce-os/slots/current -> a|b
+                atomic_symlink(
+                    &self.shell_slots_dir().join("current"),
+                    Path::new(next_slot.as_str()),
+                )?;
+
+                if state.state == SlotHealthState::Confirmed {
+                    state.last_known_good = state.active_slot;
+                    state.last_known_good_version = state.active_version.clone();
+                }
+                state.active_slot = next_slot;
+                state.active_version = manifest.version.clone();
+                state.state = SlotHealthState::Pending;
+                state.pending_tier = Some(OtaTier::ShellFabric);
+                state.switched_at_unix = now;
+                state.deadline_secs = WATCHDOG_DEADLINE_SECS;
+                state.last_event = format!(
+                    "shell-fabric-switched-to-slot-{}:{}",
+                    next_slot.as_str(),
+                    manifest.version
+                );
+                update_highwater(&mut state);
+                self.save_state(&state)?;
+                self.write_grub_slot_env(&state)?;
+
+                for svc in &manifest.reload_services {
+                    reload_actions.push(format!("systemctl reload-or-restart {svc}"));
+                }
+                if reload_actions.is_empty() {
+                    reload_actions.push("systemctl reload-or-restart ce-os-shell ce-gpu-fabric".to_string());
+                }
+                target_slot = Some(next_slot);
+            }
+            OtaTier::FullOsLayer => {
+                // Tier 3: Full OS SquashFS / Kernel / nvdriver+amdgpu A/B slot staging
+                let next_slot = state.active_slot.other();
+                let os_slot_dir = self.os_slots_dir().join(next_slot.as_str());
+                fs::create_dir_all(&os_slot_dir)?;
+                fs::copy(&fetch.cached_path, os_slot_dir.join(&manifest.artifact_name))?;
+                fs::write(
+                    os_slot_dir.join("release-manifest.json"),
+                    serde_json::to_string_pretty(manifest)?,
+                )?;
+                fs::write(
+                    os_slot_dir.join("verified.sha256"),
+                    format!("{}  {}\n", fetch.sha256, manifest.artifact_name),
+                )?;
+                let pkg_list = FULL_OS_LAYER_TOOLCHAIN_PACKAGES
+                    .iter()
+                    .map(|p| format!("\"{p}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                fs::write(
+                    os_slot_dir.join("toolchain-packages.toml"),
+                    format!(
+                        "# [neon] author: neon — FullOsLayer local build-server toolchain manifest\n\
+                         [full_os_layer]\n\
+                         version = \"{}\"\n\
+                         local_compile_install = true\n\
+                         packages = [{}]\n",
+                        manifest.version, pkg_list
+                    ),
+                )?;
+
+                if state.state == SlotHealthState::Confirmed {
+                    state.last_known_good = state.active_slot;
+                    state.last_known_good_version = state.active_version.clone();
+                }
+                state.active_slot = next_slot;
+                state.active_version = manifest.version.clone();
+                state.state = SlotHealthState::Pending;
+                state.pending_tier = Some(OtaTier::FullOsLayer);
+                state.switched_at_unix = now;
+                state.deadline_secs = WATCHDOG_DEADLINE_SECS;
+                state.last_event = format!(
+                    "os-layer-staged-slot-{}:{} (pending-boot-confirm)",
+                    next_slot.as_str(),
+                    manifest.version
+                );
+                update_highwater(&mut state);
+                self.save_state(&state)?;
+                self.write_grub_slot_env(&state)?;
+
+                reload_actions.push(format!(
+                    "grub-next-boot slot={} fallback={} (120s watchdog armed)",
+                    next_slot.as_str(),
+                    state.last_known_good.as_str()
+                ));
+                target_slot = Some(next_slot);
+            }
+        }
+
+        Ok(OtaApplyReport {
+            release_id: manifest.release_id.clone(),
+            version: manifest.version.clone(),
+            tier: manifest.tier,
+            target_slot,
+            requires_reboot: manifest.tier.requires_reboot(),
+            fetch,
+            state,
+            reload_actions,
+        })
+    }
+
+    /// Perform immediate atomic rollback to `last_known_good` (updates symlink + GRUB env + state).
+    pub fn rollback_to_last_known_good(&self, reason: &str) -> Result<OtaSlotState> {
+        let mut state = self.ensure_initialized()?;
+        let lkg = state.last_known_good;
+        atomic_symlink(
+            &self.shell_slots_dir().join("current"),
+            Path::new(lkg.as_str()),
+        )?;
+
+        state.active_slot = lkg;
+        state.active_version = state.last_known_good_version.clone();
+        state.state = SlotHealthState::RolledBack;
+        state.pending_tier = None;
+        state.rollback_count = state.rollback_count.saturating_add(1);
+        state.last_event = format!("rollback-to-slot-{}: {}", lkg.as_str(), reason);
+
+        self.save_state(&state)?;
+        self.write_grub_slot_env(&state)?;
+        Ok(state)
+    }
+
+    /// Capability-gated explicit rollback command.
+    pub fn authorized_rollback(
+        &self,
+        capability: &CapabilityToken,
+        trusted_device_roots: &[String],
+        target_node_id: &str,
+        reason: &str,
+    ) -> Result<OtaSlotState> {
+        capability
+            .verify(
+                trusted_device_roots,
+                target_node_id,
+                &[SCOPE_OTA_ROLLBACK],
+                now_unix(),
+            )
+            .context("ce-cap/v1 capability rejected for OTA rollback")?;
+        self.rollback_to_last_known_good(reason)
+    }
+}
+
+/// POSIX atomic symlink switch (`ln -s <target> .tmp` then `rename` over `<link>`).
+pub fn atomic_symlink(link_path: &Path, target: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        if let Some(parent) = link_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = link_path.with_file_name(format!(
+            ".{}.swap",
+            link_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "current".to_string())
+        ));
+        let _ = fs::remove_file(&tmp);
+        symlink(target, &tmp)?;
+        fs::rename(&tmp, link_path)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(link_path, target.to_string_lossy().as_bytes())?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Automatic Rollback Watchdog (120s health confirmation window)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HealthSnapshot {
+    pub ce_scale_healthy: bool,
+    pub ce_door_healthy: bool,
+    pub ce_os_shell_healthy: bool,
+}
+
+impl HealthSnapshot {
+    pub fn all_healthy(&self) -> bool {
+        self.ce_scale_healthy && self.ce_door_healthy && self.ce_os_shell_healthy
+    }
+
+    pub fn failing_services(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if !self.ce_scale_healthy {
+            v.push("ce-scale");
+        }
+        if !self.ce_door_healthy {
+            v.push("ce-door");
+        }
+        if !self.ce_os_shell_healthy {
+            v.push("ce-os-shell");
+        }
+        v
+    }
+}
+
+pub trait HealthProbe {
+    fn check(&self) -> HealthSnapshot;
+}
+
+/// Live OS health probe checking systemd unit status / marker health files under `<root>`.
+pub struct LiveSystemHealthProbe {
+    pub root: PathBuf,
+}
+
+impl HealthProbe for LiveSystemHealthProbe {
+    fn check(&self) -> HealthSnapshot {
+        let probe_one = |name: &str| -> bool {
+            let marker = self.root.join("run/ce-os/health").join(format!("{name}.ok"));
+            if marker.exists() {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if self.root == Path::new("/") {
+                    if let Ok(st) = std::process::Command::new("systemctl")
+                        .args(["is-active", "--quiet", &format!("{name}.service")])
+                        .status()
+                    {
+                        return st.success();
+                    }
+                }
+            }
+            false
+        };
+        HealthSnapshot {
+            ce_scale_healthy: probe_one("ce-scale"),
+            ce_door_healthy: probe_one("ce-door"),
+            ce_os_shell_healthy: probe_one("ce-os-shell"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WatchdogVerdict {
+    AlreadyConfirmed,
+    ConfirmedNewSlot,
+    WaitingWithinDeadline,
+    RolledBackToLastKnownGood,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchdogReport {
+    pub verdict: WatchdogVerdict,
+    pub elapsed_secs: u64,
+    pub deadline_secs: u64,
+    pub health: HealthSnapshot,
+    pub state: OtaSlotState,
+}
+
+/// Evaluate the post-boot 120s watchdog against `now_ts` and `probe`.
+/// - Pending + all 3 services healthy -> commits slot (`Confirmed`, updates `last_known_good`).
+/// - Pending + unhealthy + `elapsed < deadline` -> `WaitingWithinDeadline`.
+/// - Pending + unhealthy + `elapsed >= deadline` -> AUTOMATIC ROLLBACK to `last_known_good`!
+pub fn evaluate_watchdog(
+    engine: &OtaEngine,
+    probe: &dyn HealthProbe,
+    now_ts: u64,
+) -> Result<WatchdogReport> {
+    let mut state = engine.load_state()?;
+    let health = probe.check();
+
+    if state.state != SlotHealthState::Pending {
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::AlreadyConfirmed,
+            elapsed_secs: 0,
+            deadline_secs: state.deadline_secs,
+            health,
+            state,
+        });
+    }
+
+    let elapsed = now_ts.saturating_sub(state.switched_at_unix);
+    let deadline = if state.deadline_secs == 0 {
+        WATCHDOG_DEADLINE_SECS
+    } else {
+        state.deadline_secs
+    };
+
+    if health.all_healthy() {
+        state.state = SlotHealthState::Confirmed;
+        state.last_known_good = state.active_slot;
+        state.last_known_good_version = state.active_version.clone();
+        state.pending_tier = None;
+        state.last_event = format!(
+            "slot-{}-confirmed-healthy-in-{}s",
+            state.active_slot.as_str(),
+            elapsed
+        );
+        engine.save_state(&state)?;
+        engine.write_grub_slot_env(&state)?;
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::ConfirmedNewSlot,
+            elapsed_secs: elapsed,
+            deadline_secs: deadline,
+            health,
+            state,
+        });
+    }
+
+    if elapsed >= deadline {
+        let failing = health.failing_services().join(",");
+        let reason = format!(
+            "health check failed past {}s deadline (unhealthy: {})",
+            deadline, failing
+        );
+        let rolled = engine.rollback_to_last_known_good(&reason)?;
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::RolledBackToLastKnownGood,
+            elapsed_secs: elapsed,
+            deadline_secs: deadline,
+            health,
+            state: rolled,
+        });
+    }
+
+    Ok(WatchdogReport {
+        verdict: WatchdogVerdict::WaitingWithinDeadline,
+        elapsed_secs: elapsed,
+        deadline_secs: deadline,
+        health,
+        state,
+    })
+}
+
+/// Helper to load a hex Ed25519 signing key file (compatible with `sovereign.key`).
+pub fn load_signing_key_file(path: &Path) -> Result<SigningKey> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read Ed25519 key {}", path.display()))?;
+    let bytes = hex::decode(raw.trim()).context("invalid hex in Ed25519 key file")?;
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("expected 32-byte Ed25519 signing key"))?;
+    Ok(SigningKey::from_bytes(&arr))
+}
+
+/// Convenience helper for `install.rs` to bootstrap OTA slot A & systemd units in a target rootfs.
+pub fn bootstrap_ota_in_rootfs(target_root: &Path) -> Result<()> {
+    let cache = LanReleaseCache::new(target_root.join("var/cache/ce-os/release-cache"));
+    let engine = OtaEngine::new(target_root.to_path_buf(), cache);
+    let _ = engine.ensure_initialized()?;
+
+    let sys_dir = target_root.join("etc/systemd/system");
+    let wants_dir = sys_dir.join("multi-user.target.wants");
+    let timers_dir = sys_dir.join("timers.target.wants");
+    fs::create_dir_all(&wants_dir)?;
+    fs::create_dir_all(&timers_dir)?;
+
+    fs::write(
+        sys_dir.join("ce-ota.service"),
+        include_str!("../../ota/ce-ota.service"),
+    )?;
+    fs::write(
+        sys_dir.join("ce-ota.timer"),
+        include_str!("../../ota/ce-ota.timer"),
+    )?;
+    fs::write(
+        sys_dir.join("ce-ota-watchdog.service"),
+        include_str!("../../ota/ce-ota-watchdog.service"),
+    )?;
+    fs::write(
+        sys_dir.join("ce-ota-cache.service"),
+        include_str!("../../ota/ce-ota-cache.service"),
+    )?;
+    fs::write(
+        sys_dir.join("ce-build-node.service"),
+        include_str!("../../ota/ce-build-node.service"),
+    )?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for (dir, unit) in [
+            (&timers_dir, "ce-ota.timer"),
+            (&wants_dir, "ce-ota-watchdog.service"),
+            (&wants_dir, "ce-ota-cache.service"),
+            (&wants_dir, "ce-build-node.service"),
+        ] {
+            let link = dir.join(unit);
+            let _ = fs::remove_file(&link);
+            symlink(format!("/etc/systemd/system/{unit}"), &link)?;
+        }
+    }
+    Ok(())
+}
+
+/// Helper to create a fresh sovereign identity (re-exported for CLI convenience).
+pub fn new_release_signing_identity() -> SovereignIdentity {
+    SovereignIdentity::generate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct StaticProbe(HealthSnapshot);
+    impl HealthProbe for StaticProbe {
+        fn check(&self) -> HealthSnapshot {
+            self.0.clone()
+        }
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d = std::env::temp_dir().join(format!("ce-ota-unit-{tag}-{nanos}"));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn unit_manifest_signature_and_tamper_rejection() {
+        let work = tmp_dir("sig");
+        let artifact = work.join("ce-os-shell-0.2.0.tar.zst");
+        fs::write(&artifact, b"shell-bundle-payload-v0.2.0").unwrap();
+
+        let release_id = SovereignIdentity::generate();
+        let rogue_id = SovereignIdentity::generate();
+
+        let manifest = OtaReleaseManifest::sign_for_artifact(
+            &release_id.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "0.2.0",
+            &artifact,
+            "http://releases.ce-net.com/ce-os-shell-0.2.0.tar.zst",
+            vec!["ce-os-shell".to_string()],
+        )
+        .unwrap();
+
+        manifest
+            .verify_signature(&[release_id.public_key_hex.clone()])
+            .expect("valid signature must pass");
+
+        // Untrusted key rejected
+        assert!(manifest
+            .verify_signature(&[rogue_id.public_key_hex.clone()])
+            .is_err());
+
+        // Tampered version rejected
+        let mut tampered = manifest.clone();
+        tampered.version = "0.2.1-evil".to_string();
+        assert!(tampered
+            .verify_signature(&[release_id.public_key_hex.clone()])
+            .is_err());
+
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn unit_watchdog_confirms_or_auto_rolls_back_to_slot_a() {
+        let work = tmp_dir("wd");
+        let root = work.join("rootfs");
+        let wan = work.join("wan");
+        fs::create_dir_all(&wan).unwrap();
+
+        let payload = wan.join("ce-os-shell-0.3.0.pkg");
+        fs::write(&payload, b"new-shell-slot-b-v0.3.0").unwrap();
+
+        let release_signer = SovereignIdentity::generate();
+        let device = SovereignIdentity::generate();
+        let cap = device.mint_install_capability(3600);
+
+        let manifest = OtaReleaseManifest::sign_for_artifact(
+            &release_signer.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "0.3.0",
+            &payload,
+            "http://127.0.0.1:1/unused",
+            vec!["ce-os-shell".to_string()],
+        )
+        .unwrap();
+
+        let mut cache = LanReleaseCache::new(root.join("var/cache/ce-os/release-cache"));
+        cache.wan_staging_dir = Some(wan);
+        let engine = OtaEngine::new(root.clone(), cache);
+
+        let rep = engine
+            .apply_release(
+                &manifest,
+                &[release_signer.public_key_hex.clone()],
+                &cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+            )
+            .unwrap();
+        assert_eq!(rep.target_slot, Some(SlotId::B));
+        assert_eq!(rep.state.state, SlotHealthState::Pending);
+        assert_eq!(
+            fs::read_link(root.join("opt/ce-os/slots/current")).unwrap(),
+            Path::new("b")
+        );
+
+        // Simulate unhealthy boot at t + 60s -> still waiting within 120s window
+        let unhealthy = StaticProbe(HealthSnapshot {
+            ce_scale_healthy: true,
+            ce_door_healthy: true,
+            ce_os_shell_healthy: false,
+        });
+        let w1 = evaluate_watchdog(&engine, &unhealthy, rep.state.switched_at_unix + 60).unwrap();
+        assert_eq!(w1.verdict, WatchdogVerdict::WaitingWithinDeadline);
+
+        // Simulate unhealthy boot at t + 125s -> AUTOMATIC ROLLBACK to Slot A!
+        let w2 = evaluate_watchdog(&engine, &unhealthy, rep.state.switched_at_unix + 125).unwrap();
+        assert_eq!(w2.verdict, WatchdogVerdict::RolledBackToLastKnownGood);
+        assert_eq!(w2.state.active_slot, SlotId::A);
+        assert_eq!(w2.state.state, SlotHealthState::RolledBack);
+        assert_eq!(
+            fs::read_link(root.join("opt/ce-os/slots/current")).unwrap(),
+            Path::new("a")
+        );
+        let grub_env = fs::read_to_string(root.join("boot/grub/ce-ota-slot.env")).unwrap();
+        assert!(grub_env.contains("set ce_ota_slot=a"));
+
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn unit_rt7_lan_cache_concurrent_50_peers_256kib() {
+        let work = tmp_dir("rt7-lan50");
+        let wan_dir = work.join("wan");
+        let peer0_dir = work.join("peer0");
+        fs::create_dir_all(&wan_dir).unwrap();
+        fs::create_dir_all(&peer0_dir).unwrap();
+
+        let payload: Vec<u8> = (0..(256 * 1024)).map(|i| ((i * 7 + 13) % 251) as u8).collect();
+        let art = wan_dir.join("bundle-256k.bin");
+        fs::write(&art, &payload).unwrap();
+
+        let signer = SovereignIdentity::generate();
+        let manifest = OtaReleaseManifest::sign_for_artifact(
+            &signer.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "2.0.0",
+            &art,
+            "http://127.0.0.1:1/unused",
+            vec![],
+        )
+        .unwrap();
+
+        // Seed peer0 once from WAN
+        let mut p0 = LanReleaseCache::new(peer0_dir.clone());
+        p0.wan_staging_dir = Some(wan_dir);
+        let first = p0.fetch_verified(&manifest).unwrap();
+        assert_eq!(first.sha256, manifest.sha256);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = stop.clone();
+        let srv_dir = peer0_dir.clone();
+        let srv = std::thread::spawn(move || {
+            let _ = serve_release_cache_http(listener, srv_dir, stop_c);
+        });
+
+        let mut handles = Vec::new();
+        for idx in 0..50 {
+            let cdir = work.join(format!("peer-{idx:02}"));
+            let a = addr.clone();
+            let m = manifest.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut cache = LanReleaseCache::new(cdir);
+                cache.lan_http_peers = vec![a];
+                cache.wan_staging_dir = None;
+                let res = cache.fetch_verified(&m).expect("LAN mirror fetch must succeed");
+                assert_eq!(res.sha256, m.sha256);
+                assert_eq!(res.size_bytes, 256 * 1024);
+                assert!(matches!(res.source, FetchSource::LanPeerHttp(_)));
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&addr);
+        srv.join().unwrap();
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn unit_rt12_anti_rollback_blocks_downgrade_and_supports_authorized_override() {
+        let work = tmp_dir("rt12-ar");
+        let root = work.join("rootfs");
+        let wan = work.join("wan");
+        fs::create_dir_all(&wan).unwrap();
+
+        let p1 = wan.join("shell-1.0.0.tar");
+        let p2 = wan.join("shell-2.0.0.tar");
+        let p2_old_ts = wan.join("shell-2.0.0-oldts.tar");
+        fs::write(&p1, b"shell-v1.0.0-older").unwrap();
+        fs::write(&p2, b"shell-v2.0.0-newer").unwrap();
+        fs::write(&p2_old_ts, b"shell-v2.0.0-backdated-ts").unwrap();
+
+        let signer = SovereignIdentity::generate();
+        let device = SovereignIdentity::generate();
+        let full_cap = device.mint_install_capability(3600);
+        let apply_only_cap = CapabilityToken::mint_root(
+            &device.signing_key,
+            &device.verifying_key,
+            device.node_id.clone(),
+            vec![SCOPE_OTA_APPLY.to_string()],
+            now_unix(),
+            3600,
+        );
+
+        let m1 = OtaReleaseManifest::sign_for_artifact(
+            &signer.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "1.0.0",
+            &p1,
+            "http://127.0.0.1:1/unused",
+            vec![],
+        )
+        .unwrap();
+        let m2 = OtaReleaseManifest::sign_for_artifact(
+            &signer.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "2.0.0",
+            &p2,
+            "http://127.0.0.1:1/unused",
+            vec![],
+        )
+        .unwrap();
+
+        // Create a validly signed v2.0.0 manifest with a strictly older published_at_unix timestamp
+        let mut m2_backdated = OtaReleaseManifest::sign_for_artifact(
+            &signer.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-shell",
+            "2.0.0",
+            &p2_old_ts,
+            "http://127.0.0.1:1/unused",
+            vec![],
+        )
+        .unwrap();
+        m2_backdated.published_at_unix = m2.published_at_unix.saturating_sub(600);
+        let d = m2_backdated.canonical_digest();
+        m2_backdated.signature_hex = hex::encode(signer.signing_key.sign(&d).to_bytes());
+
+        let mut cache = LanReleaseCache::new(root.join("var/cache/ce-os/release-cache"));
+        cache.wan_staging_dir = Some(wan);
+        let engine = OtaEngine::new(root.clone(), cache);
+
+        // Apply v2.0.0 -> succeeds and sets high-water mark
+        let rep2 = engine
+            .apply_release(
+                &m2,
+                &[signer.public_key_hex.clone()],
+                &full_cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+            )
+            .unwrap();
+        assert_eq!(rep2.state.active_version, "2.0.0");
+
+        // Downgrade replay v1.0.0 -> MUST fail closed!
+        let err_ver = engine
+            .apply_release(
+                &m1,
+                &[signer.public_key_hex.clone()],
+                &full_cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+            )
+            .unwrap_err();
+        assert!(err_ver.to_string().contains("anti-rollback"), "got: {err_ver}");
+
+        // Backdated published_at_unix replay -> MUST fail closed!
+        let err_ts = engine
+            .apply_release(
+                &m2_backdated,
+                &[signer.public_key_hex.clone()],
+                &full_cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+            )
+            .unwrap_err();
+        assert!(err_ts.to_string().contains("anti-rollback"), "got: {err_ts}");
+
+        // Emergency --allow-rollback WITHOUT ce.ota.rollback cap -> MUST fail closed!
+        let err_nocap = engine
+            .apply_release_with_options(
+                &m1,
+                &[signer.public_key_hex.clone()],
+                &apply_only_cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+                true,
+            )
+            .unwrap_err();
+        assert!(err_nocap.to_string().contains("rollback"), "got: {err_nocap}");
+
+        // Emergency --allow-rollback WITH ce.ota.rollback cap -> succeeds!
+        let rep_override = engine
+            .apply_release_with_options(
+                &m1,
+                &[signer.public_key_hex.clone()],
+                &full_cap,
+                &[device.public_key_hex.clone()],
+                &device.node_id,
+                true,
+            )
+            .unwrap();
+        assert_eq!(rep_override.state.active_version, "1.0.0");
+
+        let _ = fs::remove_dir_all(&work);
+    }
+}
