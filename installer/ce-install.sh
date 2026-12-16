@@ -32,8 +32,8 @@ for d in bin sbin etc usr lib lib64 opt var root home; do
 done
 mkdir -p /mnt/ceos/proc /mnt/ceos/sys /mnt/ceos/dev /mnt/ceos/tmp /mnt/ceos/run /mnt/ceos/mnt /mnt/ceos/boot /mnt/ceos/var/log /mnt/ceos/var/lib/ce-os
 chmod 1777 /mnt/ceos/tmp
-if [ -x /opt/ce-os/usb-deploy/install-defab-stack.sh ]; then
-  /opt/ce-os/usb-deploy/install-defab-stack.sh --root /mnt/ceos
+if [ -f /opt/ce-os/usb-deploy/install-defab-stack.sh ]; then
+  /bin/sh /opt/ce-os/usb-deploy/install-defab-stack.sh --root /mnt/ceos
 fi
 
 cp /boot/vmlinuz /mnt/ceos/boot/vmlinuz

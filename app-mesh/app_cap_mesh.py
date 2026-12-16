@@ -410,29 +410,33 @@ class AppMeshBroker:
                 finally:
                     fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
-    def _load_state(self) -> None:
-        with self._locked():
-            if self._revocations_path.is_file():
-                raw = json.loads(self._revocations_path.read_text(encoding="utf-8"))
-                if not isinstance(raw, list):
-                    raise ValueError("Corrupted revocations.json: expected list")
-                loaded: set[tuple[str, int]] = set()
-                for item in raw:
-                    issuer = item.get("issuer")
-                    nonce = item.get("nonce")
-                    if not isinstance(issuer, str) or not HEX64_RE.fullmatch(issuer) or type(nonce) is not int:
-                        raise ValueError("Corrupted revocation entry")
-                    loaded.add((issuer, nonce))
-                self.revoked_entries = loaded
+    def _sync_from_disk_locked(self) -> None:
+        """Reload revocations and any newly appended audit rows from disk (caller MUST hold _locked)."""
+        if self._revocations_path.is_file():
+            raw = json.loads(self._revocations_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                raise ValueError("Corrupted revocations.json: expected list")
+            loaded: set[tuple[str, int]] = set()
+            for item in raw:
+                issuer = item.get("issuer")
+                nonce = item.get("nonce")
+                if not isinstance(issuer, str) or not HEX64_RE.fullmatch(issuer) or type(nonce) is not int:
+                    raise ValueError("Corrupted revocation entry")
+                loaded.add((issuer, nonce))
+            self.revoked_entries = loaded
 
-            if self._audit_path.is_file():
-                rows: list[dict[str, Any]] = []
-                for line in self._audit_path.read_text(encoding="utf-8").splitlines():
-                    if not line.strip():
-                        continue
-                    rows.append(json.loads(line))
-                prev = "0" * 64
-                for idx, row in enumerate(rows, start=1):
+        if self._audit_path.is_file():
+            lines = [ln for ln in self._audit_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if len(lines) < len(self.audit_chain):
+                raise ValueError(
+                    f"Corrupted audit chain: truncated on disk ({len(lines)} < {len(self.audit_chain)})"
+                )
+            if len(lines) > len(self.audit_chain):
+                prev = self._head_hash
+                start_idx = len(self.audit_chain) + 1
+                for offset, line in enumerate(lines[len(self.audit_chain):]):
+                    idx = start_idx + offset
+                    row = json.loads(line)
                     if row.get("seq") != idx or row.get("prev") != prev:
                         raise ValueError(f"Corrupted audit chain at seq {idx}")
                     check = {k: v for k, v in row.items() if k != "hash"}
@@ -441,15 +445,28 @@ class AppMeshBroker:
                     ).hexdigest()
                     if digest != row.get("hash"):
                         raise ValueError(f"Tampered audit row at seq {idx}")
+                    self.audit_chain.append(row)
                     prev = digest
-                self.audit_chain = rows
                 self._head_hash = prev
+
+    def _load_state(self) -> None:
+        with self._locked():
+            self._sync_from_disk_locked()
+
+    def current_revocations(self) -> set[tuple[str, int]]:
+        """Return a fresh snapshot of persisted revocations (reloaded under flock)."""
+        with self._locked():
+            self._sync_from_disk_locked()
+            return set(self.revoked_entries)
 
     def _persist_revocations(self) -> None:
         items = [{"issuer": i, "nonce": n} for (i, n) in sorted(self.revoked_entries)]
         atomic_write_json(self._revocations_path, items)
 
     def _append_audit(self, kind: str, record: dict[str, Any]) -> dict[str, Any]:
+        # Always sync head seq/hash from disk under flock before appending so multi-writer
+        # processes never fork audit.jsonl.
+        self._sync_from_disk_locked()
         entry = {
             "seq": len(self.audit_chain) + 1,
             "at": int(time.time()),
@@ -460,12 +477,12 @@ class AppMeshBroker:
         canonical = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8")
         digest = hashlib.sha256(canonical).hexdigest()
         entry["hash"] = digest
-        self._head_hash = digest
-        self.audit_chain.append(entry)
         with self._audit_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
             f.flush()
             os.fsync(f.fileno())
+        self._head_hash = digest
+        self.audit_chain.append(entry)
         return entry
 
     def issue_profile_grant(
@@ -547,12 +564,13 @@ class AppMeshBroker:
         return grant
 
     def revoke(self, issuer_node_id: str, nonce: int, reason: str = "operator-revoke") -> None:
-        """Persist revocation of `(issuer_node_id, nonce)`. Kills any chain descending from it."""
+        """Persist revocation of `(issuer_node_id, nonce)`. Reloads & merges under flock."""
         if not HEX64_RE.fullmatch(issuer_node_id):
             raise ValueError("issuer_node_id must be 64-hex")
         if type(nonce) is not int or nonce < 0:
             raise ValueError("nonce must be non-negative int")
         with self._locked():
+            self._sync_from_disk_locked()
             self.revoked_entries.add((issuer_node_id, nonce))
             self._persist_revocations()
             self._append_audit(
@@ -585,8 +603,7 @@ class AppMeshBroker:
         if require_pop:
             pop = caller_app.sign_pop(action=action, target_node_id=target_laptop.node_id, body=body)
 
-        with self._locked():
-            revoked_snapshot = set(self.revoked_entries)
+        revoked_snapshot = self.current_revocations()
 
         res = target_laptop.verify_grant(
             token=token,
@@ -612,6 +629,7 @@ class AppMeshBroker:
 
     def verify_audit_chain(self) -> tuple[bool, int]:
         with self._locked():
+            self._sync_from_disk_locked()
             prev = "0" * 64
             for idx, row in enumerate(self.audit_chain, start=1):
                 if row["seq"] != idx or row["prev"] != prev:

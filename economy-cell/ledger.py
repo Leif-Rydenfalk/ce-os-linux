@@ -1,15 +1,19 @@
-"""Fail-closed, durable, Ed25519-verified `.cell` Compute Economy & Settlement Ledger (w8).
+"""Fail-closed, multi-instance-safe, Ed25519-signed `.cell` Compute Economy Ledger (w16).
 
-Fixes all w5 scrutiny defects (Defects #3 & #4):
+Hardened against all w8 scrutiny defects (Items 3 & 4):
 - Fail-closed authorization: `authorizer=None` denies EVERYTHING (zero ambient allow).
-- First-class `CeIamAuthorizer`: authenticates every call via real `ce-iam verify --json` +
-  bound `ce-pop-v1` + full-chain cryptographic revocation from `app_cap_mesh`.
-- Real Ed25519 receipts bound directly to `ce-iam` `node_id`s (no random HMAC secrets) AND
-  mandatory independent host/runtime isolation attestation (`attester_node_id != worker_node_id`)
-  so workers cannot self-attest their own sandbox or metering counters.
-- Durable restart reload + concurrency safety: all reads/mutations run under `threading.RLock`
-  + `fcntl.flock` with `fsync` to `journal_path`; `__init__` replays and cryptographically
-  verifies the entire JSONL hash chain on startup.
+- `CeIamAuthorizer`: reloads `AppMeshBroker` revocations under `flock` on EVERY auth check AND
+  enforces a durable, `flock`-locked `PopReplayCache` (TTL 600s > 300s `ce-pop-v1` max age)
+  so replaying any signed POST raises `LedgerError("PopReplay")` -> HTTP 409.
+- Real dual-Ed25519 receipts (`worker_sig` + independent host `attester_sig`, self-attestation
+  refused) bound directly to `ce-iam` `node_id`s.
+- Multi-instance concurrency & tamper/truncation resistance:
+  - Every read/mutation runs under `RLock` + `fcntl.flock` and calls `_sync_from_journal_locked()`
+    to replay any new rows written by other processes before validating/mutating (preventing
+    two-instance double-spend and journal seq/prev forks).
+  - Every journal row is Ed25519-signed by the ledger's persistent signing key (`ledger_node_id`,
+    `ledger_sig`), and `<journal>.checkpoint.json` stores an Ed25519-signed `{seq, head}`
+    checkpoint so BOTH truncation rollbacks AND forged-row appends fail closed!
 """
 
 from __future__ import annotations
@@ -31,7 +35,12 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT / "app-mesh") not in sys.path:
     sys.path.insert(0, str(_ROOT / "app-mesh"))
 
-from app_cap_mesh import AppIdentity, AppMeshBroker, verify_ed25519_sig  # noqa: E402
+from app_cap_mesh import (  # noqa: E402
+    AppIdentity,
+    AppMeshBroker,
+    atomic_write_json,
+    verify_ed25519_sig,
+)
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_ISOLATION = frozenset({"W", "I2", "I3", "bwrap+scope"})
@@ -42,6 +51,8 @@ KES_PER_USD = 129         # Indicative Nairobi KES/USD conversion for reporting
 
 WORKER_DOMAIN = b"defab-work-receipt-v2:"
 ATTESTER_DOMAIN = b"defab-isolation-attestation-v2:"
+LEDGER_ROW_DOMAIN = b"defab-ledger-row-v2:"
+LEDGER_CHECKPOINT_DOMAIN = b"defab-ledger-checkpoint-v2:"
 
 
 class LedgerError(Exception):
@@ -102,6 +113,8 @@ def verify_attested_receipt(
     registered_workers: set[str],
 ) -> str:
     """Cryptographically verify BOTH worker Ed25519 signature AND independent host attestation."""
+    if not isinstance(receipt, dict):
+        raise LedgerError("InvalidReceipt", "receipt must be a JSON object")
     rh = receipt.get("receipt_hash")
     worker_id = receipt.get("worker_node_id")
     worker_sig = receipt.get("worker_sig")
@@ -162,17 +175,72 @@ def price_receipt(receipt: dict[str, Any]) -> int:
     return max(1, cost)
 
 
+class PopReplayCache:
+    """Durable, `flock`-locked `ce-pop-v1` replay cache (TTL > 300s max PoP age)."""
+
+    def __init__(self, cache_path: Optional[Path] = None, ttl_s: int = 600) -> None:
+        self.cache_path = Path(cache_path) if cache_path is not None else None
+        self.ttl_s = ttl_s
+        self._lock = threading.RLock()
+        self._lock_path = (
+            self.cache_path.with_suffix(self.cache_path.suffix + ".lock")
+            if self.cache_path is not None
+            else None
+        )
+        self._seen: dict[str, float] = {}
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with self._lock:
+            if self._lock_path is not None:
+                self._lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with self._lock_path.open("a+") as lf:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+                    try:
+                        yield
+                    finally:
+                        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            else:
+                yield
+
+    def check_and_consume(self, requester: str, pop: dict[str, str]) -> bool:
+        """Atomically record a PoP key. Returns True if fresh, False if replayed."""
+        key = hashlib.sha256(
+            f"{requester}|{pop.get('pop_msg','')}|{pop.get('pop_sig','')}".encode("utf-8")
+        ).hexdigest()
+        now = time.time()
+        with self._locked():
+            if self.cache_path is not None and self.cache_path.is_file():
+                try:
+                    disk = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                    if isinstance(disk, dict):
+                        self._seen = {str(k): float(v) for k, v in disk.items()}
+                except (OSError, ValueError):
+                    pass
+            # Prune expired entries beyond TTL window
+            cutoff = now - self.ttl_s
+            self._seen = {k: ts for k, ts in self._seen.items() if ts >= cutoff}
+            if key in self._seen:
+                return False
+            self._seen[key] = now
+            if self.cache_path is not None:
+                atomic_write_json(self.cache_path, self._seen)
+            return True
+
+
 class CeIamAuthorizer:
-    """Real `ce-iam` capability + bound `ce-pop-v1` + full-chain revocation authorizer."""
+    """Real `ce-iam` capability + bound `ce-pop-v1` + live revocation + PoP replay cache."""
 
     def __init__(
         self,
         ledger_identity: AppIdentity,
         broker: Optional[AppMeshBroker] = None,
+        replay_cache: Optional[PopReplayCache] = None,
         allow_offline_local_revocation: bool = False,
     ) -> None:
         self.ledger_identity = ledger_identity
         self.broker = broker
+        self.replay_cache = replay_cache if replay_cache is not None else PopReplayCache()
         self.allow_offline_local_revocation = allow_offline_local_revocation
 
     def authorize_request(
@@ -185,7 +253,8 @@ class CeIamAuthorizer:
     ) -> bool:
         if not token or not requester_node_id or (require_pop and pop is None):
             return False
-        revoked = set(self.broker.revoked_entries) if self.broker is not None else None
+        # Always reload fresh revocations from disk under flock on every auth check!
+        revoked = self.broker.current_revocations() if self.broker is not None else None
         res = self.ledger_identity.verify_grant(
             token=token,
             requester_node_id=requester_node_id,
@@ -195,7 +264,13 @@ class CeIamAuthorizer:
             revoked_entries=revoked,
             allow_offline_local_revocation=self.allow_offline_local_revocation,
         )
-        return res.get("allowed") is True
+        if res.get("allowed") is not True:
+            return False
+        # After cryptographic verification passes, atomically consume PoP to block replay!
+        if require_pop and pop is not None:
+            if not self.replay_cache.check_and_consume(requester_node_id, pop):
+                raise LedgerError("PopReplay", "ce-pop-v1 proof already consumed")
+        return True
 
     def __call__(self, caller: Any, right: str) -> bool:
         """Callable adapter: `caller` must be a dict `{requester, token, pop}`."""
@@ -215,15 +290,15 @@ def _deny_all(_caller: Any, _right: str) -> bool:
 
 
 class ComputeEconomyLedger:
-    """Fail-closed, durable, thread/process-locked double-entry compute economy ledger."""
+    """Fail-closed, multi-instance-safe, Ed25519-signed double-entry compute economy ledger."""
 
     def __init__(
         self,
         journal_path: Optional[Path] = None,
         authorizer: Optional[Callable[[Any, str], bool]] = None,
+        ledger_identity: Optional[AppIdentity] = None,
     ) -> None:
         self.journal_path = Path(journal_path) if journal_path is not None else None
-        # FAIL CLOSED: when authorizer is omitted, EVERY operation is denied.
         self.authorizer: Callable[[Any, str], bool] = authorizer if authorizer is not None else _deny_all
         self._lock = threading.RLock()
         self._lock_path = (
@@ -231,6 +306,19 @@ class ComputeEconomyLedger:
             if self.journal_path is not None
             else None
         )
+        self._checkpoint_path = (
+            self.journal_path.with_suffix(self.journal_path.suffix + ".checkpoint.json")
+            if self.journal_path is not None
+            else None
+        )
+        if ledger_identity is not None:
+            self._signer: Optional[AppIdentity] = ledger_identity
+        elif self.journal_path is not None:
+            signer_dir = self.journal_path.parent / f".{self.journal_path.name}.signer"
+            self._signer = AppIdentity("ledger-journal-signer", signer_dir)
+        else:
+            self._signer = None
+
         self.balances: dict[str, int] = {"commons:stewardship": 0}
         self.escrows: dict[str, dict[str, Any]] = {}
         self.settled_receipts: set[str] = set()
@@ -241,8 +329,9 @@ class ComputeEconomyLedger:
         self.total_paid_out: int = 0
         self.chain: list[dict[str, Any]] = []
         self._head_hash: str = "0" * 64
-        if self.journal_path is not None and self.journal_path.is_file():
-            self._reload_from_journal()
+        if self.journal_path is not None:
+            with self._locked():
+                self._sync_from_journal_locked()
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -269,6 +358,60 @@ class ComputeEconomyLedger:
         if not self.authorizer(caller, right):
             raise LedgerError("CapabilityDenied", f"caller {self._actor_label(caller)} lacks {right}")
         return self._actor_label(caller)
+
+    def _verify_checkpoint_locked(self) -> Optional[dict[str, Any]]:
+        if self._checkpoint_path is None or not self._checkpoint_path.is_file():
+            return None
+        try:
+            cp = json.loads(self._checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise LedgerError("CorruptedCheckpoint", f"invalid checkpoint JSON: {exc}") from exc
+        if not isinstance(cp, dict):
+            raise LedgerError("CorruptedCheckpoint", "checkpoint must be an object")
+        seq = cp.get("seq")
+        head = cp.get("head")
+        signer_id = cp.get("ledger_node_id")
+        sig = cp.get("checkpoint_sig")
+        if self._signer is not None and signer_id != self._signer.node_id:
+            raise LedgerError("BadCheckpointSignature", "checkpoint signer mismatch")
+        if type(seq) is not int or seq < 0 or not isinstance(head, str) or not HEX64_RE.fullmatch(head):
+            raise LedgerError("CorruptedCheckpoint", "malformed checkpoint seq/head")
+        payload = canonical_json({"seq": seq, "head": head, "ledger_node_id": signer_id})
+        if not isinstance(sig, str) or not verify_ed25519_sig(signer_id, LEDGER_CHECKPOINT_DOMAIN + payload, sig):
+            raise LedgerError("BadCheckpointSignature", "Ed25519 checkpoint signature invalid")
+        return cp
+
+    def _write_checkpoint_locked(self) -> None:
+        if self._checkpoint_path is None or self._signer is None:
+            return
+        body = {
+            "seq": len(self.chain),
+            "head": self._head_hash,
+            "ledger_node_id": self._signer.node_id,
+        }
+        sig = self._signer.sign_ed25519(LEDGER_CHECKPOINT_DOMAIN + canonical_json(body))
+        atomic_write_json(self._checkpoint_path, {**body, "checkpoint_sig": sig})
+
+    def _verify_row_hash_and_sig(self, row: dict[str, Any], expected_seq: int, expected_prev: str) -> str:
+        if row.get("seq") != expected_seq or row.get("prev") != expected_prev:
+            raise LedgerError("CorruptedJournal", f"sequence/prev mismatch at seq {expected_seq}")
+        body = {k: v for k, v in row.items() if k not in ("hash", "ledger_node_id", "ledger_sig")}
+        expected_hash = hashlib.sha256(canonical_json(body)).hexdigest()
+        if expected_hash != row.get("hash"):
+            raise LedgerError("CorruptedJournal", f"hash mismatch at seq {expected_seq}")
+        if self._signer is not None:
+            row_signer = row.get("ledger_node_id")
+            row_sig = row.get("ledger_sig")
+            if row_signer != self._signer.node_id:
+                raise LedgerError("BadRowSignature", f"row signer mismatch at seq {expected_seq}")
+            if not isinstance(row_sig, str) or not verify_ed25519_sig(
+                row_signer, LEDGER_ROW_DOMAIN + expected_hash.encode("ascii"), row_sig
+            ):
+                raise LedgerError("BadRowSignature", f"invalid Ed25519 row signature at seq {expected_seq}")
+        if row["kind"] not in ("mint", "payout", "register_worker", "register_attester"):
+            if sum(e["delta"] for e in row["entries"]) != 0:
+                raise LedgerError("CorruptedJournal", f"unbalanced entries at seq {expected_seq}")
+        return expected_hash
 
     def _apply_row_to_state(self, row: dict[str, Any]) -> None:
         kind = row["kind"]
@@ -316,37 +459,58 @@ class ComputeEconomyLedger:
         else:
             raise LedgerError("CorruptedJournal", f"unknown journal row kind {kind!r}")
 
-    def _reload_from_journal(self) -> None:
-        assert self.journal_path is not None
-        with self._locked():
-            prev = "0" * 64
-            lines = self.journal_path.read_text(encoding="utf-8").splitlines()
-            for idx, line in enumerate(lines, start=1):
-                if not line.strip():
-                    continue
+    def _sync_from_journal_locked(self) -> None:
+        """Reload any rows appended by other instances and verify signed checkpoint (under flock)."""
+        if self.journal_path is None:
+            return
+        cp = self._verify_checkpoint_locked()
+        if not self.journal_path.is_file():
+            if cp is not None and cp["seq"] > 0:
+                raise LedgerError("JournalTruncated", f"journal deleted while checkpoint expects seq {cp['seq']}")
+            return
+        lines = [ln for ln in self.journal_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(lines) < len(self.chain):
+            raise LedgerError("JournalTruncated", f"journal shrank on disk ({len(lines)} < {len(self.chain)})")
+        if cp is not None:
+            if len(lines) < cp["seq"]:
+                raise LedgerError(
+                    "JournalTruncated",
+                    f"journal truncated to {len(lines)} rows; signed checkpoint requires seq {cp['seq']}",
+                )
+            if len(lines) > cp["seq"]:
+                raise LedgerError(
+                    "CorruptedJournal",
+                    f"uncheckpointed/forged rows beyond signed checkpoint ({len(lines)} > {cp['seq']})",
+                )
+        elif len(lines) > 0 and self._signer is not None:
+            raise LedgerError("CorruptedCheckpoint", "missing signed checkpoint for non-empty journal")
+
+        if len(lines) > len(self.chain):
+            prev = self._head_hash
+            start_seq = len(self.chain) + 1
+            for offset, line in enumerate(lines[len(self.chain):]):
+                seq = start_seq + offset
                 try:
                     row = json.loads(line)
                 except ValueError as exc:
-                    raise LedgerError("CorruptedJournal", f"invalid JSON at line {idx}: {exc}") from exc
-                if row.get("seq") != idx or row.get("prev") != prev:
-                    raise LedgerError("CorruptedJournal", f"sequence/prev mismatch at seq {idx}")
-                body = {k: v for k, v in row.items() if k != "hash"}
-                expected = hashlib.sha256(canonical_json(body)).hexdigest()
-                if expected != row.get("hash"):
-                    raise LedgerError("CorruptedJournal", f"hash mismatch at seq {idx}")
-                if row["kind"] not in ("mint", "payout", "register_worker", "register_attester"):
-                    if sum(e["delta"] for e in row["entries"]) != 0:
-                        raise LedgerError("CorruptedJournal", f"unbalanced entries at seq {idx}")
+                    raise LedgerError("CorruptedJournal", f"invalid JSON at seq {seq}: {exc}") from exc
+                digest = self._verify_row_hash_and_sig(row, seq, prev)
                 self._apply_row_to_state(row)
                 self.chain.append(row)
-                prev = expected
+                prev = digest
             self._head_hash = prev
-            total_balances = sum(self.balances.values())
-            if total_balances != self.total_minted - self.total_paid_out:
-                raise LedgerError("CorruptedJournal", "conservation invariant failed on reload")
 
-    def _append(self, kind: str, actor: str, entries: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any]:
-        row = {
+        if cp is not None and (len(self.chain) != cp["seq"] or self._head_hash != cp["head"]):
+            raise LedgerError("JournalTruncated", "journal head does not match signed checkpoint")
+
+        total_balances = sum(self.balances.values())
+        if total_balances != self.total_minted - self.total_paid_out:
+            raise LedgerError("CorruptedJournal", "conservation invariant failed on sync")
+
+    def _append_locked(
+        self, kind: str, actor: str, entries: list[dict[str, Any]], meta: dict[str, Any]
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {
             "seq": len(self.chain) + 1,
             "at": int(time.time()),
             "kind": kind,
@@ -357,6 +521,9 @@ class ComputeEconomyLedger:
         }
         digest = hashlib.sha256(canonical_json(row)).hexdigest()
         row["hash"] = digest
+        if self._signer is not None:
+            row["ledger_node_id"] = self._signer.node_id
+            row["ledger_sig"] = self._signer.sign_ed25519(LEDGER_ROW_DOMAIN + digest.encode("ascii"))
         if self.journal_path is not None:
             self.journal_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with self.journal_path.open("a", encoding="utf-8") as f:
@@ -365,10 +532,12 @@ class ComputeEconomyLedger:
                 os.fsync(f.fileno())
         self._head_hash = digest
         self.chain.append(row)
+        self._write_checkpoint_locked()
         return row
 
     def balance_of(self, account: str) -> int:
         with self._locked():
+            self._sync_from_journal_locked()
             return self.balances.get(account, 0)
 
     def register_worker(self, caller: Any, node_id: str) -> dict[str, Any]:
@@ -376,32 +545,36 @@ class ComputeEconomyLedger:
         if not isinstance(node_id, str) or not HEX64_RE.fullmatch(node_id):
             raise LedgerError("InvalidWorker", "worker node_id must be 64-hex Ed25519 public key")
         with self._locked():
+            self._sync_from_journal_locked()
             self.registered_workers.add(node_id)
             self.balances.setdefault(f"laptop:{node_id}", 0)
-            return self._append("register_worker", actor, [], {"worker_node_id": node_id})
+            return self._append_locked("register_worker", actor, [], {"worker_node_id": node_id})
 
     def register_attester(self, caller: Any, node_id: str) -> dict[str, Any]:
         actor = self._require(caller, "economy.admin:register")
         if not isinstance(node_id, str) or not HEX64_RE.fullmatch(node_id):
             raise LedgerError("InvalidAttester", "attester node_id must be 64-hex Ed25519 public key")
         with self._locked():
+            self._sync_from_journal_locked()
             self.trusted_attesters.add(node_id)
-            return self._append("register_attester", actor, [], {"attester_node_id": node_id})
+            return self._append_locked("register_attester", actor, [], {"attester_node_id": node_id})
 
     def mint_credits(self, caller: Any, account: str, amount: int, reason: str = "deposit") -> dict[str, Any]:
         actor = self._require(caller, "economy.treasury:mint")
         if type(amount) is not int or amount <= 0:
             raise LedgerError("InvalidAmount", "mint amount must be positive int")
         with self._locked():
+            self._sync_from_journal_locked()
             self.balances[account] = self.balances.get(account, 0) + amount
             self.total_minted += amount
-            return self._append("mint", actor, [{"account": account, "delta": amount}], {"reason": reason})
+            return self._append_locked("mint", actor, [{"account": account, "delta": amount}], {"reason": reason})
 
     def lock_escrow(self, caller: Any, client_account: str, job_id: str, max_credits: int) -> dict[str, Any]:
         actor = self._require(caller, "economy.escrow:lock")
         if type(max_credits) is not int or max_credits <= 0:
             raise LedgerError("InvalidAmount", "escrow max_credits must be positive int")
         with self._locked():
+            self._sync_from_journal_locked()
             if job_id in self.escrows:
                 raise LedgerError("DuplicateJob", f"escrow already exists for {job_id}")
             avail = self.balances.get(client_account, 0)
@@ -417,7 +590,7 @@ class ComputeEconomyLedger:
                 "locked": max_credits,
                 "state": "locked",
             }
-            return self._append(
+            return self._append_locked(
                 "escrow_lock",
                 actor,
                 [
@@ -429,6 +602,8 @@ class ComputeEconomyLedger:
 
     def settle_receipt(self, caller: Any, receipt: dict[str, Any]) -> dict[str, Any]:
         actor = self._require(caller, "economy.receipt:settle")
+        if not isinstance(receipt, dict):
+            raise LedgerError("InvalidReceipt", "receipt must be a JSON object")
         job_id = receipt.get("job_id")
         worker_id = receipt.get("worker_node_id")
         isolation = receipt.get("isolation")
@@ -437,6 +612,7 @@ class ComputeEconomyLedger:
         if receipt.get("ok") is not True:
             raise LedgerError("FailedJobRefused", "cannot settle a failed job; use slash_and_refund")
         with self._locked():
+            self._sync_from_journal_locked()
             if not isinstance(job_id, str) or job_id not in self.escrows:
                 raise LedgerError("NoEscrow", f"unknown escrow for job {job_id!r}")
             esc = self.escrows[job_id]
@@ -480,7 +656,7 @@ class ComputeEconomyLedger:
             if refund > 0:
                 entries.append({"account": client_acct, "delta": refund})
 
-            return self._append(
+            return self._append_locked(
                 "settle",
                 actor,
                 entries,
@@ -500,6 +676,7 @@ class ComputeEconomyLedger:
     def slash_and_refund(self, caller: Any, job_id: str, worker_node_id: str, reason: str) -> dict[str, Any]:
         actor = self._require(caller, "economy.escrow:slash")
         with self._locked():
+            self._sync_from_journal_locked()
             if job_id not in self.escrows:
                 raise LedgerError("NoEscrow", f"unknown escrow {job_id}")
             esc = self.escrows[job_id]
@@ -514,7 +691,7 @@ class ComputeEconomyLedger:
             esc["state"] = "refunded"
             self.worker_strikes[worker_node_id] = self.worker_strikes.get(worker_node_id, 0) + 1
 
-            return self._append(
+            return self._append_locked(
                 "sla_slash_refund",
                 actor,
                 [
@@ -540,6 +717,7 @@ class ComputeEconomyLedger:
         if type(credits) is not int or credits <= 0:
             raise LedgerError("InvalidAmount", "payout credits must be positive int")
         with self._locked():
+            self._sync_from_journal_locked()
             acct = f"laptop:{worker_node_id}"
             avail = self.balances.get(acct, 0)
             if avail < credits:
@@ -548,7 +726,7 @@ class ComputeEconomyLedger:
             self.total_paid_out += credits
             usd = (credits * CREDIT_USD_MICROS) / 1_000_000.0
             kes = round(usd * KES_PER_USD, 2)
-            return self._append(
+            return self._append_locked(
                 "payout",
                 actor,
                 [{"account": acct, "delta": -credits}],
@@ -557,19 +735,17 @@ class ComputeEconomyLedger:
 
     def verify_integrity(self) -> dict[str, Any]:
         with self._locked():
+            try:
+                self._sync_from_journal_locked()
+            except LedgerError as exc:
+                return {"ok": False, "broken_at": len(self.chain), "reason": f"{exc.code}:{exc.message}"}
+
             prev = "0" * 64
             for idx, row in enumerate(self.chain, start=1):
-                if row["seq"] != idx or row["prev"] != prev:
-                    return {"ok": False, "broken_at": idx, "reason": "sequence_or_prev_mismatch"}
-                body = {k: v for k, v in row.items() if k != "hash"}
-                expected = hashlib.sha256(canonical_json(body)).hexdigest()
-                if expected != row["hash"]:
-                    return {"ok": False, "broken_at": idx, "reason": "hash_tampered"}
-                if row["kind"] not in ("mint", "payout", "register_worker", "register_attester"):
-                    net = sum(e["delta"] for e in row["entries"])
-                    if net != 0:
-                        return {"ok": False, "broken_at": idx, "reason": f"unbalanced_entries:{net}"}
-                prev = expected
+                try:
+                    prev = self._verify_row_hash_and_sig(row, idx, prev)
+                except LedgerError as exc:
+                    return {"ok": False, "broken_at": idx, "reason": f"{exc.code}:{exc.message}"}
 
             total_balances = sum(self.balances.values())
             expected_total = self.total_minted - self.total_paid_out
@@ -583,6 +759,7 @@ class ComputeEconomyLedger:
                 "ok": True,
                 "rows": len(self.chain),
                 "head": self._head_hash,
+                "signed_journal": self._signer is not None,
                 "total_minted": self.total_minted,
                 "total_paid_out": self.total_paid_out,
                 "circulating_credits": total_balances,

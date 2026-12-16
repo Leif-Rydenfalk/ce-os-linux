@@ -264,22 +264,30 @@ class TestBuild13Resilience(unittest.TestCase):
                 capture_output=True,
             )
             controller_id = "0e95015b2d034b3c973e1fe22e2e811067c409daa24e01ac8d9eadb1543ed493"
-            # Hostname URL previously crashed ipaddress.IPv4Address(url.hostname) with AddressValueError!
-            cfg_p.write_text(json.dumps({"controller": controller_id, "receiver": "http://office.local:18639/defab"}))
-            now_epoch = int(time.time())
+            # Hostname, IPv6, malformed ports, empty host, garbage URL must ALL fall back to mesh without crashing!
+            for bad_recv in [
+                "http://office.local:18639/defab",
+                "http://[fd00::5]:18639/defab",
+                "http://10.0.0.5:99999/defab",
+                "http://10.0.0.5:abc/defab",
+                "http:///defab",
+                "not a url",
+            ]:
+                cfg_p.write_text(json.dumps({"controller": controller_id, "receiver": bad_recv}))
+                now_epoch = int(time.time())
 
-            def fake_mesh(to: str, topic: str, payload: bytes) -> bytes:
-                nonce = json.loads(payload)["nonce"]
-                msg = f"defab-clock-v1:{nonce}:{now_epoch}".encode("ascii")
-                sig = subprocess.run(
-                    ["openssl", "dgst", "-sha256", "-sign", str(key_p)],
-                    input=msg, check=True, capture_output=True,
-                ).stdout
-                return json.dumps({"nonce": nonce, "seconds": now_epoch, "signature": base64.b64encode(sig).decode()}).encode()
+                def fake_mesh(to: str, topic: str, payload: bytes) -> bytes:
+                    nonce = json.loads(payload)["nonce"]
+                    msg = f"defab-clock-v1:{nonce}:{now_epoch}".encode("ascii")
+                    sig = subprocess.run(
+                        ["openssl", "dgst", "-sha256", "-sign", str(key_p)],
+                        input=msg, check=True, capture_output=True,
+                    ).stdout
+                    return json.dumps({"nonce": nonce, "seconds": now_epoch, "signature": base64.b64encode(sig).decode()}).encode()
 
-            secs, source = fetch_clock_with_mesh_fallback(cfg_p, pem_p, mesh_requester=fake_mesh)
-            self.assertEqual(secs, now_epoch)
-            self.assertEqual(source, "office-ce-mesh")
+                secs, source = fetch_clock_with_mesh_fallback(cfg_p, pem_p, mesh_requester=fake_mesh)
+                self.assertEqual(secs, now_epoch, f"Failed for {bad_recv}")
+                self.assertEqual(source, "office-ce-mesh", f"Failed for {bad_recv}")
 
     def test_clock_lan_http_branch_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as td:

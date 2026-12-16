@@ -376,22 +376,28 @@ def fetch_clock_with_mesh_fallback(
         raise ValueError("Invalid controller node id")
 
     # 1. Local LAN office HTTP clock (:18639/clock/<nonce>)
-    url = urllib.parse.urlsplit(receiver)
     try:
+        url = urllib.parse.urlsplit(receiver)
+        url_port = url.port
+        url_scheme = url.scheme
+        url_path = url.path
         host: Optional[ipaddress.IPv4Address] = ipaddress.IPv4Address(url.hostname)
     except (ValueError, TypeError):
         host = None
+        url_port = None
+        url_scheme = ""
+        url_path = ""
 
     lan_host_ok = host is not None and (
         (host.is_private and not host.is_link_local and not host.is_loopback)
         or (allow_loopback_for_test and host.is_loopback)
     )
-    lan_port_ok = url.port == 18639 or (allow_loopback_for_test and url.port is not None and url.port > 0)
-    if url.scheme == "http" and lan_port_ok and url.path == "/defab" and lan_host_ok:
+    lan_port_ok = url_port == 18639 or (allow_loopback_for_test and url_port is not None and url_port > 0)
+    if url_scheme == "http" and lan_port_ok and url_path == "/defab" and lan_host_ok:
         assert host is not None
         nonce = secrets.token_hex(16)
         t0 = time.monotonic()
-        conn = http.client.HTTPConnection(str(host), url.port, timeout=4)
+        conn = http.client.HTTPConnection(str(host), url_port, timeout=4)
         try:
             conn.request("GET", "/clock/" + nonce)
             resp = conn.getresponse()

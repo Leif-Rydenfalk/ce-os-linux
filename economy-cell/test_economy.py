@@ -256,9 +256,97 @@ class TestComputeEconomyLedgerHardened(unittest.TestCase):
                 )
                 self.assertEqual(status, 200, bal)
                 self.assertEqual(bal["balance"], 500)
+
+                # Replay of the exact same signed POST /ops/mint MUST return 409 Conflict!
+                raw_mint = json.dumps({"account": "client:replay", "amount": 500}).encode()
+                pop_r = admin.sign_pop(
+                    action="economy.treasury:mint", target_node_id=led_id.node_id,
+                    method="POST", path="/ops/mint", body=raw_mint,
+                )
+                hdr_r = {
+                    "Content-Type": "application/json",
+                    "X-CE-Token": grant["token"],
+                    "X-CE-Requester": admin.node_id,
+                    "X-CE-Pop-Msg": pop_r["pop_msg"],
+                    "X-CE-Pop-Sig": pop_r["pop_sig"],
+                }
+                req1 = urllib.request.Request(f"http://127.0.0.1:{port}/ops/mint", data=raw_mint, headers=hdr_r, method="POST")
+                with NO_PROXY.open(req1, timeout=10) as r:
+                    self.assertEqual(r.status, 200)
+                for _ in range(3):
+                    req_dup = urllib.request.Request(f"http://127.0.0.1:{port}/ops/mint", data=raw_mint, headers=hdr_r, method="POST")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        NO_PROXY.open(req_dup, timeout=10)
+                    self.assertEqual(ctx.exception.code, 409)
+
+                # Malformed non-dict receipt returns 400 cleanly (never crashes!)
+                status_bad, _ = _http_call(
+                    port, "POST", "/ops/receipt/settle", {"receipt": 5},
+                    signer=admin, ledger_node_id=led_id.node_id, token=grant["token"], action="economy.receipt:settle",
+                )
+                self.assertEqual(status_bad, 400)
+
+                # Cross-instance revocation via separate broker immediately blocks server!
+                op_broker = AppMeshBroker(led_id, state_dir=root / "svc" / "broker", allow_offline_local_revocation=True)
+                op_broker.revoke_grant(grant["token"], reason="compromised-admin")
+                status_rev, _ = _http_call(
+                    port, "POST", "/ops/mint", {"account": "client:after-rev", "amount": 7},
+                    signer=admin, ledger_node_id=led_id.node_id, token=grant["token"], action="economy.treasury:mint",
+                )
+                self.assertEqual(status_rev, 403)
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_multi_instance_double_spend_truncation_and_forged_append_rejected(self) -> None:
+        import hashlib
+        from ledger import canonical_json
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            w = AppIdentity("w", root / "w")
+            att = AppIdentity("att", root / "att")
+            allow = lambda c, r: True
+            jp = root / "multi.jsonl"
+
+            l1 = ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            l1.register_worker("c", w.node_id)
+            l1.register_attester("c", att.node_id)
+            l1.mint_credits("c", "client:a", 1000)
+            l1.lock_escrow("c", "client:a", "job1", 100)
+
+            l2 = ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            rc = attest_work_receipt(
+                sign_work_receipt({"job_id": "job1", "worker_node_id": w.node_id, "isolation": "W", "ok": True, "fuel_units": 90}, w),
+                att,
+            )
+            l1.settle_receipt("c", rc)
+            with self.assertRaises(LedgerError) as ctx:
+                l2.settle_receipt("c", rc)
+            self.assertEqual(ctx.exception.code, "EscrowClosed")
+            self.assertEqual(l1.balance_of(f"laptop:{w.node_id}"), l2.balance_of(f"laptop:{w.node_id}"))
+            reloaded = ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            self.assertTrue(reloaded.verify_integrity()["ok"])
+
+            # Truncation rollback (dropping last row) MUST fail closed on reload!
+            lines = jp.read_text().splitlines()
+            jp.write_text("\n".join(lines[:-1]) + "\n")
+            with self.assertRaises(LedgerError) as ctx:
+                ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            self.assertEqual(ctx.exception.code, "JournalTruncated")
+
+            # Restore full journal, then append forged row with recomputed SHA-256 -> MUST fail closed!
+            jp.write_text("\n".join(lines) + "\n")
+            last = json.loads(lines[-1])
+            forged = {
+                "seq": len(lines) + 1, "at": 1, "kind": "mint", "actor": "nobody",
+                "entries": [{"account": "attacker", "delta": 10**9}], "meta": {"reason": "forged"},
+                "prev": last["hash"],
+            }
+            forged["hash"] = hashlib.sha256(canonical_json(forged)).hexdigest()
+            with jp.open("a") as f:
+                f.write(json.dumps(forged, sort_keys=True) + "\n")
+            with self.assertRaises(LedgerError):
+                ComputeEconomyLedger(journal_path=jp, authorizer=allow)
 
 
 if __name__ == "__main__":

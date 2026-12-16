@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Runnable capability-gated HTTP/JSON-RPC reference service for `economy.ledger`.
+"""Runnable capability-gated HTTP/JSON-RPC reference service for `economy.ledger` (w16 hardened).
 
-Authenticates every op with real `ce-iam` capability tokens + bound `ce-pop-v1` headers:
-  X-CE-Token:     <hex capability chain>
-  X-CE-Requester: <64-hex requester node_id>
-  X-CE-Pop-Msg:   <hex bound ce-pop-v1 challenge>
-  X-CE-Pop-Sig:   <128-hex Ed25519 signature>
+Authenticates every op with real `ce-iam` capability tokens + bound `ce-pop-v1` headers,
+live cross-instance revocation reload, and durable `ce-pop-v1` replay protection (HTTP 409).
 """
 
 from __future__ import annotations
@@ -26,7 +23,15 @@ for p in (str(_HERE), str(_ROOT / "app-mesh")):
         sys.path.insert(0, p)
 
 from app_cap_mesh import AppIdentity, AppMeshBroker  # noqa: E402
-from ledger import CeIamAuthorizer, ComputeEconomyLedger, LedgerError  # noqa: E402
+from ledger import CeIamAuthorizer, ComputeEconomyLedger, LedgerError, PopReplayCache  # noqa: E402
+
+
+def _http_status_for_error(code: str) -> int:
+    if code == "PopReplay":
+        return 409
+    if code in ("CapabilityDenied", "Unauthorized"):
+        return 403
+    return 400
 
 
 def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
@@ -63,7 +68,7 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
             if parsed.path == "/health":
                 self._send_json(
                     200,
-                    {"ok": True, "api": "economy.ledger", "version": "1.1.0", "node_id": identity.node_id},
+                    {"ok": True, "api": "economy.ledger", "version": "1.2.0", "node_id": identity.node_id},
                 )
                 return
             caller = self._caller_from_headers("GET", self.path, b"")
@@ -83,11 +88,14 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
                     return
                 self._send_json(404, {"error": "NotFound"})
             except LedgerError as exc:
-                status = 403 if exc.code in ("CapabilityDenied", "Unauthorized") else 400
-                self._send_json(status, {"error": exc.code, "message": exc.message})
+                self._send_json(_http_status_for_error(exc.code), {"error": exc.code, "message": exc.message})
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "InvalidContentLength"})
+                return
             if length < 0 or length > 262144:
                 self._send_json(413, {"error": "PayloadTooLarge"})
                 return
@@ -96,6 +104,9 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
                 body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
             except ValueError:
                 self._send_json(400, {"error": "InvalidJSON"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "InvalidJSON", "message": "request body must be a JSON object"})
                 return
             caller = self._caller_from_headers("POST", self.path, raw_body)
             try:
@@ -108,7 +119,11 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
                 elif self.path == "/ops/escrow/lock":
                     row = ledger.lock_escrow(caller, body["client_account"], body["job_id"], body["max_credits"])
                 elif self.path == "/ops/receipt/settle":
-                    row = ledger.settle_receipt(caller, body["receipt"])
+                    receipt = body["receipt"]
+                    if not isinstance(receipt, dict):
+                        self._send_json(400, {"error": "InvalidReceipt", "message": "receipt must be a JSON object"})
+                        return
+                    row = ledger.settle_receipt(caller, receipt)
                 elif self.path == "/ops/escrow/slash":
                     row = ledger.slash_and_refund(caller, body["job_id"], body["worker_node_id"], body["reason"])
                 elif self.path == "/ops/payout/approve":
@@ -119,11 +134,10 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
                     self._send_json(404, {"error": "NotFound"})
                     return
                 self._send_json(200, {"ok": True, "row": row})
-            except KeyError as exc:
-                self._send_json(400, {"error": "MissingField", "message": str(exc)})
+            except (KeyError, TypeError) as exc:
+                self._send_json(400, {"error": "InvalidField", "message": str(exc)})
             except LedgerError as exc:
-                status = 403 if exc.code in ("CapabilityDenied", "Unauthorized") else 400
-                self._send_json(status, {"error": exc.code, "message": exc.message})
+                self._send_json(_http_status_for_error(exc.code), {"error": exc.code, "message": exc.message})
 
     return EconomyHandler
 
@@ -141,12 +155,18 @@ def start_server(
         state_dir=data_dir / "broker",
         allow_offline_local_revocation=allow_offline_local_revocation,
     )
+    replay_cache = PopReplayCache(cache_path=data_dir / "pop-replay.json")
     auth = CeIamAuthorizer(
         identity,
         broker=broker,
+        replay_cache=replay_cache,
         allow_offline_local_revocation=allow_offline_local_revocation,
     )
-    ledger = ComputeEconomyLedger(journal_path=data_dir / "ledger.jsonl", authorizer=auth)
+    ledger = ComputeEconomyLedger(
+        journal_path=data_dir / "ledger.jsonl",
+        authorizer=auth,
+        ledger_identity=identity,
+    )
     srv = http.server.ThreadingHTTPServer((host, port), make_handler(ledger, identity))
     return srv, identity, broker, ledger
 

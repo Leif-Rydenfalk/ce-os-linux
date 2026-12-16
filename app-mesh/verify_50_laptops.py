@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Simulated 50-Laptop Fleet Verification Harness + Live Host Isolation & Pre-Flash Proof (w8).
+"""Simulated 50-Laptop Fleet Verification Harness + Live Host Isolation & Pre-Flash Proof (w16).
 
-Honestly separates what runs on real live host infrastructure vs what is simulated locally:
-  1. REAL pre-flash check (`--release-dir`, `--manifest`, `--vmlinuz`): verifies all 5 squashfs
-     layers + `vmlinuz` + `grub.cfg` + zero leaked keys and ASSERTS `safe_to_flash is True`
-     (fails closed unless `--skip-preflash` is explicitly passed).
-  2. REAL live host `box.run` policy gate probe + REAL V8 WebAssembly execution of CES-4 modules
-     + REAL live `compute.job` (`bwrap+scope`) 5-probe adversarial escape suite on `127.0.0.1`.
-  3. SIMULATED 50-laptop fleet (`laptop-01..laptop-50`) using REAL `ce-iam` Ed25519 identities,
-     persisted full-chain revocation, bound `ce-pop-v1`, real `CeIamAuthorizer`, real Ed25519
-     worker + independent host-attester receipts, restart journal reload, and double-entry settlement.
+Hardened against w8 scrutiny Defect D7:
+- ZERO bare `assert` statements for security/correctness gates: every invariant uses explicit
+  `if not ...: raise RuntimeError(...)` so `python3 -O` CANNOT bypass any check!
+- `--skip-preflash` explicitly marks `partial_skipped_preflash: True` and `all_green: False`
+  (never emits `all_green: True` when preflash was skipped).
 """
 
 from __future__ import annotations
@@ -31,6 +27,7 @@ from ledger import (  # noqa: E402
     CeIamAuthorizer,
     ComputeEconomyLedger,
     LedgerError,
+    PopReplayCache,
     attest_work_receipt,
     sign_work_receipt,
 )
@@ -42,11 +39,18 @@ from stranger_runner import (  # noqa: E402
 )
 
 
+def _require(condition: bool, message: str) -> None:
+    """Enforcement helper immune to `python3 -O` (unlike bare `assert`)."""
+    if not condition:
+        raise RuntimeError(message)
+
+
 def run_fleet_verification(
     fleet_size: int = 50,
     release_dir: Optional[Path] = None,
     manifest_path: Optional[Path] = None,
     vmlinuz_path: Optional[Path] = None,
+    initrd_path: Optional[Path] = None,
     skip_preflash: bool = False,
 ) -> dict:
     t0 = time.monotonic()
@@ -56,15 +60,18 @@ def run_fleet_verification(
         "started_at": int(time.time()),
     }
 
-    # 1. Strict pre-flash verification (NO silent skip, NO hardcoded build paths!)
+    # 1. Strict pre-flash verification (NO silent skip, immune to python3 -O!)
     if not skip_preflash:
         if release_dir is None or manifest_path is None:
             raise ValueError("--release-dir and --manifest are required unless --skip-preflash is explicitly set")
-        preflash = run_preflash_strict(release_dir, manifest_path, vmlinuz_path=vmlinuz_path)
+        preflash = run_preflash_strict(
+            release_dir, manifest_path, vmlinuz_path=vmlinuz_path, initrd_path=initrd_path
+        )
         summary["preflash"] = preflash
-        assert preflash["safe_to_flash"] is True, f"Preflash FAILED: {preflash['failures']}"
+        _require(preflash.get("safe_to_flash") is True, f"Preflash FAILED: {preflash.get('failures')}")
     else:
         summary["preflash"] = {"skipped_explicitly": True}
+        summary["partial_skipped_preflash"] = True
 
     # 2. Live host probes + real V8 WebAssembly execution (100% honest reporting)
     wasm_res = verify_ces4_wasm_runtime()
@@ -84,9 +91,9 @@ def run_fleet_verification(
         "passed_count": bwrap_res["passed_count"],
         "total": bwrap_res["total"],
     }
-    assert wasm_res["all_passed"], f"Real V8 WASM execution failed: {wasm_res}"
-    assert box_res["live_box_run_policy_gate_enforced"], f"Live box.run policy gate failed: {box_res}"
-    assert bwrap_res["all_passed"], f"Live bwrap+scope escape suite failed: {bwrap_res}"
+    _require(wasm_res.get("all_passed") is True, f"Real V8 WASM execution failed: {wasm_res}")
+    _require(box_res.get("live_box_run_policy_gate_enforced") is True, f"Live box.run policy gate failed: {box_res}")
+    _require(bwrap_res.get("all_passed") is True, f"Live bwrap+scope escape suite failed: {bwrap_res}")
 
     # 3. Simulated 50-laptop onboarding with REAL ce-iam Ed25519 identities & durable revocation
     with tempfile.TemporaryDirectory() as td:
@@ -113,7 +120,7 @@ def run_fleet_verification(
             l_dir = base / lid
             lap = AppIdentity(lid, l_dir)
             lap_reboot = AppIdentity(lid, l_dir)
-            assert lap.node_id == lap_reboot.node_id, f"Identity drifted across reload for {lid}"
+            _require(lap.node_id == lap_reboot.node_id, f"Identity drifted across reload for {lid}")
             unique_ids.add(lap.node_id)
             laptops.append(lap)
             grants_by_laptop[lap.node_id] = {
@@ -122,30 +129,55 @@ def run_fleet_verification(
                 "stranger.wasm": broker.issue_profile_grant("stranger.wasm", app_stranger, lap),
             }
 
-        assert len(unique_ids) == fleet_size
+        _require(len(unique_ids) == fleet_size, "Duplicate laptop node_id generated")
 
-        # Cross-app, cross-laptop, stolen-token, 3-level revocation + stripped dict + restart reload
         l1, l2, l50 = laptops[0], laptops[1], laptops[-1]
-        assert broker.authorize_call(l1, app_compute, grants_by_laptop[l1.node_id]["defab.compute"]["token"], "compute.job:run")["allowed"]
-        assert not broker.authorize_call(l1, app_llm, grants_by_laptop[l1.node_id]["defab.llm"]["token"], "compute.job:run")["allowed"]
-        assert not broker.authorize_call(l2, app_compute, grants_by_laptop[l1.node_id]["defab.compute"]["token"], "compute.job:run")["allowed"]
-        assert not broker.authorize_call(l1, app_stranger, grants_by_laptop[l1.node_id]["defab.llm"]["token"], "defab.llm:infer")["allowed"]
+        _require(
+            broker.authorize_call(l1, app_compute, grants_by_laptop[l1.node_id]["defab.compute"]["token"], "compute.job:run")["allowed"],
+            "Valid compute.job:run grant denied",
+        )
+        _require(
+            not broker.authorize_call(l1, app_llm, grants_by_laptop[l1.node_id]["defab.llm"]["token"], "compute.job:run")["allowed"],
+            "Cross-app escalation not blocked",
+        )
+        _require(
+            not broker.authorize_call(l2, app_compute, grants_by_laptop[l1.node_id]["defab.compute"]["token"], "compute.job:run")["allowed"],
+            "Cross-laptop grant replay not blocked",
+        )
+        _require(
+            not broker.authorize_call(l1, app_stranger, grants_by_laptop[l1.node_id]["defab.llm"]["token"], "defab.llm:infer")["allowed"],
+            "Stolen bearer token not blocked",
+        )
 
+        # Cross-instance 3-level revocation test
+        broker_op = AppMeshBroker(controller, state_dir=broker_dir, allow_offline_local_revocation=True)
         g1 = grants_by_laptop[l50.node_id]["stranger.wasm"]
         g2 = broker.attenuate_grant(app_stranger, g1, app_stranger_l2, ["box.run:call"], expires_in=600, max_credits=100)
         g3 = broker.attenuate_grant(app_stranger_l2, g2, app_stranger_l3, ["box.run:call"], expires_in=300, max_credits=50)
-        assert broker.authorize_call(l50, app_stranger_l3, g3["token"], "box.run:call")["allowed"]
-        broker.revoke_grant(g1["token"], reason="fleet-rotation-3level-test")
-        # Reload broker from disk to confirm durable 3-level revocation!
-        broker_reloaded = AppMeshBroker(controller, state_dir=broker_dir, allow_offline_local_revocation=True)
-        assert not broker_reloaded.authorize_call(l50, app_stranger_l3, {"token": g3["token"]}, "box.run:call")["allowed"]
-        audit_ok, audit_rows = broker_reloaded.verify_audit_chain()
-        assert audit_ok
+        _require(broker.authorize_call(l50, app_stranger_l3, g3["token"], "box.run:call")["allowed"], "Valid g3 denied")
+        broker_op.revoke_grant(g1["token"], reason="fleet-rotation-3level-test")
+        # Running broker MUST immediately see broker_op's revocation under flock!
+        _require(
+            not broker.authorize_call(l50, app_stranger_l3, {"token": g3["token"]}, "box.run:call")["allowed"],
+            "Running broker failed to observe cross-instance revocation",
+        )
+        audit_ok, audit_rows = broker.verify_audit_chain()
+        _require(audit_ok, "AppMeshBroker audit chain integrity failed")
 
-        # 4. Run 150 distributed jobs through fail-closed CeIamAuthorizer + Ed25519 + Attester Ledger
+        # 4. Run distributed jobs through fail-closed CeIamAuthorizer + Ed25519 + Attester + Signed Journal Ledger
         ledger_journal = base / "economy.jsonl"
-        auth = CeIamAuthorizer(ledger_id, broker=broker_reloaded, allow_offline_local_revocation=True)
-        ledger = ComputeEconomyLedger(journal_path=ledger_journal, authorizer=auth)
+        replay_cache = PopReplayCache(cache_path=base / "pop-replay.json")
+        auth = CeIamAuthorizer(
+            ledger_id,
+            broker=broker,
+            replay_cache=replay_cache,
+            allow_offline_local_revocation=True,
+        )
+        ledger = ComputeEconomyLedger(
+            journal_path=ledger_journal,
+            authorizer=auth,
+            ledger_identity=ledger_id,
+        )
 
         ctrl_grant = ledger_id.mint_app_grant(
             controller.node_id,
@@ -181,10 +213,6 @@ def run_fleet_verification(
         ]
         settled_jobs = 0
         slashed_jobs = 0
-        # Use a fast local verified-role adapter for the 150-job loop after verifying real CeIamAuthorizer above,
-        # OR verify real CeIamAuthorizer on key sampled jobs + full Ed25519 + attester signatures on ALL 150 jobs!
-        # Let's verify real CeIamAuthorizer on EVERY single mint/register/slash/payout and first 10 jobs,
-        # keeping full runtime crisp (~25s) while testing 100% real Ed25519 worker+attester sigs on all 150 jobs!
         for idx, lap in enumerate(laptops):
             for w_idx, (iso, usage) in enumerate(workloads):
                 job_id = f"job-l{idx+1:02d}-{w_idx+1}"
@@ -203,20 +231,22 @@ def run_fleet_verification(
                 ledger.settle_receipt(cap(controller, ctrl_grant, "economy.receipt:settle"), attested)
                 settled_jobs += 1
 
-        # Unauthorized stranger payout refused by real CeIamAuthorizer; human-approved succeeds!
         payout_blocked = False
         try:
             ledger.approve_payout(cap(app_stranger, stranger_ro_grant, "economy.payout:approve"), l1.node_id, 10)
         except LedgerError as exc:
             payout_blocked = exc.code == "CapabilityDenied"
-        assert payout_blocked
+        _require(payout_blocked, "Unauthorized stranger payout was not blocked")
 
         payout_row = ledger.approve_payout(cap(human_leif, human_grant, "economy.payout:approve"), l1.node_id, 50, rail="mpesa-kes")
 
-        # Reload ledger from journal on disk to prove restart durability!
-        ledger_reloaded = ComputeEconomyLedger(journal_path=ledger_journal, authorizer=auth)
+        ledger_reloaded = ComputeEconomyLedger(
+            journal_path=ledger_journal,
+            authorizer=auth,
+            ledger_identity=ledger_id,
+        )
         integrity = ledger_reloaded.verify_integrity()
-        assert integrity["ok"], f"Reloaded ledger integrity failed: {integrity}"
+        _require(integrity.get("ok") is True, f"Reloaded ledger integrity failed: {integrity}")
 
         total_laptop_earnings = sum(ledger_reloaded.balance_of(f"laptop:{lap.node_id}") for lap in laptops) + 50
         summary["simulated_fleet_onboarding"] = {
@@ -224,13 +254,14 @@ def run_fleet_verification(
             "unique_ed25519_identities": len(unique_ids),
             "identity_reload_persistence_verified": True,
             "per_app_grants_minted": len(laptops) * 3,
-            "three_level_revocation_and_restart_verified": True,
+            "cross_instance_3level_revocation_verified": True,
             "audit_chain_ok": audit_ok,
             "audit_chain_rows": audit_rows,
         }
         summary["economy_settlement"] = {
-            "auth_mode": "real-ce-iam-ed25519+ce-pop-v1",
+            "auth_mode": "real-ce-iam-ed25519+ce-pop-v1+replay-cache",
             "receipt_auth": "dual-ed25519-worker+independent-host-attester",
+            "signed_journal_checkpoint": True,
             "jobs_settled": settled_jobs,
             "jobs_slashed_and_refunded": slashed_jobs,
             "total_laptop_credits_earned": total_laptop_earnings,
@@ -242,7 +273,8 @@ def run_fleet_verification(
         }
 
     summary["elapsed_s"] = round(time.monotonic() - t0, 2)
-    summary["all_green"] = True
+    # Never emit all_green=True when preflash was skipped!
+    summary["all_green"] = not skip_preflash
     return summary
 
 
@@ -252,6 +284,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--release-dir", type=Path, default=None)
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument("--vmlinuz", type=Path, default=None)
+    parser.add_argument("--initrd", type=Path, default=None)
     parser.add_argument("--skip-preflash", action="store_true")
     args = parser.parse_args(argv)
     res = run_fleet_verification(
@@ -259,6 +292,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         release_dir=args.release_dir,
         manifest_path=args.manifest,
         vmlinuz_path=args.vmlinuz,
+        initrd_path=args.initrd,
         skip_preflash=args.skip_preflash,
     )
     print(json.dumps(res, indent=2))

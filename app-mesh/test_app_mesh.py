@@ -77,6 +77,40 @@ class TestAppCapabilityMeshAndIsolationHardened(unittest.TestCase):
             self.assertTrue(after_ok)
             self.assertEqual(after_rows, before_rows + 1)
 
+    def test_cross_instance_broker_revocation_merge_and_linear_audit_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctrl = AppIdentity("ctrl", root / "ctrl")
+            lap = AppIdentity("lap", root / "lap")
+            a1 = AppIdentity("a1", root / "a1")
+            a2 = AppIdentity("a2", root / "a2")
+            a3 = AppIdentity("a3", root / "a3")
+            sd = root / "shared-state"
+
+            srv = AppMeshBroker(ctrl, state_dir=sd, allow_offline_local_revocation=True)
+            op = AppMeshBroker(ctrl, state_dir=sd, allow_offline_local_revocation=True)
+            g1 = srv.issue_profile_grant("stranger.wasm", a1, lap)
+            g2 = srv.attenuate_grant(a1, g1, a2, ["box.run:call"], expires_in=600)
+            g3 = srv.attenuate_grant(a2, g2, a3, ["box.run:call"], expires_in=300)
+            self.assertTrue(srv.authorize_call(lap, a3, g3["token"], "box.run:call")["allowed"])
+
+            # Separate operator broker revokes g1 -> running srv MUST immediately reject g3!
+            op.revoke_grant(g1["token"], reason="op-revoke-g1")
+            self.assertFalse(srv.authorize_call(lap, a3, g3["token"], "box.run:call")["allowed"])
+
+            # Running srv revokes unrelated gx -> MUST preserve g1 revocation (no lost update)!
+            gx = srv.issue_profile_grant("defab.llm", a1, lap)
+            srv.revoke_grant(gx["token"], reason="srv-revoke-gx")
+            self.assertEqual(len(srv.current_revocations()), 2)
+            self.assertFalse(srv.authorize_call(lap, a3, g3["token"], "box.run:call")["allowed"])
+
+            # Fresh broker reloads unbroken linear audit.jsonl with zero fork errors!
+            fresh = AppMeshBroker(ctrl, state_dir=sd, allow_offline_local_revocation=True)
+            ok, rows = fresh.verify_audit_chain()
+            self.assertTrue(ok)
+            self.assertGreaterEqual(rows, 5)
+            self.assertFalse(fresh.authorize_call(lap, a3, g3["token"], "box.run:call")["allowed"])
+
     def test_honest_live_box_run_policy_real_v8_wasm_execution_and_live_bwrap_suite(self) -> None:
         # 1. Real V8 WebAssembly execution of CES-4 good, off-contract, forbidden-import, mem-capped & native ELF
         wasm_res = verify_ces4_wasm_runtime()

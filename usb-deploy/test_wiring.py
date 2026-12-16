@@ -1,4 +1,4 @@
-"""End-to-end wiring tests for usb-deploy/install-defab-stack.sh and OS/laptop script integration."""
+"""End-to-end wiring tests for POSIX sh install-defab-stack.sh and OS/laptop script integration (w16)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -16,31 +15,43 @@ NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class TestDefabWiring(unittest.TestCase):
-    def test_shell_scripts_syntax_valid(self) -> None:
-        scripts = [
+    def test_shell_scripts_syntax_valid_and_posix_sh_compliant(self) -> None:
+        posix_scripts = [
             ROOT / "usb-deploy/install-defab-stack.sh",
-            ROOT / "laptop/flash-raw-laptop.sh",
-            ROOT / "iso/build-ce-os-iso.sh",
             ROOT / "installer/ce-install.sh",
         ]
-        for sc in scripts:
+        for sc in posix_scripts:
             self.assertTrue(sc.is_file(), f"Missing script {sc}")
-            cmd = ["sh", "-n", str(sc)] if sc.name == "ce-install.sh" else ["bash", "-n", str(sc)]
-            proc = subprocess.run(cmd, capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, f"Syntax check failed for {sc}: {proc.stderr}")
+            self.assertTrue(sc.read_text().startswith("#!/bin/sh"), f"{sc} must use POSIX #!/bin/sh")
+            proc = subprocess.run(["/bin/sh", "-n", str(sc)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"POSIX sh -n failed for {sc}: {proc.stderr}")
 
-    def test_install_defab_stack_into_staged_rootfs_and_boot_economy_service(self) -> None:
+        bash_scripts = [
+            ROOT / "laptop/flash-raw-laptop.sh",
+            ROOT / "iso/build-ce-os-iso.sh",
+        ]
+        for sc in bash_scripts:
+            self.assertTrue(sc.is_file(), f"Missing script {sc}")
+            proc = subprocess.run(["bash", "-n", str(sc)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"bash -n failed for {sc}: {proc.stderr}")
+
+        # Verify ce-install.sh invokes install-defab-stack.sh through /bin/sh (Alpine BusyBox safe)
+        ce_install_txt = (ROOT / "installer/ce-install.sh").read_text()
+        self.assertIn("/bin/sh /opt/ce-os/usb-deploy/install-defab-stack.sh --root /mnt/ceos", ce_install_txt)
+
+    def test_install_defab_stack_under_posix_sh_and_boot_economy_service(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            # Execute strictly via /bin/sh (dash on Debian, BusyBox ash on Alpine — NO bash!)
             proc = subprocess.run(
-                ["bash", str(ROOT / "usb-deploy/install-defab-stack.sh"), "--root", str(root)],
+                ["/bin/sh", str(ROOT / "usb-deploy/install-defab-stack.sh"), "--root", str(root)],
                 capture_output=True,
                 text=True,
                 check=True,
+                env={"PATH": "/usr/bin:/bin"},
             )
             self.assertIn("DEFAB_STACK_INSTALLED", proc.stdout)
 
-            # Verify systemd drop-ins & economy service unit exist in staged rootfs
             ordering = root / "etc/systemd/user/defab-inference.service.d/ordering.conf"
             xfce = root / "etc/systemd/user/xfconfd.service.d/xdg-env.conf"
             econ_unit = root / "etc/systemd/user/ce-economy-ledger.service"
@@ -52,7 +63,6 @@ class TestDefabWiring(unittest.TestCase):
             self.assertIn("XDG_CONFIG_DIRS=/etc/xdg", xfce.read_text())
             self.assertIn("/opt/ce-os/economy-cell/server.py", econ_unit.read_text())
 
-            # Verify installed economy server actually starts from staged /opt/ce-os and fails closed!
             staged_srv = root / "opt/ce-os/economy-cell/server.py"
             self.assertTrue(staged_srv.is_file())
             svc_proc = subprocess.Popen(
@@ -79,7 +89,6 @@ class TestDefabWiring(unittest.TestCase):
                     self.assertTrue(body["ok"])
                     self.assertEqual(body["api"], "economy.ledger")
 
-                # Unauthenticated mint MUST fail closed with 403
                 req = urllib.request.Request(
                     f"{url}/ops/mint",
                     data=json.dumps({"account": "attacker", "amount": 999}).encode(),
@@ -96,6 +105,33 @@ class TestDefabWiring(unittest.TestCase):
                     svc_proc.stdout.close()
                 if svc_proc.stderr:
                     svc_proc.stderr.close()
+
+    def test_clean_git_checkout_iso_copy_block_does_not_abort(self) -> None:
+        """Verify iso/build-ce-os-iso.sh step 3 succeeds on a clean git-tracked checkout."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            clean_repo = td_p / "repo"
+            rootfs = td_p / "rootfs"
+            clean_repo.mkdir()
+            rootfs.mkdir()
+            # Export tracked HEAD + copy current working usb-deploy/app-mesh/economy-cell/iso
+            arch = subprocess.Popen(["git", "-C", str(ROOT), "archive", "HEAD"], stdout=subprocess.PIPE)
+            subprocess.run(["tar", "-C", str(clean_repo), "-xf", "-"], stdin=arch.stdout, check=True)
+            assert arch.stdout is not None
+            arch.stdout.close()
+            arch.wait()
+            # Overlay our updated POSIX install-defab-stack.sh & build-ce-os-iso.sh
+            (clean_repo / "usb-deploy/install-defab-stack.sh").write_text(
+                (ROOT / "usb-deploy/install-defab-stack.sh").read_text()
+            )
+            # Extract and run step 3 copy + install-defab-stack from build-ce-os-iso.sh
+            iso_src = (ROOT / "iso/build-ce-os-iso.sh").read_text()
+            start = iso_src.index("# 3. Copy ce-os application")
+            end = iso_src.index('cp "$KERNEL_SRC"')
+            snippet = f'set -euo pipefail\nROOT_DIR="{clean_repo}"\nWORK_DIR="{td_p}"\n' + iso_src[start:end]
+            proc = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"Clean checkout ISO step 3 failed: {proc.stderr}")
+            self.assertTrue((rootfs / "etc/systemd/user/ce-economy-ledger.service").is_file())
 
 
 if __name__ == "__main__":

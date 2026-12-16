@@ -27,21 +27,28 @@ docker start -a "$CID"
 docker export "$CID" | tar -C "$WORK_DIR/rootfs" -xf -
 docker rm "$CID" >/dev/null
 
-# 3. Copy ce-os application, installer, docs & kernel inside rootfs
+# 3. Copy ce-os application, installer, docs & kernel inside rootfs (clean-checkout safe)
 mkdir -p "$WORK_DIR/rootfs/opt/ce-os" "$WORK_DIR/rootfs/boot" "$WORK_DIR/rootfs/var/lib/ce-os" "$WORK_DIR/rootfs/var/log"
-cp -a "$ROOT_DIR/ce-os-ui" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/installer" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/datacenter" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/laptop" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/foreman_bridge" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/pods" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/cells" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/pxe" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/usb-deploy" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/app-mesh" "$WORK_DIR/rootfs/opt/ce-os/"
-cp -a "$ROOT_DIR/economy-cell" "$WORK_DIR/rootfs/opt/ce-os/"
-chmod +x "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py" "$WORK_DIR/rootfs/opt/ce-os/laptop/ce_laptop_setup.py" "$WORK_DIR/rootfs/opt/ce-os/pxe/"*.sh "$WORK_DIR/rootfs/opt/ce-os/usb-deploy/install-defab-stack.sh" "$WORK_DIR/rootfs/opt/ce-os/usb-deploy/one-boot-verify.py" "$WORK_DIR/rootfs/opt/ce-os/economy-cell/server.py"
-"$ROOT_DIR/usb-deploy/install-defab-stack.sh" --root "$WORK_DIR/rootfs"
+for d in ce-os-ui installer datacenter laptop foreman_bridge pods cells pxe usb-deploy app-mesh economy-cell; do
+  if [ -d "$ROOT_DIR/$d" ]; then
+    cp -a "$ROOT_DIR/$d" "$WORK_DIR/rootfs/opt/ce-os/"
+  fi
+done
+for f in \
+  "$WORK_DIR/rootfs/opt/ce-os/installer/"*.sh \
+  "$WORK_DIR/rootfs/opt/ce-os/ce-os-ui/server.py" \
+  "$WORK_DIR/rootfs/opt/ce-os/datacenter/cluster_llm.py" \
+  "$WORK_DIR/rootfs/opt/ce-os/laptop/ce_laptop_setup.py" \
+  "$WORK_DIR/rootfs/opt/ce-os/pxe/"*.sh \
+  "$WORK_DIR/rootfs/opt/ce-os/usb-deploy/install-defab-stack.sh" \
+  "$WORK_DIR/rootfs/opt/ce-os/usb-deploy/one-boot-verify.py" \
+  "$WORK_DIR/rootfs/opt/ce-os/economy-cell/server.py"
+do
+  [ -f "$f" ] && chmod +x "$f"
+done
+if [ -f "$ROOT_DIR/usb-deploy/install-defab-stack.sh" ]; then
+  /bin/sh "$ROOT_DIR/usb-deploy/install-defab-stack.sh" --root "$WORK_DIR/rootfs"
+fi
 cp "$KERNEL_SRC" "$WORK_DIR/rootfs/boot/vmlinuz"
 cp "$KERNEL_SRC" "$OUT_DIR/vmlinuz"
 

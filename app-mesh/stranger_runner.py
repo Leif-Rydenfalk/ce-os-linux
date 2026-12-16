@@ -355,13 +355,14 @@ def probe_live_box_run_policy(on: str = "127.0.0.1") -> dict[str, Any]:
             "native_elf_no_isolation_class_tested": False,
         }
 
-    # If host explicitly enabled strangers=true, verify real NoIsolationClass on ELF
+    # If host explicitly enabled strangers=true, verify real execution & NoIsolationClass on ELF
     elf_no_iso = bool(elf_start is not None and not elf_start["ok"] and "NoIsolationClass" in elf_err_text)
+    wasm_started = bool(start_res and start_res["ok"])
     return {
         "policy": pol.get("data"),
         "put_image_digest": image_digest,
-        "wasm_executed_on_live_box_run": bool(start_res and start_res["ok"]),
-        "live_box_run_policy_gate_enforced": True,
+        "wasm_executed_on_live_box_run": wasm_started,
+        "live_box_run_policy_gate_enforced": wasm_started and elf_no_iso,
         "start_result": start_res,
         "native_elf_rejection_stage": "isolation_class_check" if elf_no_iso else "unexpected",
         "native_elf_error": elf_err_text,

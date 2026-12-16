@@ -99,9 +99,12 @@ def verify_preflash(
                 failures.append("SHA-256 mismatch on grub.cfg")
             checked.append({"file": str(grub_file.relative_to(release_dir)), "bytes": grub_file.stat().st_size, "sha256": actual, "ok": ok})
 
-    # 3. Verify vmlinuz SHA-256 (REQUIRED whenever manifest declares vmlinuz!)
+    # 3. Verify vmlinuz SHA-256 (ALWAYS REQUIRED — refuse manifests omitting kernel digest!)
     expected_vmlinuz = verified_digests.get("vmlinuz", {}).get("sha256") or inputs.get("vmlinuz")
-    if expected_vmlinuz:
+    if not expected_vmlinuz:
+        failures.append("Manifest missing required vmlinuz SHA-256 digest")
+        checked.append({"file": "vmlinuz", "ok": False, "error": "digest_missing_in_manifest"})
+    else:
         kern = vmlinuz_path if vmlinuz_path is not None else (release_dir / "vmlinuz")
         if not kern.is_file():
             failures.append(f"Missing vmlinuz (expected at {kern}; pass --vmlinuz <path>)")
@@ -113,12 +116,16 @@ def verify_preflash(
                 failures.append(f"SHA-256 mismatch on vmlinuz: expected {expected_vmlinuz[:12]} got {actual[:12]}")
             checked.append({"file": "vmlinuz", "path": str(kern), "bytes": kern.stat().st_size, "sha256": actual, "ok": ok})
 
-    # 4. Verify initrd if explicitly provided or present in release_dir
-    expected_initrd = verified_digests.get("initrd.img", {}).get("sha256") or inputs.get("initrd.img")
-    if expected_initrd and (initrd_path is not None or (release_dir / "initrd.img").is_file()):
+    # 4. Verify initrd: MANDATORY whenever declared in manifest["inputs"] (or when --initrd / file is present)
+    initrd_in_inputs = inputs.get("initrd.img")
+    expected_initrd = initrd_in_inputs or verified_digests.get("initrd.img", {}).get("sha256")
+    if initrd_in_inputs or initrd_path is not None or (release_dir / "initrd.img").is_file():
         init_f = initrd_path if initrd_path is not None else (release_dir / "initrd.img")
-        if not init_f.is_file():
-            failures.append(f"Missing initrd at {init_f}")
+        if not expected_initrd:
+            failures.append("Present initrd.img has no expected SHA-256 digest in manifest")
+            checked.append({"file": "initrd.img", "ok": False, "error": "digest_missing_in_manifest"})
+        elif not init_f.is_file():
+            failures.append(f"Missing initrd.img declared in manifest (expected at {init_f}; pass --initrd <path>)")
             checked.append({"file": "initrd.img", "ok": False, "error": "missing"})
         else:
             actual = sha256_file(init_f)
