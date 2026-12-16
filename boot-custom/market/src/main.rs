@@ -19,18 +19,102 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CANONICAL_COMMS_WEB: &str = "https://coms.ce-net.com";
 const DEFAULT_QWEN4_API_MODEL: &str = "qwen/qwen4-35b-a3b";
 const MAX_REMOTE_SITE_BYTES: usize = 512 * 1024; // 512 KiB strict hosting cap
+const MAX_CONCURRENT_CONNS: usize = 32;
+const MAX_HEADER_BYTES_TOTAL: usize = 16 * 1024; // 16 KiB cap (stop 24 MiB header OOM)
+const MAX_REQUEST_LINE_BYTES: usize = 4096;
+const MAX_HEADER_COUNT: usize = 64;
+const MAX_BODY_BYTES: usize = 1_048_576; // 1 MiB cap
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
+
+fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_enospc_error(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    low.contains("no space left")
+        || low.contains("os error 28")
+        || low.contains("file too large")
+        || low.contains("os error 27")
+        || low.contains("disk quota")
+        || low.contains("os error 122")
+        || low.contains("storage full")
+}
+
+/// Char-boundary-safe secret masking (never panics on multi-byte UTF-8 / emoji tokens).
+fn mask_secret(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() > 8 {
+        let head: String = chars.iter().take(4).collect();
+        let tail: String = chars[chars.len() - 3..].iter().collect();
+        format!("{head}...{tail}")
+    } else {
+        "configured".into()
+    }
+}
+
+/// Durable atomic file write: creates unique `.tmp` with strict `mode` BEFORE writing bytes,
+/// `write_all` + `sync_all`, removes `.tmp` on ANY error (never truncating existing files on ENOSPC),
+/// atomically renames into place, and `fsync`s parent directory.
+fn write_file_atomic(path: &Path, data: &[u8], mode: u32) -> Result<(), std::io::Error> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("state");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(mode);
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    if let Ok(dir_f) = fs::File::open(parent) {
+        let _ = dir_f.sync_all();
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketItem {
@@ -888,7 +972,7 @@ impl MarketStore {
     }
 
     pub fn load_qwen_config(&self) -> QwenConfig {
-        let _g = self.qwen_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.qwen_lock);
         let p = self.data_dir.join("qwen4_config.json");
         let mut cfg = fs::read_to_string(&p)
             .ok()
@@ -974,19 +1058,16 @@ impl MarketStore {
             }
         }
 
-        let _g = self.qwen_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.qwen_lock);
         let p = self.data_dir.join("qwen4_config.json");
         let serialized = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        fs::write(&p, serialized).map_err(|e| format!("failed to save qwen4 config: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
+        write_file_atomic(&p, serialized.as_bytes(), 0o600)
+            .map_err(|e| format!("failed to save qwen4 config: {e}"))?;
         Ok(cfg)
     }
 
     pub fn load_comms_config(&self) -> CommsConfig {
-        let _g = self.comms_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.comms_lock);
         let p = self.data_dir.join("comms_config.json");
         let mut cfg = fs::read_to_string(&p)
             .ok()
@@ -1022,19 +1103,16 @@ impl MarketStore {
             }
         }
 
-        let _g = self.comms_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.comms_lock);
         let p = self.data_dir.join("comms_config.json");
         let serialized = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        fs::write(&p, serialized).map_err(|e| format!("failed to save comms config: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
+        write_file_atomic(&p, serialized.as_bytes(), 0o600)
+            .map_err(|e| format!("failed to save comms config: {e}"))?;
         Ok(cfg)
     }
 
     pub fn load_profile(&self) -> UserProfile {
-        let _g = self.profile_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.profile_lock);
         let p = self.data_dir.join("user_profile.json");
         let mut prof = fs::read_to_string(&p)
             .ok()
@@ -1096,14 +1174,11 @@ impl MarketStore {
                 prof.mesh_token = trimmed.to_string();
             }
         }
-        let _g = self.profile_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.profile_lock);
         let p = self.data_dir.join("user_profile.json");
         let raw = serde_json::to_string_pretty(&prof).map_err(|e| e.to_string())?;
-        fs::write(&p, raw).map_err(|e| format!("failed to write profile: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
+        write_file_atomic(&p, raw.as_bytes(), 0o600)
+            .map_err(|e| format!("failed to write profile: {e}"))?;
         Ok(prof)
     }
 
@@ -1138,38 +1213,76 @@ impl MarketStore {
         String::new()
     }
 
-    pub fn load_auth_policy(&self) -> (AuthPolicy, String) {
-        let _g = self.auth_lock.lock().unwrap();
+    /// Loads auth policy from local override or `/etc/ce-os/auth-policy.json`.
+    /// If an existing auth-policy.json is corrupted/invalid UTF-8, quarantines it cleanly
+    /// and FAILS CLOSED (`password_required: true, autologin: false`) instead of silently failing open!
+    pub fn load_auth_policy(&self) -> (AuthPolicy, String, Option<String>) {
+        let _g = lock_or_recover(&self.auth_lock);
         let local_override = self.data_dir.join("auth-policy.json");
         let candidates = [&local_override, &self.auth_policy_path];
         for path in candidates {
-            if let Ok(raw) = fs::read_to_string(path) {
-                if let Ok(mut pol) = serde_json::from_str::<AuthPolicy>(&raw) {
+            if !path.exists() {
+                continue;
+            }
+            match fs::read_to_string(path).and_then(|raw| {
+                serde_json::from_str::<AuthPolicy>(&raw)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            }) {
+                Ok(mut pol) => {
                     if pol.mode.is_empty() {
                         pol.mode = "approval_button".into();
                     }
-                    return (pol, path.display().to_string());
+                    return (pol, path.display().to_string(), None);
+                }
+                Err(_) => {
+                    // Quarantine corrupt policy file and FAIL CLOSED (never silently fail open!)
+                    let qname = format!("{}.corrupt.{}", path.display(), now_unix());
+                    let qpath = PathBuf::from(&qname);
+                    let quarantined = if fs::rename(path, &qpath).is_ok() {
+                        qname
+                    } else {
+                        let fallback = self
+                            .data_dir
+                            .join(format!("auth-policy.json.corrupt.{}", now_unix()));
+                        let _ = fs::copy(path, &fallback);
+                        fallback.display().to_string()
+                    };
+                    let fail_closed = AuthPolicy {
+                        mode: "quarantined_corrupt".into(),
+                        password_required: true,
+                        password_configurable: true,
+                        autologin: false,
+                        password_hash: String::new(),
+                        password_salt: String::new(),
+                        updated_unix: now_unix(),
+                    };
+                    return (fail_closed, path.display().to_string(), Some(quarantined));
                 }
             }
         }
-        (AuthPolicy::default(), self.auth_policy_path.display().to_string())
+        (AuthPolicy::default(), self.auth_policy_path.display().to_string(), None)
     }
 
     pub fn auth_policy_json(&self) -> serde_json::Value {
-        let (pol, active_path) = self.load_auth_policy();
-        let is_approval = pol.mode != "optional_password" || !pol.password_required;
-        let label = if is_approval {
+        let (pol, active_path, quarantined) = self.load_auth_policy();
+        let is_corrupt = pol.mode == "quarantined_corrupt" || quarantined.is_some();
+        let is_approval = !is_corrupt && (pol.mode != "optional_password" || !pol.password_required);
+        let label = if is_corrupt {
+            "Corrupt auth-policy.json Quarantined — Fail-Closed (Owner Action Needed)"
+        } else if is_approval {
             "1-Click Approval Button (Default — No Password Required)"
         } else {
             "Optional Password Enabled (Can Switch Back to 1-Click Approval Anytime)"
         };
         serde_json::json!({
-            "ok": true,
-            "mode": if is_approval { "approval_button" } else { "optional_password" },
+            "ok": !is_corrupt,
+            "mode": if is_corrupt { "quarantined_corrupt" } else if is_approval { "approval_button" } else { "optional_password" },
             "password_required": !is_approval,
             "password_configurable": pol.password_configurable,
-            "autologin": pol.autologin,
-            "optional_password_enabled": !is_approval,
+            "autologin": if is_corrupt { false } else { pol.autologin },
+            "optional_password_enabled": !is_corrupt && !is_approval,
+            "corrupt_quarantined": is_corrupt,
+            "quarantined_path": quarantined,
             "label": label,
             "canonical_path": "/etc/ce-os/auth-policy.json",
             "active_path": active_path,
@@ -1180,7 +1293,7 @@ impl MarketStore {
     }
 
     pub fn save_auth_policy(&self, incoming: &serde_json::Value) -> Result<serde_json::Value, String> {
-        let (mut pol, _) = self.load_auth_policy();
+        let (mut pol, _, _) = self.load_auth_policy();
         let requested_mode = incoming
             .get("mode")
             .and_then(|v| v.as_str())
@@ -1216,8 +1329,8 @@ impl MarketStore {
         }
         pol.updated_unix = now_unix();
 
-        let _g = self.auth_lock.lock().unwrap();
-        // Public policy JSON written to /etc/ce-os/auth-policy.json (exact canonical fields, zero hash secrets!)
+        let _g = lock_or_recover(&self.auth_lock);
+        // Public policy JSON written atomically to /etc/ce-os/auth-policy.json (exact canonical fields, zero hash secrets!)
         let canonical_public = serde_json::json!({
             "mode": pol.mode,
             "password_required": pol.password_required,
@@ -1225,19 +1338,13 @@ impl MarketStore {
             "autologin": pol.autologin
         });
         let public_raw = serde_json::to_string_pretty(&canonical_public).unwrap_or_default();
-        if let Some(parent) = self.auth_policy_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let wrote_canonical = fs::write(&self.auth_policy_path, &public_raw).is_ok();
+        let wrote_canonical = write_file_atomic(&self.auth_policy_path, public_raw.as_bytes(), 0o644).is_ok();
 
-        // Full local state (with optional salted hash if enabled, strict 0600 permissions)
+        // Full local state written atomically with strict 0600 permissions BEFORE writing bytes
         let local_path = self.data_dir.join("auth-policy.json");
         let full_raw = serde_json::to_string_pretty(&pol).map_err(|e| e.to_string())?;
-        fs::write(&local_path, &full_raw).map_err(|e| format!("failed to persist auth policy: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&local_path, fs::Permissions::from_mode(0o600));
-        }
+        write_file_atomic(&local_path, full_raw.as_bytes(), 0o600)
+            .map_err(|e| format!("failed to persist auth policy: {e}"))?;
         drop(_g);
 
         let mut out = self.auth_policy_json();
@@ -1269,7 +1376,8 @@ impl MarketStore {
                 github_url: "https://github.com/Leif-Rydenfalk/ce-os-linux/tree/main/boot-custom/market".into(),
             };
             let p = self.registry_dir.join(format!("{cap}.cell.json"));
-            let _ = fs::write(&p, serde_json::to_string_pretty(&ann).unwrap());
+            let raw = serde_json::to_string_pretty(&ann).unwrap_or_default();
+            let _ = write_file_atomic(&p, raw.as_bytes(), 0o644);
         }
     }
 
@@ -1297,13 +1405,13 @@ impl MarketStore {
         });
         let raw = serde_json::to_string_pretty(&ann).unwrap_or_default();
         let fname = format!("site.{}.cell.json", meta.slug);
-        let _ = fs::write(self.registry_dir.join(&fname), &raw);
+        let _ = write_file_atomic(&self.registry_dir.join(&fname), raw.as_bytes(), 0o644);
         if !cfg!(test) {
             if let Ok(home) = env::var("HOME") {
                 if !home.trim().is_empty() {
                     let user_reg = PathBuf::from(home).join(".local/state/cell-registry");
                     if user_reg.is_dir() && is_trusted_registry_path(&user_reg) {
-                        let _ = fs::write(user_reg.join(&fname), &raw);
+                        let _ = write_file_atomic(&user_reg.join(&fname), raw.as_bytes(), 0o600);
                     }
                 }
             }
@@ -1311,7 +1419,7 @@ impl MarketStore {
     }
 
     pub fn list_sites(&self, port: u16) -> Vec<BuiltSiteMeta> {
-        let _g = self.sites_lock.lock().unwrap();
+        let _g = lock_or_recover(&self.sites_lock);
         let lan_ip = detect_lan_ip();
         let mut sites = Vec::new();
         let Ok(rd) = fs::read_dir(&self.sites_dir) else { return sites };
@@ -1417,7 +1525,7 @@ impl MarketStore {
     }
 
     pub fn list(&self) -> Vec<MarketItem> {
-        self.items.lock().unwrap().clone()
+        lock_or_recover(&self.items).clone()
     }
 
     pub fn share(&self, payload: SharePayload) -> Result<MarketItem, String> {
@@ -1466,23 +1574,22 @@ impl MarketStore {
         };
 
         let community_path = self.data_dir.join("community.jsonl");
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&community_path)
-            .map_err(|e| format!("failed to persist share: {e}"))?;
         let line = serde_json::to_string(&item).map_err(|e| e.to_string())?;
-        writeln!(f, "{line}").map_err(|e| format!("failed to write share: {e}"))?;
+        let mut content = fs::read_to_string(&community_path).unwrap_or_default();
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&line);
+        content.push('\n');
+        write_file_atomic(&community_path, content.as_bytes(), 0o644)
+            .map_err(|e| format!("failed to persist share: {e}"))?;
 
-        self.items.lock().unwrap().insert(0, item.clone());
+        lock_or_recover(&self.items).insert(0, item.clone());
         Ok(item)
     }
 
     pub fn install_item(&self, id: &str) -> Result<serde_json::Value, String> {
-        let item = self
-            .items
-            .lock()
-            .unwrap()
+        let item = lock_or_recover(&self.items)
             .iter()
             .find(|i| i.id == id)
             .cloned()
@@ -1501,7 +1608,8 @@ impl MarketStore {
             "node_id": self.node_id,
             "status": "installed"
         });
-        fs::write(&receipt_path, serde_json::to_string_pretty(&receipt).unwrap())
+        let raw_receipt = serde_json::to_string_pretty(&receipt).unwrap_or_default();
+        write_file_atomic(&receipt_path, raw_receipt.as_bytes(), 0o644)
             .map_err(|e| format!("failed to write install receipt: {e}"))?;
 
         if let Some(skin) = item.install_cmd.strip_prefix("ce-wayland-shell skin set ") {
@@ -1916,13 +2024,7 @@ fn resolve_comms_hub(store: &MarketStore, self_port: u16) -> (String, String, St
 fn probe_comms_status(store: &MarketStore, self_port: u16) -> serde_json::Value {
     let (hub_url, rpc_url, source) = resolve_comms_hub(store, self_port);
     let cfg = store.load_comms_config();
-    let token_masked = if cfg.cap_token.len() > 8 {
-        format!("{}...{}", &cfg.cap_token[..4], &cfg.cap_token[cfg.cap_token.len() - 3..])
-    } else if !cfg.cap_token.is_empty() {
-        "configured".into()
-    } else {
-        String::new()
-    };
+    let token_masked = mask_secret(&cfg.cap_token);
     serde_json::json!({
         "ce_uri": "ce://comms/hub",
         "hub_url": hub_url,
@@ -2047,13 +2149,7 @@ fn probe_qwen4_status(store: &MarketStore, self_port: u16) -> serde_json::Value 
             }
         });
 
-    let key_masked = if cfg.api_key.len() > 8 {
-        format!("{}...{}", &cfg.api_key[..4], &cfg.api_key[cfg.api_key.len() - 3..])
-    } else if !cfg.api_key.is_empty() {
-        "configured".to_string()
-    } else {
-        String::new()
-    };
+    let key_masked = mask_secret(&cfg.api_key);
 
     let local_ready = !local_endpoint.is_empty();
     let api_ready = !api_endpoint.is_empty();
@@ -2290,13 +2386,12 @@ fn build_and_host_site(
     let html_sha256 = sha256_hex(html.as_bytes());
     let prof = store.load_profile();
 
-    let _g = store.sites_lock.lock().unwrap();
+    let _g = lock_or_recover(&store.sites_lock);
     let dir = store.sites_dir.join(&slug);
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create site folder: {e}"))?;
     let index_path = dir.join("index.html");
-    let tmp_path = dir.join(format!(".index.html.tmp.{}.{}", std::process::id(), now_unix()));
-    fs::write(&tmp_path, html.as_bytes()).map_err(|e| format!("failed to write index.html tmp: {e}"))?;
-    fs::rename(&tmp_path, &index_path).map_err(|e| format!("failed to commit index.html: {e}"))?;
+    write_file_atomic(&index_path, html.as_bytes(), 0o644)
+        .map_err(|e| format!("failed to write index.html: {e}"))?;
 
     let lan_ip = detect_lan_ip();
     let meta = BuiltSiteMeta {
@@ -2315,7 +2410,8 @@ fn build_and_host_site(
         org: prof.org,
     };
     let meta_path = dir.join("site.json");
-    let _ = fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap_or_default());
+    let meta_raw = serde_json::to_string_pretty(&meta).unwrap_or_default();
+    let _ = write_file_atomic(&meta_path, meta_raw.as_bytes(), 0o644);
     drop(_g);
 
     store.register_site_cell(&meta, self_port);
@@ -2436,7 +2532,7 @@ fn send_mesh_beacon(store: &MarketStore, self_port: u16) -> BeaconState {
         last_status: status,
         last_endpoint: endpoint,
     };
-    *store.beacon_state.lock().unwrap() = st.clone();
+    *lock_or_recover(&store.beacon_state) = st.clone();
     st
 }
 
@@ -2526,7 +2622,7 @@ fn fetch_mesh_fleet(store: &MarketStore, self_port: u16) -> serde_json::Value {
         }
     }
 
-    let beacon = store.beacon_state.lock().unwrap().clone();
+    let beacon = lock_or_recover(&store.beacon_state).clone();
     serde_json::json!({
         "ok": true,
         "self_node_id": store.node_id,
@@ -2626,19 +2722,16 @@ fn receive_remote_site(
     let owner_name = payload.get("owner_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let org = payload.get("org").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    let _g = store.sites_lock.lock().unwrap();
+    let _g = lock_or_recover(&store.sites_lock);
     let dir = store.sites_dir.join(slug);
     if let Err(e) = fs::create_dir_all(&dir) {
-        return (500, serde_json::json!({ "ok": false, "error": format!("mkdir failed: {e}") }));
+        let code = if is_enospc_error(&e.to_string()) { 507 } else { 500 };
+        return (code, serde_json::json!({ "ok": false, "error": format!("mkdir failed: {e}") }));
     }
     let index_path = dir.join("index.html");
-    let tmp_path = dir.join(format!(".index.html.recv.{}.{}", std::process::id(), now_unix()));
-    if let Err(e) = fs::write(&tmp_path, html.as_bytes()) {
-        return (500, serde_json::json!({ "ok": false, "error": format!("atomic temp write failed: {e}") }));
-    }
-    if let Err(e) = fs::rename(&tmp_path, &index_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return (500, serde_json::json!({ "ok": false, "error": format!("atomic rename failed: {e}") }));
+    if let Err(e) = write_file_atomic(&index_path, html.as_bytes(), 0o644) {
+        let code = if is_enospc_error(&e.to_string()) { 507 } else { 500 };
+        return (code, serde_json::json!({ "ok": false, "error": format!("atomic write failed: {e}") }));
     }
 
     let lan_ip = detect_lan_ip();
@@ -2658,10 +2751,8 @@ fn receive_remote_site(
         owner_name,
         org,
     };
-    let meta_tmp = dir.join(format!(".site.json.recv.{}.{}", std::process::id(), now_unix()));
-    if fs::write(&meta_tmp, serde_json::to_string_pretty(&meta).unwrap_or_default()).is_ok() {
-        let _ = fs::rename(&meta_tmp, dir.join("site.json"));
-    }
+    let meta_raw = serde_json::to_string_pretty(&meta).unwrap_or_default();
+    let _ = write_file_atomic(&dir.join("site.json"), meta_raw.as_bytes(), 0o644);
     drop(_g);
 
     store.register_site_cell(&meta, self_port);
@@ -5111,22 +5202,154 @@ fn status_line(code: u16) -> &'static str {
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
+        408 => "408 Request Timeout",
         413 => "413 Payload Too Large",
         429 => "429 Too Many Requests",
+        431 => "431 Request Header Fields Too Large",
         502 => "502 Bad Gateway",
+        503 => "503 Service Unavailable",
+        507 => "507 Insufficient Storage",
         _ => "500 Internal Server Error",
     }
 }
 
+fn err_status_for_write(e: &str) -> &'static str {
+    if is_enospc_error(e) {
+        status_line(507)
+    } else {
+        status_line(400)
+    }
+}
+
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.to_ipv4_mapped().map(|v| v.is_loopback()).unwrap_or(false)
+        }
+    }
+}
+
+fn is_loopback_peer(stream: &TcpStream) -> bool {
+    stream
+        .peer_addr()
+        .map(|addr| is_loopback_ip(addr.ip()))
+        .unwrap_or(false)
+}
+
+/// Only public read-only site/health/catalog endpoints + token-authenticated remote site receive
+/// are reachable from non-loopback LAN peers. ALL owner-control & mutating routes require 127.0.0.1!
+fn is_lan_public_route(method: &str, path: &str) -> bool {
+    if method == "OPTIONS" {
+        return true;
+    }
+    if (method == "GET" || method == "HEAD") && path.starts_with("/sites/") {
+        return true;
+    }
+    matches!(
+        (method, path),
+        ("GET", "/api/health")
+            | ("GET", "/api/catalog")
+            | ("POST", "/api/site/receive")
+    )
+}
+
+enum BoundedLine {
+    Ok(String),
+    Eof,
+    TooLarge,
+    IoErr,
+}
+
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> BoundedLine {
+    let mut buf = Vec::with_capacity(256);
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok(b) if b.is_empty() => {
+                if buf.is_empty() {
+                    return BoundedLine::Eof;
+                }
+                return BoundedLine::Ok(String::from_utf8_lossy(&buf).into_owned());
+            }
+            Ok(b) => b,
+            Err(_) => return BoundedLine::IoErr,
+        };
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > max_bytes {
+                return BoundedLine::TooLarge;
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            return BoundedLine::Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let avail_len = avail.len();
+        if buf.len() + avail_len > max_bytes {
+            return BoundedLine::TooLarge;
+        }
+        buf.extend_from_slice(avail);
+        reader.consume(avail_len);
+    }
+}
+
+struct ConnGuard;
+impl ConnGuard {
+    fn try_acquire() -> Option<Self> {
+        let mut cur = ACTIVE_CONNS.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_CONCURRENT_CONNS {
+                return None;
+            }
+            match ACTIVE_CONNS.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
+    let loopback = is_loopback_peer(&stream);
+    handle_client_with_peer(stream, store, port, loopback);
+}
+
+fn handle_client_with_peer(
+    stream: TcpStream,
+    store: Arc<MarketStore>,
+    port: u16,
+    is_loopback: bool,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
-        return;
-    }
+    let request_line = match read_line_bounded(&mut reader, MAX_REQUEST_LINE_BYTES) {
+        BoundedLine::Ok(s) => s,
+        BoundedLine::TooLarge => {
+            write_http(
+                stream,
+                status_line(431),
+                "application/json",
+                br#"{"ok":false,"error":"request line exceeds 4 KiB cap"}"#,
+            );
+            return;
+        }
+        BoundedLine::Eof | BoundedLine::IoErr => return,
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         return;
@@ -5137,14 +5360,61 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
 
     let mut content_len: usize = 0;
     let mut auth_token: Option<String> = None;
+    let mut total_hdr_bytes: usize = request_line.len();
+    let mut hdr_count: usize = 0;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+        let remaining = MAX_HEADER_BYTES_TOTAL.saturating_sub(total_hdr_bytes);
+        if remaining == 0 || hdr_count >= MAX_HEADER_COUNT {
+            write_http(
+                stream,
+                status_line(431),
+                "application/json",
+                br#"{"ok":false,"error":"HTTP headers exceed 16 KiB / 64-header security cap"}"#,
+            );
+            return;
+        }
+        let line = match read_line_bounded(&mut reader, remaining) {
+            BoundedLine::Ok(s) => s,
+            BoundedLine::TooLarge => {
+                write_http(
+                    stream,
+                    status_line(431),
+                    "application/json",
+                    br#"{"ok":false,"error":"HTTP headers exceed 16 KiB security cap"}"#,
+                );
+                return;
+            }
+            BoundedLine::Eof => break,
+            BoundedLine::IoErr => return,
+        };
+        total_hdr_bytes += line.len();
+        hdr_count += 1;
+        if line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0).min(1_048_576);
+                match v.trim().parse::<usize>() {
+                    Ok(n) if n <= MAX_BODY_BYTES => content_len = n,
+                    Ok(_) => {
+                        write_http(
+                            stream,
+                            status_line(413),
+                            "application/json",
+                            br#"{"ok":false,"error":"request body exceeds 1 MiB cap"}"#,
+                        );
+                        return;
+                    }
+                    Err(_) => {
+                        write_http(
+                            stream,
+                            status_line(400),
+                            "application/json",
+                            br#"{"ok":false,"error":"invalid Content-Length"}"#,
+                        );
+                        return;
+                    }
+                }
             } else if k.eq_ignore_ascii_case("authorization") {
                 let val = v.trim();
                 let tok = val
@@ -5164,9 +5434,30 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         }
     }
 
-    let mut body = vec![0u8; content_len];
+    // CRITICAL-LIVE-1: Reject non-loopback LAN callers on ALL owner-control & mutating routes BEFORE reading body!
+    if !is_loopback && !is_lan_public_route(method, path) {
+        write_http(
+            stream,
+            status_line(403),
+            "application/json",
+            br#"{"ok":false,"error":"forbidden: owner-control endpoint restricted to loopback (127.0.0.1)"}"#,
+        );
+        return;
+    }
+
+    // Stream body incrementally (never pre-allocate 1 MiB upfront on a stalled slowloris socket!)
+    let mut body = Vec::with_capacity(content_len.min(8192));
     if content_len > 0 {
-        let _ = reader.read_exact(&mut body);
+        let mut limited = reader.take(content_len as u64);
+        if limited.read_to_end(&mut body).is_err() || body.len() < content_len {
+            write_http(
+                stream,
+                status_line(408),
+                "application/json",
+                br#"{"ok":false,"error":"incomplete or timed-out request body"}"#,
+            );
+            return;
+        }
     }
 
     if (method == "GET" || method == "HEAD") && path.starts_with("/sites/") {
@@ -5211,13 +5502,7 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         }
         ("GET", "/api/profile") => {
             let prof = store.load_profile();
-            let token_masked = if prof.mesh_token.len() > 8 {
-                format!("{}...{}", &prof.mesh_token[..4], &prof.mesh_token[prof.mesh_token.len() - 3..])
-            } else if !prof.mesh_token.is_empty() {
-                "configured".into()
-            } else {
-                String::new()
-            };
+            let token_masked = mask_secret(&prof.mesh_token);
             let v = serde_json::json!({
                 "node_id": store.node_id,
                 "hostname": detect_hostname(),
@@ -5229,7 +5514,7 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
                 "host_price_kes": prof.host_price_kes,
                 "mesh_token_configured": !store.effective_mesh_token().is_empty(),
                 "mesh_token_masked": token_masked,
-                "beacon": store.beacon_state.lock().unwrap().clone()
+                "beacon": lock_or_recover(&store.beacon_state).clone()
             });
             write_http(stream, "200 OK", "application/json", v.to_string().as_bytes());
         }
@@ -5256,8 +5541,9 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
                     write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes());
                 }
                 Err(e) => {
+                    let st = err_status_for_write(&e);
                     let err = serde_json::json!({"ok": false, "error": e}).to_string();
-                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                    write_http(stream, st, "application/json", err.as_bytes());
                 }
             }
         }
@@ -5279,8 +5565,9 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
             match store.save_auth_policy(&v) {
                 Ok(resp) => write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes()),
                 Err(e) => {
+                    let st = err_status_for_write(&e);
                     let err = serde_json::json!({"ok": false, "error": e}).to_string();
-                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                    write_http(stream, st, "application/json", err.as_bytes());
                 }
             }
         }
@@ -5344,8 +5631,9 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
                     write_http(stream, "200 OK", "application/json", st.to_string().as_bytes());
                 }
                 Err(e) => {
+                    let st = err_status_for_write(&e);
                     let err = serde_json::json!({"error": e}).to_string();
-                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                    write_http(stream, st, "application/json", err.as_bytes());
                 }
             }
         }
@@ -5458,8 +5746,9 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
                     write_http(stream, "200 OK", "application/json", st.to_string().as_bytes());
                 }
                 Err(e) => {
+                    let st = err_status_for_write(&e);
                     let err = serde_json::json!({"error": e}).to_string();
-                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                    write_http(stream, st, "application/json", err.as_bytes());
                 }
             }
         }
@@ -5577,7 +5866,7 @@ fn resolve_capability(registry_dir: &Path, capability: &str) -> Option<String> {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let mut bind_addr = "0.0.0.0:0".to_string();
+    let mut bind_addr = "127.0.0.1:0".to_string();
     let mut data_dir = PathBuf::from("/var/lib/ce-os/market");
     let mut registry_dir = PathBuf::from("/run/ce-os/cell-registry");
     let mut sites_dir = default_sites_dir();
@@ -5615,7 +5904,7 @@ fn main() {
                 println!(
                     "ce-market 0.4.0 — ce-net Cockpit: 3-Step Tutorial, Qwen 4 + Website Builder (ce://site/*), ce.comms & Emberwild\n\
                      USAGE:\n\
-                       ce-market [--bind 0.0.0.0:0] [--data-dir <dir>] [--registry-dir <dir>] [--sites-dir <dir>]\n\
+                       ce-market [--bind 127.0.0.1:0] [--data-dir <dir>] [--registry-dir <dir>] [--sites-dir <dir>]\n\
                        ce-market --resolve <capability-or-ce-uri> [--registry-dir <dir>]\n\
                        ce-market --print-catalog"
                 );
@@ -5652,8 +5941,24 @@ fn main() {
     );
 
     for incoming in listener.incoming().flatten() {
-        let st = Arc::clone(&store);
-        thread::spawn(move || handle_client(incoming, st, actual_port));
+        match ConnGuard::try_acquire() {
+            Some(guard) => {
+                let st = Arc::clone(&store);
+                thread::spawn(move || {
+                    let _guard = guard;
+                    handle_client(incoming, st, actual_port);
+                });
+            }
+            None => {
+                let _ = incoming.set_write_timeout(Some(Duration::from_secs(2)));
+                write_http(
+                    incoming,
+                    status_line(503),
+                    "application/json",
+                    br#"{"ok":false,"error":"server busy (max concurrent connections reached)"}"#,
+                );
+            }
+        }
     }
 }
 
@@ -6269,6 +6574,207 @@ mod tests {
         assert!(html.contains("Games &amp; Emberwild Studio"));
         assert!(html.contains("Owner Approval &amp; Optional Password"));
         assert!(html.contains("1-Click Approval Active"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn loopback_enforcement_blocks_non_loopback_owner_routes_allows_lan_public() {
+        let base = env::temp_dir().join(format!("ce-market-p9-loopback-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let store = Arc::new(MarketStore::open_with_sites(
+            base.join("data"),
+            base.join("reg"),
+            base.join("sites"),
+        ));
+        let site_dir = base.join("sites/nairobi-solar-shop");
+        fs::create_dir_all(&site_dir).unwrap();
+        fs::write(site_dir.join("index.html"), "<html><body>Solar Live</body></html>").unwrap();
+
+        // Pure route classification assertions
+        assert!(!is_lan_public_route("POST", "/api/profile"));
+        assert!(!is_lan_public_route("GET", "/api/profile"));
+        assert!(!is_lan_public_route("POST", "/api/auth-policy"));
+        assert!(!is_lan_public_route("POST", "/api/comms/config"));
+        assert!(!is_lan_public_route("POST", "/api/qwen4/config"));
+        assert!(!is_lan_public_route("POST", "/api/site/build"));
+        assert!(!is_lan_public_route("POST", "/api/site/deploy-remote"));
+        assert!(!is_lan_public_route("POST", "/api/site/open-vscode"));
+        assert!(!is_lan_public_route("POST", "/api/install"));
+        assert!(is_lan_public_route("GET", "/sites/nairobi-solar-shop/"));
+        assert!(is_lan_public_route("GET", "/api/health"));
+        assert!(is_lan_public_route("GET", "/api/catalog"));
+        assert!(is_lan_public_route("POST", "/api/site/receive"));
+
+        // Live TCP simulation with is_loopback = false (simulating LAN peer 192.168.88.171!)
+        let send_as_lan_peer = |raw_req: &[u8]| -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let st = Arc::clone(&store);
+            thread::spawn(move || {
+                if let Ok((s, _)) = listener.accept() {
+                    handle_client_with_peer(s, st, port, false);
+                }
+            });
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.write_all(raw_req).unwrap();
+            let mut out = String::new();
+            let _ = client.read_to_string(&mut out);
+            out
+        };
+
+        // 1. Non-loopback POST /api/profile MUST be rejected with 403 Forbidden!
+        let r_prof = send_as_lan_peer(
+            b"POST /api/profile HTTP/1.1\r\nHost: lan\r\nContent-Length: 24\r\n\r\n{\"owner_name\":\"Attacker\"}",
+        );
+        assert!(r_prof.starts_with("HTTP/1.1 403 Forbidden"), "got: {r_prof}");
+
+        // 2. Non-loopback POST /api/auth-policy MUST be rejected with 403 Forbidden!
+        let r_auth = send_as_lan_peer(
+            b"POST /api/auth-policy HTTP/1.1\r\nHost: lan\r\nContent-Length: 48\r\n\r\n{\"mode\":\"optional_password\",\"password\":\"evil123\"}",
+        );
+        assert!(r_auth.starts_with("HTTP/1.1 403 Forbidden"), "got: {r_auth}");
+
+        // 3. Non-loopback GET /sites/nairobi-solar-shop/ MUST succeed (200 OK)!
+        let r_site = send_as_lan_peer(b"GET /sites/nairobi-solar-shop/ HTTP/1.1\r\nHost: lan\r\n\r\n");
+        assert!(r_site.starts_with("HTTP/1.1 200 OK"), "got: {r_site}");
+        assert!(r_site.contains("Solar Live"));
+
+        // 4. Non-loopback GET /api/health MUST succeed (200 OK)!
+        let r_health = send_as_lan_peer(b"GET /api/health HTTP/1.1\r\nHost: lan\r\n\r\n");
+        assert!(r_health.starts_with("HTTP/1.1 200 OK"), "got: {r_health}");
+
+        // 5. Non-loopback POST /api/site/receive without token MUST be rejected with 401 Unauthorized!
+        let r_recv = send_as_lan_peer(
+            b"POST /api/site/receive HTTP/1.1\r\nHost: lan\r\nContent-Length: 31\r\n\r\n{\"slug\":\"x\",\"html\":\"<h1>Hi</h1>\"}",
+        );
+        assert!(r_recv.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r_recv}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn atomic_write_preserves_existing_profile_and_mask_handles_multibyte_utf8() {
+        let base = env::temp_dir().join(format!("ce-market-p9-atomic-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let store = MarketStore::open_with_sites(base.join("data"), base.join("reg"), base.join("sites"));
+
+        // Multi-byte UTF-8 emoji mesh_token MUST NOT panic!
+        assert_eq!(mask_secret("a🔑🔑🔑"), "configured");
+        assert_eq!(mask_secret("a🔑🔑🔑🔑🔑🔑🔑🔑z"), "a🔑🔑🔑...🔑🔑z");
+        assert_eq!(mask_secret(""), "");
+
+        store
+            .save_profile(&serde_json::json!({
+                "owner_handle": "wanjiku",
+                "owner_name": "Wanjiku Kamau",
+                "org": "Nairobi Solar",
+                "mpesa": "254712345678",
+                "mesh_token": "a🔑🔑🔑"
+            }))
+            .unwrap();
+
+        let prof_path = base.join("data/user_profile.json");
+        assert!(prof_path.is_file());
+        // Verify strict 0600 permissions & zero leftover .tmp files
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&prof_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "user_profile.json must be 0600");
+        }
+        let entries: Vec<String> = fs::read_dir(base.join("data"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!entries.iter().any(|n| n.contains(".tmp.")), "leaked tmp file: {entries:?}");
+
+        // Verify GET /api/profile over HTTP succeeds with multi-byte UTF-8 token (NO PANIC!)
+        let st_arc = Arc::new(store);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let st_bg = Arc::clone(&st_arc);
+        thread::spawn(move || {
+            if let Ok((s, _)) = listener.accept() {
+                handle_client(s, st_bg, port);
+            }
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.write_all(b"GET /api/profile HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "got: {out}");
+        assert!(out.contains("254712345678"));
+        assert!(out.contains("\"mesh_token_masked\":\"configured\""));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn corrupt_auth_policy_quarantines_and_fails_closed() {
+        let base = env::temp_dir().join(format!("ce-market-p9-corrupt-auth-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let policy_file = base.join("etc-ce-os/auth-policy.json");
+        fs::create_dir_all(policy_file.parent().unwrap()).unwrap();
+        // Write truncated / corrupted JSON (simulating power-loss mid-write!)
+        fs::write(&policy_file, b"{\"mode\":\"optional_password\",\"password_req").unwrap();
+
+        let mut store = MarketStore::open_with_sites(base.join("data"), base.join("reg"), base.join("sites"));
+        store.auth_policy_path = policy_file.clone();
+
+        let resp = store.auth_policy_json();
+        // MUST fail closed (NOT silently return password_required=false, autologin=true!)
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["corrupt_quarantined"], true);
+        assert_eq!(resp["password_required"], true);
+        assert_eq!(resp["autologin"], false);
+        let qpath = resp["quarantined_path"].as_str().expect("quarantined_path must be set");
+        assert!(Path::new(qpath).is_file(), "quarantined backup must exist at {qpath}");
+        assert!(!policy_file.exists(), "corrupt original must be moved to quarantine");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bounded_http_rejects_oversized_headers_and_oversized_body() {
+        let base = env::temp_dir().join(format!("ce-market-p9-bounded-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let store = Arc::new(MarketStore::open_with_sites(
+            base.join("data"),
+            base.join("reg"),
+            base.join("sites"),
+        ));
+
+        // 1. Oversized 32 KiB header MUST return 431 Request Header Fields Too Large immediately!
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let st1 = Arc::clone(&store);
+        thread::spawn(move || {
+            if let Ok((s, _)) = listener.accept() {
+                handle_client(s, st1, port);
+            }
+        });
+        let mut c1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let huge_hdr = format!("GET /api/health HTTP/1.1\r\nX-Evil: {}\r\n\r\n", "A".repeat(32 * 1024));
+        let _ = c1.write_all(huge_hdr.as_bytes());
+        let mut r1 = String::new();
+        let _ = c1.read_to_string(&mut r1);
+        assert!(r1.starts_with("HTTP/1.1 431"), "expected 431, got: {r1}");
+
+        // 2. Oversized Content-Length (> 1 MiB) MUST return 413 Payload Too Large!
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let st2 = Arc::clone(&store);
+        thread::spawn(move || {
+            if let Ok((s, _)) = listener2.accept() {
+                handle_client(s, st2, port2);
+            }
+        });
+        let mut c2 = TcpStream::connect(("127.0.0.1", port2)).unwrap();
+        let _ = c2.write_all(b"POST /api/profile HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000000\r\n\r\n");
+        let mut r2 = String::new();
+        let _ = c2.read_to_string(&mut r2);
+        assert!(r2.starts_with("HTTP/1.1 413"), "expected 413, got: {r2}");
 
         let _ = fs::remove_dir_all(&base);
     }

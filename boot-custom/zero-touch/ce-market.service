@@ -1,0 +1,20 @@
+# [neon] author: neon — Emergent ce-net Marketplace, Cockpit & Cross-Laptop Site Host (zero hardcoded ports)
+[Unit]
+Description=ce-os ce-net Cockpit & Capability Registry (market.catalog, ui.market, ui.home, ce://sites/host) [neon]
+After=network.target ce-wifi-autoconnect.service
+Wants=ce-mesh-autojoin.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-market --bind 0.0.0.0:0 --data-dir /var/lib/ce-os/market --registry-dir /run/ce-os/cell-registry
+Restart=always
+RestartSec=2
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=128
+OOMScoreAdjust=100
+
+[Install]
+WantedBy=multi-user.target graphical.target
