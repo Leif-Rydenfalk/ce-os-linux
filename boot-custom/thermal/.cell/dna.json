@@ -1,7 +1,7 @@
 {
   "id": "ce.thermal",
   "name": "ce-thermald",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "ce_uri": "ce://thermal/governor",
   "kind": "daemon",
   "tier": "fundamental",
@@ -10,7 +10,10 @@
   "capabilities": [
     "ce://thermal/governor",
     "ce://thermal/status",
-    "ce://thermal/admit"
+    "ce://thermal/admit",
+    "ce://thermal/battery-conserve",
+    "ce://thermal/charge-band",
+    "ce://thermal/wattage"
   ],
   "resource_dna": {
     "memory_max_mb": 32,

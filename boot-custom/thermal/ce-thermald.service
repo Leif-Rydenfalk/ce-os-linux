@@ -1,9 +1,10 @@
-# [neon] Fundamental, always-running pure-Rust thermal governor & compute throttle daemon
-# Runs on ALL ce-os computers fundamentally (even during install/live boot!) to prevent overheating.
+# [neon] Fundamental, always-running pure-Rust thermal, battery-conserve, charge-band & wattage governor
+# Runs on ALL ce-os computers fundamentally (even during install/live boot!) to prevent overheating and battery damage.
 [Unit]
-Description=ce-os Fundamental Thermal Governor & Compute Throttle Daemon (ce://thermal/governor)
+Description=ce-os Fundamental Thermal, Battery-Conserve & Wattage Governor (ce://thermal/governor)
 After=local-fs.target
-Before=ce-market.service ce-gpu-fabric.service ce-comms.service ce-ota.service
+Before=ce-market.service ce-gpu-fabric.service ce-comms.service ce-ota.service shutdown.target
+Conflicts=shutdown.target
 DefaultDependencies=no
 StartLimitIntervalSec=0
 

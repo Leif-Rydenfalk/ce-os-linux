@@ -1,7 +1,7 @@
 [cell]
 id = "ce.thermal"
 name = "ce-thermald"
-version = "0.1.0"
+version = "0.2.0"
 public = false
 entrypoint = "/usr/local/bin/ce-thermald"
 ce_uri = "ce://thermal/governor"
