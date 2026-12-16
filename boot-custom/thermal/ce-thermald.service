@@ -1,0 +1,27 @@
+# [neon] Fundamental, always-running pure-Rust thermal governor & compute throttle daemon
+# Runs on ALL ce-os computers fundamentally (even during install/live boot!) to prevent overheating.
+[Unit]
+Description=ce-os Fundamental Thermal Governor & Compute Throttle Daemon (ce://thermal/governor)
+After=local-fs.target
+Before=ce-market.service ce-gpu-fabric.service ce-comms.service ce-ota.service
+DefaultDependencies=no
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-thermald daemon
+Restart=always
+RestartSec=2
+Nice=-10
+OOMScoreAdjust=-900
+MemoryHigh=16M
+MemoryMax=32M
+CPUQuota=5%
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_KILL CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=sysinit.target multi-user.target

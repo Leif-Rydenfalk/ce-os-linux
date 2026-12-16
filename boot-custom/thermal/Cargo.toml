@@ -1,0 +1,10 @@
+[package]
+name = "ce-thermald"
+version = "0.1.0"
+edition = "2021"
+description = "Fundamental pure-Rust thermal governor, sensor monitor, and fail-safe compute throttle daemon for ce-os and ce-net nodes"
+
+[profile.release]
+opt-level = 3
+strip = true
+panic = "abort"

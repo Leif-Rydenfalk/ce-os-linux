@@ -1,0 +1,31 @@
+{
+  "id": "ce.thermal",
+  "name": "ce-thermald",
+  "version": "0.1.0",
+  "ce_uri": "ce://thermal/governor",
+  "kind": "daemon",
+  "tier": "fundamental",
+  "language": "rust",
+  "entrypoint": "/usr/local/bin/ce-thermald",
+  "capabilities": [
+    "ce://thermal/governor",
+    "ce://thermal/status",
+    "ce://thermal/admit"
+  ],
+  "resource_dna": {
+    "memory_max_mb": 32,
+    "cpu_quota_pct": 5,
+    "oom_score_adjust": -900,
+    "scale_to_zero": false,
+    "fundamental_always_on": true
+  },
+  "security": {
+    "bind": "127.0.0.1:0",
+    "read_only_http": true,
+    "fail_closed_on_sensor_loss": true,
+    "protected_processes": [
+      "systemd", "init", "sshd", "ce-thermald", "ce-comms", "ce-market",
+      "ce-ota", "ce-reverse-access", "ce-scale", "ce-door", "NetworkManager", "lightdm", "Xorg"
+    ]
+  }
+}

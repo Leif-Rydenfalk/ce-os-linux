@@ -1,0 +1,13 @@
+# [neon] Periodic 15-minute ce-os laptop health telemetry to #systems
+[Unit]
+Description=ce-os Device Telemetry Timer (15m)
+ConditionKernelCommandLine=!ceinstall=1
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=15min
+RandomizedDelaySec=45s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

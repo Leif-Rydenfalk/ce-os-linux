@@ -1,0 +1,11 @@
+# [neon] Ship laptop health, zRAM, disk, thermal, and browser-resolve telemetry to #systems via ce://comms/send
+[Unit]
+Description=ce-os Device Telemetry & Crash Reporter (#systems)
+ConditionKernelCommandLine=!ceinstall=1
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-crash-report
+Nice=15
+MemoryMax=64M

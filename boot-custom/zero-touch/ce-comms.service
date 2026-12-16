@@ -1,0 +1,19 @@
+# [neon] Local ce.comms v0.3.6 hub on every ce-os laptop (zero hardcoded ports; Ed25519 zero-token PoP auth; emergent ce://comms/hub discovery)
+[Unit]
+Description=ce-os Local ce.comms v0.3.6 Hub (Chat, Social Feed, Profiles & AI Agent Bridge)
+ConditionKernelCommandLine=!ceinstall=1
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-comms --irc-bind 127.0.0.1:0 --web-bind 127.0.0.1:0 --admin-token ce-local-laptop
+Restart=on-failure
+RestartSec=5
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=80%
+
+[Install]
+WantedBy=multi-user.target

@@ -47,7 +47,7 @@ if ! command -v mksquashfs >/dev/null 2>&1; then
 fi
 
 # Verify all 5 native Linux binaries exist
-REQUIRED_BINS=(ce-wayland-shell ce-installer ce-ota ce-gpu-fabric ce-market)
+REQUIRED_BINS=(ce-wayland-shell ce-installer ce-ota ce-gpu-fabric ce-market ce-comms cell-registry ce-datacenter-cell ce-thermald)
 for b in "${REQUIRED_BINS[@]}"; do
   if [ ! -x "${BIN_DIR}/${b}" ]; then
     echo "[bake-custom-os-layer | neon] ERROR: missing executable Linux binary: ${BIN_DIR}/${b}" >&2
@@ -69,6 +69,8 @@ mkdir -p \
   "${STAGE}/usr/local/share/ce-os/tokens" \
   "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/.cell" \
   "${STAGE}/usr/local/share/ce-os/cells/ce-market/.cell" \
+  "${STAGE}/usr/local/share/ce-os/cells/ce-thermal/.cell" \
+  "${STAGE}/etc/systemd/system/sysinit.target.wants" \
   "${STAGE}/usr/share/plymouth/themes/ce-os" \
   "${STAGE}/usr/share/wayland-sessions" \
   "${STAGE}/usr/share/xsessions" \
@@ -96,6 +98,7 @@ mkdir -p \
   "${STAGE}/etc/systemd/system/timers.target.wants" \
   "${STAGE}/etc/systemd/user/ce-os-wayland.target.wants" \
   "${STAGE}/etc/skel/.config/ce-os-shell" \
+  "${STAGE}/etc/skel/.pi/agent" \
   "${STAGE}/etc/skel/.config/niri" \
   "${STAGE}/etc/skel/.config/cosmic/com.system76.CosmicTheme/v1" \
   "${STAGE}/var/cache/ce-os/release-cache" \
@@ -112,7 +115,7 @@ for b in "${REQUIRED_BINS[@]}"; do
 done
 ln -sfn ce-wayland-shell "${STAGE}/usr/local/bin/ce-os-shell"
 
-# 2. Install session, zero-touch Wi-Fi, mesh auto-join, GPU fabric, & CE-Net Browser scripts
+# 2. Install session, zero-touch Wi-Fi, mesh auto-join, GPU fabric, & ce-net Browser scripts
 install -m 0755 "${REPO_ROOT}/desktop/wayland-shell/session/ce-os-session.sh" "${STAGE}/usr/local/bin/ce-os-session"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-boot-dispatch.sh" "${STAGE}/usr/local/bin/ce-os-boot-dispatch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-greeter-launch.sh" "${STAGE}/usr/local/bin/ce-os-greeter-launch"
@@ -123,6 +126,9 @@ install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.sh" "${STAGE}/usr/loc
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-net-browser.sh" "${STAGE}/usr/local/bin/ce-net-browser"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-deploy.sh" "${STAGE}/usr/local/bin/ce-deploy"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-crash-report.sh" "${STAGE}/usr/local/bin/ce-crash-report"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/ce-os/pi-system-prompt.md"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/skel/.pi/agent/APPEND_SYSTEM.md"
 
 # 3. Install all 7 hot-switchable OS skins (foreman-observatory default) + canonical Dark Observatory tokens
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/skins/"*.toml "${STAGE}/usr/local/share/ce-os/skins/"
@@ -139,7 +145,7 @@ printf '%s\n' "${DEFAULT_SKIN}" > "${STAGE}/etc/ce-os/default-skin"
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/cell.toml" "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/cell.toml"
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/.cell/dna.json" "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/.cell/dna.json"
 cat > "${STAGE}/usr/local/share/ce-os/cells/ce-market/cell.toml" <<'EOF'
-# [neon] author: neon — CE-Net Marketplace & Capability Registry Cell
+# [neon] author: neon — ce-net Marketplace & Capability Registry Cell
 [cell]
 id = "ce-market"
 name = "ce-market"
@@ -293,7 +299,7 @@ ln -sfn /etc/systemd/system/ce-zram-swap.service "${STAGE}/etc/systemd/system/mu
 
 cat > "${STAGE}/etc/default/earlyoom" <<'EOF'
 # [neon] Protect core ce-net & OS daemons; shed heavy browser/hydrator first under 4 GB OOM
-EARLYOOM_ARGS="-r 60 -m 5 -s 10 --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|sshd)$' --prefer '(^|/)(chromium|firefox|ce-hydrate)$'"
+EARLYOOM_ARGS="-r 60 -m 5 -s 10 --avoid '(^|/)(systemd|ce-thermald|ce-scale|ce-door|ce-market|ce-reverse-access|sshd)$' --prefer '(^|/)(chromium|firefox|ce-hydrate)$'"
 EOF
 cat > "${STAGE}/usr/local/bin/ce-oom-guard" <<'EOF'
 #!/bin/sh
@@ -303,7 +309,7 @@ cat > "${STAGE}/usr/local/bin/ce-oom-guard" <<'EOF'
 set -eu
 if command -v earlyoom >/dev/null 2>&1; then
   exec earlyoom -r 60 -m 5 -s 10 \
-    --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|sshd)$' \
+    --avoid '(^|/)(systemd|ce-thermald|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|sshd)$' \
     --prefer '(^|/)(chromium|firefox|ce-hydrate|WebKitWebProcess)$'
 fi
 printf '[ce-oom-guard | neon] earlyoom binary absent; running built-in 4 GB OOM guard\n' >&2
@@ -331,7 +337,7 @@ while true; do
         {
           pid = $1; rss = $2; comm = $3
           if (pid <= 1 || pid == self) next
-          if (comm ~ /^(systemd|init|kthreadd|dbus-daemon|NetworkManager|sshd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|ce-oom-guard)/) next
+          if (comm ~ /^(systemd|init|kthreadd|dbus-daemon|NetworkManager|sshd|ce-thermald|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|ce-oom-guard)/) next
           if (comm ~ /^(chromium|chrome|firefox|ce-hydrate|WebKitWebProcess|electron|node)/) {
             if (rss > best_pref_rss) { best_pref_rss = rss; best_pref_pid = pid }
           } else if (rss > best_any_rss) {
@@ -442,6 +448,36 @@ ln -sfn /etc/systemd/system/ce-market.service "${STAGE}/etc/systemd/system/graph
 # GPU & Compute Fabric daemon (zero hardcoded ports)
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric.service" "${STAGE}/etc/systemd/system/ce-gpu-fabric.service"
 ln -sfn /etc/systemd/system/ce-gpu-fabric.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-gpu-fabric.service"
+
+# Fundamental Always-On Thermal Governor (ce://thermal/governor) — prevents overheating on ALL laptops!
+install -m 0644 "${SCRIPT_DIR}/thermal/cell.toml" "${STAGE}/usr/local/share/ce-os/cells/ce-thermal/cell.toml"
+install -m 0644 "${SCRIPT_DIR}/thermal/.cell/dna.json" "${STAGE}/usr/local/share/ce-os/cells/ce-thermal/.cell/dna.json"
+install -m 0644 "${SCRIPT_DIR}/thermal/.cell/CELL.md" "${STAGE}/usr/local/share/ce-os/cells/ce-thermal/.cell/CELL.md"
+install -m 0644 "${SCRIPT_DIR}/thermal/ce-thermald.service" "${STAGE}/etc/systemd/system/ce-thermald.service"
+ln -sfn /etc/systemd/system/ce-thermald.service "${STAGE}/etc/systemd/system/sysinit.target.wants/ce-thermald.service"
+ln -sfn /etc/systemd/system/ce-thermald.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-thermald.service"
+mkdir -p "${STAGE}/etc/modprobe.d"
+printf "options thinkpad_acpi fan_control=1\n" > "${STAGE}/etc/modprobe.d/99-ce-thinkpad-fan.conf"
+for sl in ce-compute ce-agent ce-build; do
+  cat > "${STAGE}/etc/systemd/system/${sl}.slice" <<SLICE_EOF
+[Unit]
+Description=ce-os Thermally Governed Slice (${sl})
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+SLICE_EOF
+done
+
+# Local ce.comms v0.3.6 hub (zero-token Ed25519 PoP auth, chat, profiles, social feed)
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-comms.service" "${STAGE}/etc/systemd/system/ce-comms.service"
+ln -sfn /etc/systemd/system/ce-comms.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-comms.service"
+
+# Live #systems crash & health telemetry timer
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.service" "${STAGE}/etc/systemd/system/ce-crash-report.service"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.timer" "${STAGE}/etc/systemd/system/ce-crash-report.timer"
+ln -sfn /etc/systemd/system/ce-crash-report.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-crash-report.timer"
 
 # Remote OTA units (timer + 120s watchdog + LAN release-cache + Observatory desktop OTA sync)
 install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.service" "${STAGE}/etc/systemd/system/ce-ota.service"
@@ -562,7 +598,7 @@ passwordRequirements:
 userShell: /bin/bash
 EOF
 
-# Custom ce-os Wayland session, CE-Net Browser default handler, & native desktop launchers
+# Custom ce-os Wayland session, ce-net Browser default handler, & native desktop launchers
 cat > "${STAGE}/usr/share/wayland-sessions/ce-os.desktop" <<'EOF'
 [Desktop Entry]
 Name=ce-os Sovereign Wayland Shell
@@ -575,7 +611,7 @@ EOF
 cat > "${STAGE}/usr/share/applications/ce-net-browser.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=CE-Net Browser & Marketplace
+Name=ce-net Browser & Marketplace
 GenericName=Sovereign Mesh Browser
 Comment=Browse ce://home, ce://market, install .cell apps, share capabilities, and contribute on GitHub
 Exec=/usr/local/bin/ce-net-browser %u
@@ -616,7 +652,7 @@ EOF
 cat > "${STAGE}/etc/xdg/autostart/ce-net-browser-welcome.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=CE-Net Browser (Marketplace)
+Name=ce-net Browser (Marketplace)
 Comment=Opens ce://market via emergent cell.registry resolution on live/installed desktop login (skipped during ceinstall=1 installer)
 Exec=/bin/sh -c 'grep -Eq "(^| )ceinstall=1( |$)" /proc/cmdline || /usr/local/bin/ce-net-browser ce://market'
 X-GNOME-Autostart-enabled=true
@@ -827,7 +863,11 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "/usr/local/bin/ce-installer",
     "/usr/local/bin/ce-ota",
     "/usr/local/bin/ce-gpu-fabric",
-    "/usr/local/bin/ce-market"
+    "/usr/local/bin/ce-market",
+    "/usr/local/bin/ce-comms",
+    "/usr/local/bin/cell-registry",
+    "/usr/local/bin/ce-datacenter-cell",
+    "/usr/local/bin/ce-thermald"
   ],
   "masked_units": [],
   "display_manager": "lightdm.service -> 100% custom Dark Observatory XFCE4 desktop (CE-Observatory GTK3+xfwm4, top bar, pinned dock, 6 1-click desktop shortcuts, 1920x1080 default, Mesa/Vulkan GPU offload)",
@@ -836,11 +876,14 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
   "auth_policy": "/etc/ce-os/auth-policy.json (mode=approval_button, password_required=false, autologin=true)",
   "bwrap_hook": "/usr/local/bin/ce-bwrap-check",
   "enabled_units": [
+    "ce-thermald.service",
     "ce-bwrap-check.service",
     "ce-wifi-autoconnect.service",
     "ce-mesh-autojoin.service",
     "ce-market.service",
     "ce-gpu-fabric.service",
+    "ce-comms.service",
+    "ce-crash-report.timer",
     "ce-ota.timer",
     "ce-ota-watchdog.service",
     "ce-ota-cache.service",
