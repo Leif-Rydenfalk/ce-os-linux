@@ -1,186 +1,217 @@
 #!/usr/bin/env bash
-# [neon] author: neon — CE-Net Browser Launcher (Zero Hardcoded Ports / Emergent Capability Resolution)
-# Resolves ce://home, ce://market, ce://qwen4, ce://comms, ce://games, and peer ce://<capability> URIs dynamically via:
-#   1. Live ce-net / ce-scale cell.registry capability resolution
-#   2. Sovereign local /run/ce-os/cell-registry/<capability>.cell.json (or user fallback registry)
-#   3. Emergent on-demand wake via systemd / user ephemeral ce-market / ce-cell-runner
+# [neon] author: neon — ce-net Browser Launcher (Zero Hardcoded Ports / Strict Hosted-App Resolution)
+# Resolves ce://site/<slug>, ce://comms/hub, ce://home, ce://market, and peer ce://<capability> URIs
+# directly to the ACTUAL hosted app endpoint — NEVER silently hijacking a hosted app back to ce://market!
+#
+# Usage:
+#   ce-net-browser [--resolve-only] <ce://uri | http://url>
 set -euo pipefail
 
-[ -r /etc/profile.d/ce-os-gpu.sh ] && . /etc/profile.d/ce-os-gpu.sh || true
+RESOLVE_ONLY=0
+if [ "${1:-}" = "--resolve-only" ]; then
+  RESOLVE_ONLY=1
+  shift
+fi
 
 RAW_TARGET="${1:-ce://market}"
-# Canonical protocol unification: silently normalize legacy cell:// alias -> ce://
 case "$RAW_TARGET" in
   cell://*) RAW_TARGET="ce://${RAW_TARGET#cell://}" ;;
 esac
 
-SYS_REGISTRY_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
-USR_CELL_REG_DIR="${HOME:-/tmp}/.local/state/cell-registry"
-USR_REGISTRY_DIR="${HOME:-/tmp}/.local/state/ce-os/cell-registry"
-USR_DATA_DIR="${HOME:-/tmp}/.local/share/ce-os/market"
+REGISTRY_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+LOG_DIR="/var/log/ce-os"
+if [ ! -w "$LOG_DIR" ]; then
+  LOG_DIR="${HOME:-/tmp}/.local/state/ce-os"
+  mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="/tmp"
+fi
+LOG_FILE="${LOG_DIR}/browser-resolve.log"
 
-# Split query string if present (e.g., ce://market?install=vscode)
-URI_BASE="${RAW_TARGET%%\?*}"
-URI_QUERY=""
-case "$RAW_TARGET" in
-  *\?*) URI_QUERY="${RAW_TARGET#*\?}" ;;
-esac
-
-capability_for_uri() {
-  local u="$1"
-  case "$u" in
-    ce://home|ce://home/*)           echo "ui.home" ;;
-    ce://market|ce://market/*)       echo "ui.market" ;;
-    ce://qwen4|ce://qwen4/*)         echo "llm.qwen4" ;;
-    ce://comms|ce://comms/*)         echo "ce.comms" ;;
-    ce://games|ce://games/*|ce://emberwild|ce://emberwild/*) echo "games.launcher" ;;
-    ce://*)                          echo "${u#ce://}" | cut -d'/' -f1 ;;
-    *)                               echo "" ;;
-  esac
+log_event() {
+  local level="$1"
+  shift
+  printf '%s [%s] target=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$level" "$RAW_TARGET" "$*" >>"$LOG_FILE" 2>/dev/null || true
 }
 
-resolve_cap_endpoint() {
-  local cap="$1"
-  local reg_dir ep
-  # 1. Live ce-net / ce-scale mesh capability resolution first
-  if command -v ce >/dev/null 2>&1; then
-    ep="$(ce cell resolve "$cap" 2>/dev/null || true)"
-    [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-  fi
-  if command -v ce-scale >/dev/null 2>&1; then
-    ep="$(ce-scale resolve "$cap" 2>/dev/null || true)"
-    [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-  fi
-  # 2. Local sovereign cell.registry announcements (user ce.comms/qwen4 dir, system dir, then user fallback)
-  for reg_dir in "$USR_CELL_REG_DIR" "$SYS_REGISTRY_DIR" "$USR_REGISTRY_DIR"; do
-    if [ -x /usr/local/bin/ce-market ]; then
-      ep="$(/usr/local/bin/ce-market --resolve "$cap" --registry-dir "$reg_dir" 2>/dev/null || true)"
-      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-    fi
-    local reg_file="${reg_dir}/${cap}.cell.json"
-    if [ -r "$reg_file" ]; then
-      ep="$(sed -n 's/.*"endpoint"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$reg_file" | head -n1)"
-      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-    fi
-  done
-  return 1
-}
-
-ensure_local_market() {
-  local ep
-  ep="$(resolve_cap_endpoint "ui.market" || true)"
-  if [ -n "$ep" ]; then
-    printf '%s' "$ep"
-    return 0
-  fi
-  command -v systemctl >/dev/null 2>&1 && systemctl start ce-market.service 2>/dev/null || true
-  for _ in 1 2 3 4; do
-    sleep 0.25
-    ep="$(resolve_cap_endpoint "ui.market" || true)"
-    [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-  done
-  # User-scoped ephemeral fallback (0.0.0.0:0 / 127.0.0.1:0 — zero hardcoded ports!)
-  if [ -x /usr/local/bin/ce-market ]; then
-    mkdir -p "$USR_REGISTRY_DIR" "$USR_DATA_DIR"
-    nohup /usr/local/bin/ce-market --bind 127.0.0.1:0 --data-dir "$USR_DATA_DIR" --registry-dir "$USR_REGISTRY_DIR" \
-      >/tmp/ce-market-user.log 2>&1 &
-    for _ in $(seq 1 16); do
-      sleep 0.25
-      ep="$(resolve_cap_endpoint "ui.market" || true)"
-      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-    done
-  fi
-  return 1
-}
-
-wake_capability() {
-  local cap="$1"
-  case "$cap" in
-    ui.market|ui.home|market.catalog|llm.qwen4|ce.comms|games.launcher)
-      ensure_local_market >/dev/null 2>&1 || true
-      ;;
-    gpu.pool|compute.worker)
-      command -v systemctl >/dev/null 2>&1 && systemctl start ce-gpu-fabric.service 2>/dev/null || true
-      ;;
-    *)
-      command -v ce-cell-runner >/dev/null 2>&1 && ce-cell-runner wake "$cap" 2>/dev/null || true
-      ;;
-  esac
-}
-
-append_query() {
+http_alive() {
   local url="$1"
-  local extra="$2"
-  if [ -z "$extra" ]; then
-    printf '%s' "$url"
-  elif [[ "$url" == *"?"* ]]; then
-    printf '%s&%s' "$url" "$extra"
-  else
-    printf '%s?%s' "$url" "$extra"
-  fi
+  command -v curl >/dev/null 2>&1 || return 0
+  curl -sf --noproxy '*' --max-time 2 -o /dev/null "$url" 2>/dev/null
+}
+
+# Python-assisted exact JSON registry scanner (handles site.<slug>, ce_uri, local_endpoint, and stale rotated ports)
+resolve_from_registry_json() {
+  local target="$1"
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$REGISTRY_DIR" "$target" <<'PYEOF'
+import glob, json, os, sys, urllib.request
+
+reg_dir, target = sys.argv[1], sys.argv[2].strip()
+norm = target.rstrip("/")
+body = norm[len("ce://"):] if norm.startswith("ce://") else norm
+parts = body.split("/")
+head = parts[0] if parts else ""
+slug = parts[1] if len(parts) > 1 else ""
+tail = "/".join(parts[2:]) if len(parts) > 2 else ""
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def is_live(url):
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with opener.open(req, timeout=1.5) as r:
+            return 200 <= r.status < 400
+    except Exception:
+        return False
+
+# Map well-known ce:// URIs to canonical capability names
+aliases = {norm, body}
+if head == "site" and slug:
+    aliases.add(f"site.{slug}")
+    aliases.add(f"ce://site/{slug}")
+elif head == "comms":
+    aliases.update({"ce.comms", "ce://comms/hub", "comms.hub"})
+elif head == "home":
+    aliases.update({"ui.home", "ce://home"})
+elif head == "market":
+    aliases.update({"ui.market", "market.catalog", "ce://market"})
+elif head == "games":
+    aliases.update({"games.launcher", "ce://games"})
+else:
+    aliases.add(head)
+    aliases.add(body.replace("/", "."))
+
+candidates = []
+market_ep = None
+for path in sorted(glob.glob(os.path.join(reg_dir, "*.json"))):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        continue
+    if not isinstance(d, dict):
+        continue
+    ep = (d.get("local_endpoint") or d.get("endpoint") or "").strip()
+    lan_ep = (d.get("endpoint") or "").strip()
+    ce_uri = (d.get("ce_uri") or d.get("cell_uri") or "").strip().rstrip("/")
+    cap = (d.get("capability") or d.get("cap") or d.get("cell") or "").strip()
+    caps = set(d.get("capabilities") or [])
+    if cap in ("ui.market", "market.catalog") and ep.startswith(("http://", "https://")):
+        market_ep = ep.rstrip("/")
+
+    matched = (
+        ce_uri in aliases
+        or cap in aliases
+        or any(c.rstrip("/") in aliases for c in caps if isinstance(c, str))
+    )
+    if matched:
+        for cand in (ep, lan_ep):
+            if cand and cand.startswith(("http://", "https://")) and cand not in candidates:
+                candidates.append(cand)
+
+# If target is ce://site/<slug>, also add live ui.market /sites/<slug>/ fallback in case site.<slug>.cell.json port rotated
+if head == "site" and slug and market_ep:
+    site_url = f"{market_ep}/sites/{slug}/"
+    if tail:
+        site_url += tail
+    if site_url not in candidates:
+        candidates.append(site_url)
+
+# Prefer a live endpoint!
+for cand in candidates:
+    url = cand
+    if tail and head == "site" and not url.rstrip("/").endswith(tail.rstrip("/")):
+        url = url.rstrip("/") + "/" + tail
+    if is_live(url):
+        print(url)
+        sys.exit(0)
+
+# Second pass: for ce://home or ce://market add view query cleanly if alive
+if head == "home" and market_ep and is_live(market_ep + "/"):
+    print(market_ep + "/?view=home")
+    sys.exit(0)
+if head == "market" and market_ep and is_live(market_ep + "/"):
+    print(market_ep + "/")
+    sys.exit(0)
+if head == "comms":
+    # Fall back to global ce.comms hub if local daemon is down
+    print("https://coms.ce-net.com/")
+    sys.exit(0)
+
+sys.exit(1)
+PYEOF
 }
 
 resolve_uri() {
   local u="$1"
   case "$u" in
     http://*|https://*)
-      append_query "$u" "$URI_QUERY"
+      printf '%s' "$u"
       return 0
       ;;
   esac
 
-  local cap
-  cap="$(capability_for_uri "$u")"
-  [ -z "$cap" ] && cap="ui.market"
-
+  # 1. Exact local cell-registry resolution (checks liveness; never silently dumps ce://site/<slug> to ce://market!)
   local ep=""
-  ep="$(resolve_cap_endpoint "$cap" || true)"
-  if [ -z "$ep" ]; then
-    wake_capability "$cap"
-    for _ in 1 2 3 4; do
-      sleep 0.25
-      ep="$(resolve_cap_endpoint "$cap" || true)"
-      [ -n "$ep" ] && break
-    done
+  ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
+  if [ -n "$ep" ]; then
+    printf '%s' "$ep"
+    return 0
   fi
 
-  # Fallback to local Dark Observatory hub views if a dedicated external cell isn't live yet
-  if [ -z "$ep" ]; then
-    ep="$(ensure_local_market || true)"
-    [ -z "$ep" ] && return 1
-    case "$cap" in
-      llm.qwen4)      append_query "${ep}/?view=qwen4" "$URI_QUERY"; return 0 ;;
-      ce.comms)       append_query "${ep}/?view=comms" "$URI_QUERY"; return 0 ;;
-      games.launcher) append_query "${ep}/?view=games" "$URI_QUERY"; return 0 ;;
-      ui.home)        append_query "${ep}/?view=home" "$URI_QUERY"; return 0 ;;
-      ui.market)      append_query "${ep}/" "$URI_QUERY"; return 0 ;;
-      *)              append_query "${ep}/?cell=${cap}" "$URI_QUERY"; return 0 ;;
-    esac
+  # 2. Installed net.uri.resolve cell (peer-synced LAN/mesh sites)
+  if [ -x /opt/ce-os/cells/net.uri.resolve/run ]; then
+    ep="$(/opt/ce-os/cells/net.uri.resolve/run "$u" 2>/dev/null | grep -Eo 'https?://[^"[:space:]]+' | head -n1 || true)"
+    if [ -n "$ep" ] && http_alive "$ep"; then
+      printf '%s' "$ep"
+      return 0
+    fi
   fi
 
-  case "$cap" in
-    ui.home)        append_query "${ep}/?view=home" "$URI_QUERY" ;;
-    llm.qwen4)      append_query "${ep}/?view=qwen4" "$URI_QUERY" ;;
-    ce.comms)       append_query "${ep}/" "$URI_QUERY" ;;
-    games.launcher) append_query "${ep}/?view=games" "$URI_QUERY" ;;
-    *)              append_query "${ep}/" "$URI_QUERY" ;;
+  # 3. Mesh-wide ce-scale / ce cell resolution
+  if command -v ce-scale >/dev/null 2>&1; then
+    ep="$(ce-scale resolve "$u" 2>/dev/null | grep -Eo 'https?://[^"[:space:]]+' | head -n1 || true)"
+    if [ -n "$ep" ] && http_alive "$ep"; then
+      printf '%s' "$ep"
+      return 0
+    fi
+  fi
+
+  # 4. Wake on-demand for known core services ONLY (never wake market as fake substitute for a missing hosted site!)
+  case "$u" in
+    ce://market|ce://market/*|ce://home|ce://home/*)
+      command -v systemctl >/dev/null 2>&1 && systemctl start ce-market.service 2>/dev/null || true
+      sleep 1
+      ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
+      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
+      ;;
+    ce://comms|ce://comms/*)
+      command -v systemctl >/dev/null 2>&1 && systemctl start ce-comms.service 2>/dev/null || true
+      sleep 1
+      ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
+      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
+      ;;
   esac
+
+  return 1
 }
 
-URL="$(resolve_uri "$URI_BASE" || true)"
+URL="$(resolve_uri "$RAW_TARGET" || true)"
 if [ -z "$URL" ]; then
-  if [ -x /usr/local/bin/ce-wayland-shell ]; then
-    exec /usr/local/bin/ce-wayland-shell launch "$RAW_TARGET"
-  fi
-  echo "[ce-net-browser | neon] Capability '${RAW_TARGET}' pending mesh discovery." >&2
+  log_event "FAIL" "resolved=NONE reason=unreachable_or_unregistered"
+  echo "[ce-net-browser] ERROR: Hosted app '${RAW_TARGET}' could not be resolved to a live endpoint (refusing to silently redirect to ce://market). See ${LOG_FILE}." >&2
   exit 1
 fi
 
-for bin in ce-os-browser google-chrome-stable google-chrome chromium chromium-browser brave-browser firefox-esr firefox epiphany; do
+log_event "OK" "resolved=${URL}"
+if [ "$RESOLVE_ONLY" -eq 1 ]; then
+  printf '%s\n' "$URL"
+  exit 0
+fi
+
+for bin in google-chrome-stable google-chrome chromium chromium-browser brave-browser firefox-esr firefox epiphany; do
   if command -v "$bin" >/dev/null 2>&1; then
     case "$bin" in
       google-chrome-stable|google-chrome|chromium|chromium-browser|brave-browser)
-        exec "$bin" --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --ozone-platform-hint=auto --app="$URL"
+        exec "$bin" --ozone-platform-hint=auto --no-first-run --app="$URL"
         ;;
       firefox|firefox-esr)
         MOZ_ENABLE_WAYLAND=1 exec "$bin" "$URL"
@@ -192,7 +223,4 @@ for bin in ce-os-browser google-chrome-stable google-chrome chromium chromium-br
   fi
 done
 
-if [ -x /usr/local/bin/ce-wayland-shell ]; then
-  exec /usr/local/bin/ce-wayland-shell launch "$RAW_TARGET"
-fi
-echo "[ce-net-browser | neon] Resolved ${RAW_TARGET} -> ${URL}"
+echo "[ce-net-browser] Resolved ${RAW_TARGET} -> ${URL}"
