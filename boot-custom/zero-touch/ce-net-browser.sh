@@ -35,7 +35,7 @@ log_event() {
 http_alive() {
   local url="$1"
   command -v curl >/dev/null 2>&1 || return 0
-  curl -sf --noproxy '*' --max-time 2 -o /dev/null "$url" 2>/dev/null
+  curl -sf --noproxy '*' -A 'ce-net-browser/1.0' --max-time 2 -o /dev/null "$url" 2>/dev/null
 }
 
 # Python-assisted exact JSON registry scanner (handles site.<slug>, ce_uri, local_endpoint, and stale rotated ports)
@@ -65,11 +65,25 @@ def attach_query(url, extra_q):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def is_live(url):
     try:
-        req = urllib.request.Request(url, method="GET")
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"User-Agent": "ce-net-browser/1.0"},
+        )
         with opener.open(req, timeout=1.5) as r:
             return 200 <= r.status < 400
     except Exception:
         return False
+
+def normalize_ep(raw):
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith(("http://", "https://")):
+        return s
+    if "://" not in s and ":" in s:
+        return f"http://{s}"
+    return ""
 
 # Map well-known ce:// URIs to canonical capability names
 aliases = {norm, body}
@@ -106,10 +120,11 @@ for path in sorted(glob.glob(os.path.join(reg_dir, "*.json"))):
         continue
     if not isinstance(d, dict):
         continue
-    ep = (d.get("local_endpoint") or d.get("endpoint") or "").strip()
-    lan_ep = (d.get("endpoint") or "").strip()
-    ce_uri = (d.get("ce_uri") or d.get("cell_uri") or "").strip().rstrip("/")
-    cap = (d.get("capability") or d.get("cap") or d.get("cell") or "").strip()
+    door_ep = normalize_ep(d.get("door_addr"))
+    ep = normalize_ep(d.get("local_endpoint") or d.get("endpoint") or door_ep)
+    lan_ep = normalize_ep(d.get("endpoint"))
+    ce_uri = (d.get("ce_uri") or d.get("cell_uri") or d.get("uri") or "").strip().rstrip("/")
+    cap = (d.get("capability") or d.get("cap") or d.get("cell") or d.get("name") or "").strip()
     caps = set(d.get("capabilities") or [])
     if cap in ("ui.market", "market.catalog") and ep.startswith(("http://", "https://")):
         market_ep = ep.rstrip("/")
@@ -120,7 +135,7 @@ for path in sorted(glob.glob(os.path.join(reg_dir, "*.json"))):
         or any(c.rstrip("/") in aliases for c in caps if isinstance(c, str))
     )
     if matched:
-        for cand in (ep, lan_ep):
+        for cand in (ep, lan_ep, door_ep):
             if cand and cand.startswith(("http://", "https://")) and cand not in candidates:
                 candidates.append(cand)
 

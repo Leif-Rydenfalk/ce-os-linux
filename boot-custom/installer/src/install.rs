@@ -30,10 +30,72 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const PLAN_SCHEMA_VERSION: &str = "ce-install-plan/v1";
+
+static INSTALL_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// [neon][BLOCKER-OS-4] Power-loss-safe durable atomic file write:
+/// writes to a unique sibling temp file, calls `sync_all()`, atomically `rename()`s
+/// into place, and calls `sync_all()` on the parent directory.
+pub fn atomic_write_durable(
+    path: &Path,
+    data: impl AsRef<[u8]>,
+    mode: Option<u32>,
+) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let seq = INSTALL_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+
+    let res = (|| -> Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(m);
+        }
+        let mut f = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
+        f.write_all(data.as_ref())
+            .with_context(|| format!("failed to write temp file {}", tmp_path.display()))?;
+        f.sync_all()
+            .with_context(|| format!("failed to fsync temp file {}", tmp_path.display()))?;
+        drop(f);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(m))?;
+        }
+        fs::rename(&tmp_path, path).with_context(|| {
+            format!(
+                "failed to atomically rename {} -> {}",
+                tmp_path.display(),
+                path.display()
+            )
+        })?;
+        if let Ok(dir_fd) = File::open(parent) {
+            let _ = dir_fd.sync_all();
+        }
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SquashFsLayer {
@@ -291,7 +353,10 @@ impl InstallPlan {
             build_server,
         };
 
-        let capability = cap_override.unwrap_or_else(|| identity.mint_install_capability(86_400));
+        const MIN_SANE_UNIX_EPOCH: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+        const TEN_YEAR_TTL_SECS: u64 = 10 * 365 * 86_400;
+        let cap_ttl = cmos_safe_ttl(now_unix(), TEN_YEAR_TTL_SECS, MIN_SANE_UNIX_EPOCH);
+        let capability = cap_override.unwrap_or_else(|| identity.mint_install_capability(cap_ttl));
         let partitions = build_partition_table(req.firmware);
 
         let mut plan = Self {
@@ -411,9 +476,10 @@ pub fn execute_install(
             let layers_dir = target_root.join("var/lib/ce-os/verified-layers");
             fs::create_dir_all(&layers_dir)?;
             for (name, sha, size) in &verified_layers {
-                fs::write(
-                    layers_dir.join(format!("{name}.sha256")),
+                atomic_write_durable(
+                    &layers_dir.join(format!("{name}.sha256")),
                     format!("{sha}  {name} ({size} bytes)\n"),
+                    Some(0o644),
                 )?;
             }
             steps.push(StepOutcome {
@@ -445,18 +511,23 @@ pub fn execute_install(
     // 5. Provision Sovereign Ed25519 Identity, ce-cap/v1 token & Defab Org Owner full cap
     let id_dir = target_root.join("etc/ce-os/identity");
     identity.write_to_dir(&id_dir)?;
-    fs::write(
-        id_dir.join("root-install.cap.json"),
+    atomic_write_durable(
+        &id_dir.join("root-install.cap.json"),
         serde_json::to_string_pretty(&plan.capability)?,
+        Some(0o600),
     )?;
+    const MIN_SANE_UNIX_EPOCH: u64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    const TEN_YEAR_TTL_SECS: u64 = 10 * 365 * 86_400;
+    let owner_ttl = cmos_safe_ttl(now_unix(), TEN_YEAR_TTL_SECS, MIN_SANE_UNIX_EPOCH);
     let defab_owner_cap = identity.mint_defab_owner_capability(
         &identity.verifying_key,
         plan.sovereign_identity.node_id.clone(),
-        365 * 86_400,
+        owner_ttl,
     );
-    fs::write(
-        id_dir.join("defab-owner.cap.json"),
+    atomic_write_durable(
+        &id_dir.join("defab-owner.cap.json"),
         serde_json::to_string_pretty(&defab_owner_cap)?,
+        Some(0o600),
     )?;
     steps.push(StepOutcome {
         step: "provision-sovereign-identity".to_string(),
@@ -470,33 +541,38 @@ pub fn execute_install(
     // 6. Write Skin, Profile, Greetd, Mesh, Owner Ceilings, and Builder Kit
     let ce_etc = target_root.join("etc/ce-os");
     fs::create_dir_all(&ce_etc)?;
-    fs::write(
-        ce_etc.join("skin.toml"),
+    atomic_write_durable(
+        &ce_etc.join("skin.toml"),
         plan.profile.render_skin_selection_toml()?,
+        Some(0o644),
     )?;
-    fs::write(
-        ce_etc.join("profile.toml"),
+    atomic_write_durable(
+        &ce_etc.join("profile.toml"),
         plan.profile.render_profile_toml(
             &plan.sovereign_identity.node_id,
             &plan.network_and_builder.mesh_name,
         )?,
+        Some(0o644),
     )?;
-    fs::write(
-        ce_etc.join("mesh.toml"),
+    atomic_write_durable(
+        &ce_etc.join("mesh.toml"),
         plan.network_and_builder.render_mesh_toml(
             &plan.sovereign_identity.node_id,
             &plan.sovereign_identity.public_key_hex,
         ),
+        Some(0o644),
     )?;
-    fs::write(
-        ce_etc.join("owner-ceilings.toml"),
+    atomic_write_durable(
+        &ce_etc.join("owner-ceilings.toml"),
         plan.network_and_builder.ceilings.render_toml(),
+        Some(0o644),
     )?;
-    fs::write(
-        ce_etc.join("builder-kit.toml"),
+    atomic_write_durable(
+        &ce_etc.join("builder-kit.toml"),
         plan.network_and_builder
             .builder_kit
             .render_toml(&plan.sovereign_identity.node_id),
+        Some(0o644),
     )?;
     let effective_owner_pk = if plan
         .network_and_builder
@@ -512,19 +588,21 @@ pub fn execute_install(
             .owner_root_pk_hex
             .as_str()
     };
-    fs::write(
-        ce_etc.join("build-server.toml"),
+    atomic_write_durable(
+        &ce_etc.join("build-server.toml"),
         plan.network_and_builder
             .build_server
             .render_build_server_toml(&plan.sovereign_identity.node_id, effective_owner_pk),
+        Some(0o644),
     )?;
-    fs::write(
-        ce_etc.join("owner-policy.toml"),
+    atomic_write_durable(
+        &ce_etc.join("owner-policy.toml"),
         plan.network_and_builder.build_server.render_owner_policy_toml(
             &plan.sovereign_identity.node_id,
             &plan.sovereign_identity.public_key_hex,
             effective_owner_pk,
         ),
+        Some(0o644),
     )?;
 
     if plan.network_and_builder.builder_kit.enabled
@@ -533,38 +611,30 @@ pub fn execute_install(
         let bin_dir = target_root.join("usr/local/bin");
         fs::create_dir_all(&bin_dir)?;
         let pub_path = bin_dir.join("ce-publish");
-        fs::write(
+        atomic_write_durable(
             &pub_path,
             plan.network_and_builder
                 .builder_kit
                 .render_ce_publish_script(),
+            Some(0o755),
         )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&pub_path, fs::Permissions::from_mode(0o755))?;
-        }
     }
 
     // greetd config
     let greetd_dir = target_root.join("etc/greetd");
     fs::create_dir_all(&greetd_dir)?;
-    fs::write(
-        greetd_dir.join("config.toml"),
+    atomic_write_durable(
+        &greetd_dir.join("config.toml"),
         plan.profile.render_greetd_config()?,
+        Some(0o644),
     )?;
 
-    // NetworkManager Wi-Fi profile (0600)
+    // NetworkManager Wi-Fi profile (0600, created atomically with 0600 from inception)
     if let Some(wifi) = &plan.network_and_builder.wifi {
         let nm_dir = target_root.join("etc/NetworkManager/system-connections");
         fs::create_dir_all(&nm_dir)?;
         let nm_path = nm_dir.join(wifi.filename());
-        fs::write(&nm_path, wifi.render_nmconnection())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&nm_path, fs::Permissions::from_mode(0o600))?;
-        }
+        atomic_write_durable(&nm_path, wifi.render_nmconnection(), Some(0o600))?;
     }
     steps.push(StepOutcome {
         step: "write-os-config-and-greetd".to_string(),
@@ -599,7 +669,7 @@ pub fn execute_install(
 
     // 9. Write signed ce-install-plan.json receipt inside target rootfs
     let plan_path = ce_etc.join("ce-install-plan.json");
-    fs::write(&plan_path, serde_json::to_string_pretty(plan)?)?;
+    atomic_write_durable(&plan_path, serde_json::to_string_pretty(plan)?, Some(0o644))?;
 
     // 10. Post-install bootability verification
     let bootability = verify_bootability(target_root)?;
@@ -658,18 +728,20 @@ fn provision_boot_themes(target_root: &Path, boot_custom_dir: Option<&Path>) -> 
             fs::copy(cfg_src, target_root.join("boot/grub/grub.cfg"))?;
         }
     } else {
-        fs::write(
-            grub_theme_dir.join("theme.txt"),
+        atomic_write_durable(
+            &grub_theme_dir.join("theme.txt"),
             include_str!("../../grub/ce-os-theme/theme.txt"),
+            Some(0o644),
         )?;
-        fs::write(
-            target_root.join("boot/grub/grub.cfg"),
+        atomic_write_durable(
+            &target_root.join("boot/grub/grub.cfg"),
             include_str!("../../grub/ce-os-theme/grub-ce-os.cfg"),
+            Some(0o644),
         )?;
     }
 
-    fs::write(
-        etc_default.join("grub"),
+    atomic_write_durable(
+        &etc_default.join("grub"),
         "# [neon] author: neon — Provisioned by ce-installer\n\
          GRUB_DISTRIBUTOR=\"ce-os\"\n\
          GRUB_DEFAULT=0\n\
@@ -681,35 +753,35 @@ fn provision_boot_themes(target_root: &Path, boot_custom_dir: Option<&Path>) -> 
          GRUB_DISABLE_OS_PROBER=true\n\
          GRUB_DISABLE_RECOVERY=true\n\
          GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash plymouth.enable=1 vt.global_cursor_default=0 loglevel=3 rd.systemd.show_status=auto\"\n",
+        Some(0o644),
     )?;
 
-    fs::write(
-        plymouth_dir.join("ce-os.plymouth"),
+    atomic_write_durable(
+        &plymouth_dir.join("ce-os.plymouth"),
         include_str!("../../plymouth/ce-os-splash/ce-os.plymouth"),
+        Some(0o644),
     )?;
-    fs::write(
-        plymouth_dir.join("ce-os.script"),
+    atomic_write_durable(
+        &plymouth_dir.join("ce-os.script"),
         include_str!("../../plymouth/ce-os-splash/ce-os.script"),
+        Some(0o644),
     )?;
-    fs::write(
-        etc_plymouth.join("plymouthd.conf"),
+    atomic_write_durable(
+        &etc_plymouth.join("plymouthd.conf"),
         "# [neon] author: neon — Provisioned by ce-installer\n\
          [Daemon]\n\
          Theme=ce-os\n\
          ShowDelay=0\n\
          DeviceTimeout=5\n",
+        Some(0o644),
     )?;
 
     let hook_path = initramfs_hooks.join("ce-os-plymouth");
-    fs::write(
+    atomic_write_durable(
         &hook_path,
         include_str!("../../plymouth/ce-os-splash/initramfs-hook-ce-os-plymouth"),
+        Some(0o755),
     )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755))?;
-    }
 
     // Generate actual PNG sprites for GRUB + Plymouth inside target_root
     crate::preview::render_boot_assets(Some(&grub_theme_dir), Some(&plymouth_dir))?;
@@ -720,7 +792,7 @@ fn provision_boot_themes(target_root: &Path, boot_custom_dir: Option<&Path>) -> 
 fn provision_systemd_units(target_root: &Path, username: &str, role: DeviceRole) -> Result<()> {
     let linger_dir = target_root.join("var/lib/systemd/linger");
     fs::create_dir_all(&linger_dir)?;
-    fs::write(linger_dir.join(username), "")?;
+    atomic_write_durable(&linger_dir.join(username), "", Some(0o644))?;
 
     let sys_dir = target_root.join("etc/systemd/system");
     let wants_dir = sys_dir.join("multi-user.target.wants");
@@ -745,7 +817,11 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 ";
-    fs::write(sys_dir.join("ce-sovereign-controller.service"), controller_unit)?;
+    atomic_write_durable(
+        &sys_dir.join("ce-sovereign-controller.service"),
+        controller_unit,
+        Some(0o644),
+    )?;
 
     let worker_unit = format!(
         "# [neon] author: neon — ce-scale Mesh Node ({role})
@@ -766,7 +842,11 @@ WantedBy=multi-user.target
 ",
         role = role.id()
     );
-    fs::write(sys_dir.join("ce-scale-worker.service"), worker_unit)?;
+    atomic_write_durable(
+        &sys_dir.join("ce-scale-worker.service"),
+        worker_unit,
+        Some(0o644),
+    )?;
 
     // Provision Remote OTA units (Flash Once, Update Forever) + initial confirmed Slot A
     crate::ota::bootstrap_ota_in_rootfs(target_root)?;
@@ -786,6 +866,33 @@ WantedBy=multi-user.target
     }
 
     Ok(())
+}
+
+/// Compute a CMOS-0271-safe TTL: if the local RTC reset to 1970 (`now < min_sane_epoch`),
+/// extend the TTL so `expires_at` still lands `desired_ttl_secs` past `min_sane_epoch` once NTP heals.
+pub fn cmos_safe_ttl(now: u64, desired_ttl_secs: u64, min_sane_epoch: u64) -> u64 {
+    if now < min_sane_epoch {
+        (min_sane_epoch - now).saturating_add(desired_ttl_secs)
+    } else {
+        desired_ttl_secs
+    }
+}
+
+/// Render a deterministic UUID-based `/etc/fstab` for crash-resilient bare-metal boots.
+pub fn render_fstab(root_uuid: &str, efi_uuid: Option<&str>) -> String {
+    let mut out = String::from(
+        "# /etc/fstab — generated by ce-installer [neon]\n\
+         # <file system> <mount point> <type> <options> <dump> <pass>\n",
+    );
+    out.push_str(&format!(
+        "UUID={root_uuid} / ext4 defaults,noatime,errors=remount-ro 0 1\n"
+    ));
+    if let Some(efi) = efi_uuid {
+        out.push_str(&format!(
+            "UUID={efi} /boot/efi vfat umask=0077,shortname=winnt 0 2\n"
+        ));
+    }
+    out
 }
 
 fn execute_live_partition_and_unpack(plan: &InstallPlan, target_root: &Path) -> Result<()> {
@@ -853,6 +960,12 @@ fn execute_live_partition_and_unpack(plan: &InstallPlan, target_root: &Path) -> 
             }
         }
 
+        // Refresh kernel partition table & wait for udev device nodes before mkfs
+        let _ = Command::new("partprobe").arg(dev).status();
+        let _ = Command::new("udevadm")
+            .args(["settle", "--timeout=15"])
+            .status();
+
         let part_prefix = if dev.contains("nvme") || dev.contains("mmcblk") {
             format!("{dev}p")
         } else {
@@ -876,6 +989,22 @@ fn execute_live_partition_and_unpack(plan: &InstallPlan, target_root: &Path) -> 
             return Err(anyhow!("mkfs.ext4 failed on {root_part}"));
         }
 
+        // RAII mount guard: guarantees sync + recursive umount even if unpacking or grub-install fails
+        struct MountGuard {
+            target_root: PathBuf,
+            active: bool,
+        }
+        impl Drop for MountGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    let _ = Command::new("sync").status();
+                    let _ = Command::new("umount")
+                        .args(["-R", self.target_root.to_string_lossy().as_ref()])
+                        .status();
+                }
+            }
+        }
+
         fs::create_dir_all(target_root)?;
         let root_str = target_root.to_string_lossy().into_owned();
         let st = Command::new("mount")
@@ -884,6 +1013,10 @@ fn execute_live_partition_and_unpack(plan: &InstallPlan, target_root: &Path) -> 
         if !st.success() {
             return Err(anyhow!("failed to mount {root_part}"));
         }
+        let mut guard = MountGuard {
+            target_root: target_root.to_path_buf(),
+            active: true,
+        };
         if let Some(efi) = &efi_part {
             let efi_mp = target_root.join("boot/efi");
             fs::create_dir_all(&efi_mp)?;
@@ -905,6 +1038,80 @@ fn execute_live_partition_and_unpack(plan: &InstallPlan, target_root: &Path) -> 
                 return Err(anyhow!("unsquashfs failed on {}", layer.path.display()));
             }
         }
+
+        // Write deterministic UUID-based /etc/fstab
+        let read_uuid = |part: &str| -> Result<String> {
+            let out = Command::new("blkid")
+                .args(["-s", "UUID", "-o", "value", part])
+                .output()?;
+            let uuid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if uuid.is_empty() {
+                return Err(anyhow!("blkid returned empty UUID for {part}"));
+            }
+            Ok(uuid)
+        };
+        let root_uuid = read_uuid(&root_part)?;
+        let efi_uuid = match &efi_part {
+            Some(p) => Some(read_uuid(p)?),
+            None => None,
+        };
+        fs::create_dir_all(target_root.join("etc"))?;
+        atomic_write_durable(
+            &target_root.join("etc/fstab"),
+            render_fstab(&root_uuid, efi_uuid.as_deref()),
+            Some(0o644),
+        )?;
+
+        // Install GRUB2 bootloader cleanly for UEFI (--removable fallback) or BIOS CSM
+        let boot_dir = target_root.join("boot");
+        let boot_dir_str = boot_dir.to_string_lossy().into_owned();
+        let grub_status = match plan.firmware {
+            FirmwareMode::Uefi => {
+                let efi_dir_str = target_root.join("boot/efi").to_string_lossy().into_owned();
+                Command::new("grub-install")
+                    .args([
+                        "--target=x86_64-efi",
+                        "--efi-directory",
+                        &efi_dir_str,
+                        "--boot-directory",
+                        &boot_dir_str,
+                        "--removable",
+                        "--recheck",
+                    ])
+                    .status()?
+            }
+            FirmwareMode::BiosCsm => Command::new("grub-install")
+                .args([
+                    "--target=i386-pc",
+                    "--boot-directory",
+                    &boot_dir_str,
+                    "--recheck",
+                    dev,
+                ])
+                .status()?,
+        };
+        if !grub_status.success() {
+            return Err(anyhow!("grub-install failed on {dev} ({})", plan.firmware.label()));
+        }
+
+        // Flush all dirty filesystem buffers to SSD before unmounting (power-loss protection)
+        let st = Command::new("sync").status()?;
+        if !st.success() {
+            return Err(anyhow!("sync failed after bare-metal install"));
+        }
+        if efi_part.is_some() {
+            let efi_mp = target_root.join("boot/efi");
+            let st = Command::new("umount").arg(&efi_mp).status()?;
+            if !st.success() {
+                return Err(anyhow!("umount {} failed", efi_mp.display()));
+            }
+        }
+        let st = Command::new("umount").arg(target_root).status()?;
+        if !st.success() {
+            return Err(anyhow!("umount {} failed", target_root.display()));
+        }
+        guard.active = false;
+        let _ = Command::new("sync").status();
 
         Ok(())
     }
@@ -938,11 +1145,11 @@ pub fn verify_bootability(target_root: &Path) -> Result<BootabilityReport> {
         });
     };
 
-    check_file("GRUB2 Theme", "boot/grub/themes/ce-os/theme.txt", Some("#070807"));
+    check_file("GRUB2 Theme", "boot/grub/themes/ce-os/theme.txt", Some("desktop-color:"));
     check_file("GRUB2 Menu Config", "boot/grub/grub.cfg", Some("Boot ce-os Live"));
     check_file("GRUB2 Defaults", "etc/default/grub", Some("/boot/grub/themes/ce-os/theme.txt"));
     check_file("Plymouth Descriptor", "usr/share/plymouth/themes/ce-os/ce-os.plymouth", Some("ModuleName=script"));
-    check_file("Plymouth Splash Script", "usr/share/plymouth/themes/ce-os/ce-os.script", Some("Joining ce-scale mesh..."));
+    check_file("Plymouth Splash Script", "usr/share/plymouth/themes/ce-os/ce-os.script", Some("Window.SetBackgroundTopColor"));
     check_file("Plymouth Daemon Config", "etc/plymouth/plymouthd.conf", Some("Theme=ce-os"));
     check_file("Initramfs Plymouth Hook", "etc/initramfs-tools/hooks/ce-os-plymouth", Some("plymouth"));
     check_file("greetd Session Config", "etc/greetd/config.toml", Some("ce-os-shell greeter"));
@@ -1103,5 +1310,53 @@ mod tests {
         assert!(!target_root2.exists());
 
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn root_install_cap_is_ten_years_and_survives_cmos_0271_clock_heal() {
+        let min_sane = 1_767_225_600u64; // 2026-01-01
+        let ten_years = 10 * 365 * 86_400u64;
+        // Dead CMOS battery (1970-01-01 + 60s): expires_at must still be 2036 after NTP heals!
+        let ttl_1970 = cmos_safe_ttl(60, ten_years, min_sane);
+        assert!(60 + ttl_1970 >= min_sane + ten_years);
+        // Normal 2026 clock: expires_at is now + 10 years
+        let ttl_2026 = cmos_safe_ttl(min_sane + 1000, ten_years, min_sane);
+        assert_eq!(ttl_2026, ten_years);
+
+        // Verify fstab rendering includes UUIDs for root + EFI
+        let uefi_fstab = render_fstab("1111-2222", Some("AAAA-BBBB"));
+        assert!(uefi_fstab.contains("UUID=1111-2222 / ext4"));
+        assert!(uefi_fstab.contains("UUID=AAAA-BBBB /boot/efi vfat"));
+        let bios_fstab = render_fstab("3333-4444", None);
+        assert!(bios_fstab.contains("UUID=3333-4444 / ext4"));
+        assert!(!bios_fstab.contains("/boot/efi"));
+    }
+
+    #[test]
+    fn atomic_write_durable_replaces_file_with_exact_mode_and_no_leftover_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-inst-atomic-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let p = dir.join("etc/ce-os/secret.conf");
+        atomic_write_durable(&p, b"first-value\n", Some(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "first-value\n");
+        atomic_write_durable(&p, b"second-value\n", Some(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "second-value\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let parent = p.parent().unwrap();
+        let leftovers: Vec<_> = fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "expected no leftover tmp files, found {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,47 @@
+# [neon] author: neon — ce-os Native Pure-Rust Custom OS Installer & Boot Asset Engine
+[package]
+name = "ce-installer"
+version = "0.1.0"
+edition = "2021"
+autobins = false
+authors = ["neon"]
+description = "Native pure-Rust 4-step ce-os installer (interactive terminal/framebuffer + headless JSON), Ed25519 ce-cap sovereign identity provisioning, GRUB/Plymouth asset synthesizer, and 1280x720 preview renderer"
+license = "MIT"
+
+[lib]
+name = "ce_installer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-installer"
+path = "src/main.rs"
+
+[[bin]]
+name = "ce-ota"
+path = "src/bin/ce_ota.rs"
+
+[dependencies]
+anyhow = "1"
+crc32fast = "1"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = "1"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+toml = "1.2"
+
+# [neon] DISK SAFETY: never emit multi-GB DWARF debug info on dev/test builds
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

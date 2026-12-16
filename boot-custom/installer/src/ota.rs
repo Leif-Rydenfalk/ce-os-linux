@@ -32,11 +32,55 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+static OTA_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static CACHE_ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
+const MAX_CACHE_HTTP_CONNS: usize = 32;
+
+fn atomic_write_durable_ota(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("ota");
+    let seq = OTA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Ok(df) = File::open(parent) {
+        let _ = df.sync_all();
+    }
+    Ok(())
+}
+
+fn read_monotonic_uptime_secs() -> Option<u64> {
+    let raw = fs::read_to_string("/proc/uptime").ok()?;
+    let first = raw.split_whitespace().next()?;
+    let secs = first.parse::<f64>().ok()?;
+    Some(secs.max(0.0) as u64)
+}
+
+fn read_kernel_boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
 
 pub const OTA_MANIFEST_SCHEMA: &str = "ce-ota-release/v1";
 pub const WATCHDOG_DEADLINE_SECS: u64 = 120;
@@ -159,6 +203,11 @@ pub struct OtaSlotState {
     /// [neon] Per-channel (`shell-fabric`, `full-os-layer`, `cell-app:<component>`) anti-rollback high-water marks.
     #[serde(default)]
     pub channel_highwater: BTreeMap<String, ChannelHighWater>,
+    /// [neon][CRIT-01] Kernel boot_id + monotonic `/proc/uptime` at slot switch (immune to CMOS 0271 clock jumps).
+    #[serde(default)]
+    pub switched_boot_id: String,
+    #[serde(default)]
+    pub switched_uptime_secs: Option<u64>,
 }
 
 impl Default for OtaSlotState {
@@ -177,6 +226,8 @@ impl Default for OtaSlotState {
             max_applied_version: String::new(),
             max_published_at_unix: 0,
             channel_highwater: BTreeMap::new(),
+            switched_boot_id: read_kernel_boot_id(),
+            switched_uptime_secs: read_monotonic_uptime_secs(),
         }
     }
 }
@@ -601,9 +652,23 @@ fn parse_http_url(url: &str) -> Option<(String, String)> {
 }
 
 /// Pure-Rust minimal HTTP/1.1 GET client over `std::net::TcpStream` for LAN peer cache fetch.
+/// [neon][HIGH-02] Strict 3s connect_timeout so offline LAN peers never stall for Linux's 127s TCP SYN retry!
 pub fn fetch_http_artifact(host_port: &str, path: &str, dest: &Path) -> Result<()> {
-    let mut stream = TcpStream::connect(host_port)
-        .with_context(|| format!("failed to connect to peer {host_port}"))?;
+    let mut last_err = anyhow!("could not resolve peer {host_port}");
+    let mut connected: Option<TcpStream> = None;
+    for addr in host_port
+        .to_socket_addrs()
+        .with_context(|| format!("failed to resolve peer {host_port}"))?
+    {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+            Ok(s) => {
+                connected = Some(s);
+                break;
+            }
+            Err(e) => last_err = e.into(),
+        }
+    }
+    let mut stream = connected.ok_or_else(|| last_err.context(format!("failed to connect to peer {host_port}")))?;
     let _ = stream.set_nonblocking(false);
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -654,13 +719,21 @@ pub fn serve_release_cache_http(
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                let cur = CACHE_ACTIVE_CONNS.fetch_add(1, Ordering::AcqRel);
+                if cur >= MAX_CACHE_HTTP_CONNS {
+                    CACHE_ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                    let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 let dir = cache_dir.clone();
                 std::thread::spawn(move || {
                     let _ = handle_cache_http_conn(&mut stream, &dir);
+                    CACHE_ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5));
+                // [neon][CRIT-07] 1s idle sleep (CES-1 compliant <=1 wakeup/sec, eliminates thermal storm!)
+                std::thread::sleep(Duration::from_secs(1));
             }
             Err(_) => break,
         }
@@ -674,7 +747,9 @@ fn handle_cache_http_conn(stream: &mut TcpStream, cache_dir: &Path) -> Result<()
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line)? == 0 {
+    // [neon][HIGH-02] Bounded 4096-byte request-line read (stops OOM header bomb)
+    let mut limited = reader.by_ref().take(4096);
+    if limited.read_line(&mut req_line)? == 0 {
         return Ok(());
     }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
@@ -777,8 +852,44 @@ impl OtaEngine {
 
         let sp = self.state_path();
         if sp.exists() {
-            let raw = fs::read_to_string(&sp)?;
-            Ok(serde_json::from_str(&raw)?)
+            match fs::read_to_string(&sp).and_then(|raw| {
+                serde_json::from_str::<OtaSlotState>(&raw)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            }) {
+                Ok(st) => Ok(st),
+                Err(_) => {
+                    // [neon][CRIT-08] Quarantine corrupted/truncated/non-UTF-8 slot-state.json & reconstruct from current symlink + grub env!
+                    let qpath = sp.with_extension(format!("json.corrupt.{}", now_unix()));
+                    let _ = fs::rename(&sp, &qpath);
+                    let mut recovered = OtaSlotState::default();
+                    if let Ok(target) = fs::read_link(&current_link) {
+                        if target.to_string_lossy().trim() == "b" {
+                            recovered.active_slot = SlotId::B;
+                            recovered.last_known_good = SlotId::B;
+                        }
+                    }
+                    if let Ok(env_raw) = fs::read_to_string(self.grub_slot_env_path()) {
+                        for line in env_raw.lines() {
+                            let l = line.trim();
+                            if let Some(v) = l.strip_prefix("set ce_ota_slot=") {
+                                recovered.active_slot = if v.trim() == "b" { SlotId::B } else { SlotId::A };
+                            } else if let Some(v) = l.strip_prefix("set ce_ota_fallback=") {
+                                recovered.last_known_good = if v.trim() == "b" { SlotId::B } else { SlotId::A };
+                            } else if let Some(v) = l.strip_prefix("set ce_ota_version=") {
+                                recovered.active_version = v.trim().trim_matches('"').to_string();
+                                recovered.last_known_good_version = recovered.active_version.clone();
+                            }
+                        }
+                    }
+                    recovered.last_event = format!(
+                        "recovered-from-corrupt-slot-state (quarantined={})",
+                        qpath.file_name().and_then(|s| s.to_str()).unwrap_or("corrupt")
+                    );
+                    self.save_state(&recovered)?;
+                    self.write_grub_slot_env(&recovered)?;
+                    Ok(recovered)
+                }
+            }
         } else {
             let initial = OtaSlotState::default();
             self.save_state(&initial)?;
@@ -793,20 +904,12 @@ impl OtaEngine {
 
     pub fn save_state(&self, state: &OtaSlotState) -> Result<()> {
         let sp = self.state_path();
-        if let Some(p) = sp.parent() {
-            fs::create_dir_all(p)?;
-        }
-        let tmp = sp.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
-        fs::rename(&tmp, &sp)?;
-        Ok(())
+        let raw = serde_json::to_string_pretty(state)?;
+        atomic_write_durable_ota(&sp, raw.as_bytes())
     }
 
     pub fn write_grub_slot_env(&self, state: &OtaSlotState) -> Result<()> {
         let env_path = self.grub_slot_env_path();
-        if let Some(p) = env_path.parent() {
-            fs::create_dir_all(p)?;
-        }
         let state_str = match state.state {
             SlotHealthState::Confirmed => "confirmed",
             SlotHealthState::Pending => "pending",
@@ -823,10 +926,7 @@ impl OtaEngine {
             state_str,
             state.active_version
         );
-        let tmp = env_path.with_extension("env.tmp");
-        fs::write(&tmp, body)?;
-        fs::rename(&tmp, &env_path)?;
-        Ok(())
+        atomic_write_durable_ota(&env_path, body.as_bytes())
     }
 
     /// Apply a cryptographically signed OTA release after verifying:
@@ -1032,6 +1132,8 @@ impl OtaEngine {
                 state.state = SlotHealthState::Pending;
                 state.pending_tier = Some(OtaTier::ShellFabric);
                 state.switched_at_unix = now;
+                state.switched_boot_id = read_kernel_boot_id();
+                state.switched_uptime_secs = read_monotonic_uptime_secs();
                 state.deadline_secs = WATCHDOG_DEADLINE_SECS;
                 state.last_event = format!(
                     "shell-fabric-switched-to-slot-{}:{}",
@@ -1090,6 +1192,8 @@ impl OtaEngine {
                 state.state = SlotHealthState::Pending;
                 state.pending_tier = Some(OtaTier::FullOsLayer);
                 state.switched_at_unix = now;
+                state.switched_boot_id = read_kernel_boot_id();
+                state.switched_uptime_secs = read_monotonic_uptime_secs();
                 state.deadline_secs = WATCHDOG_DEADLINE_SECS;
                 state.last_event = format!(
                     "os-layer-staged-slot-{}:{} (pending-boot-confirm)",
@@ -1231,28 +1335,33 @@ pub struct LiveSystemHealthProbe {
 
 impl HealthProbe for LiveSystemHealthProbe {
     fn check(&self) -> HealthSnapshot {
-        let probe_one = |name: &str| -> bool {
-            let marker = self.root.join("run/ce-os/health").join(format!("{name}.ok"));
-            if marker.exists() {
-                return true;
-            }
-            #[cfg(target_os = "linux")]
-            {
-                if self.root == Path::new("/") {
-                    if let Ok(st) = std::process::Command::new("systemctl")
-                        .args(["is-active", "--quiet", &format!("{name}.service")])
-                        .status()
-                    {
-                        return st.success();
+        let probe_any = |names: &[&str]| -> bool {
+            for name in names {
+                let marker = self.root.join("run/ce-os/health").join(format!("{name}.ok"));
+                if marker.exists() {
+                    return true;
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if self.root == Path::new("/") {
+                        if let Ok(st) = std::process::Command::new("systemctl")
+                            .args(["is-active", "--quiet", &format!("{name}.service")])
+                            .status()
+                        {
+                            if st.success() {
+                                return true;
+                            }
+                        }
                     }
                 }
             }
             false
         };
+        // [neon][CRIT-08] Match real installed unit names (ce-scale/ce-scale-worker, ce-door/ce-sovereign-controller/ce-market, ce-os-shell/lightdm/greetd)
         HealthSnapshot {
-            ce_scale_healthy: probe_one("ce-scale"),
-            ce_door_healthy: probe_one("ce-door"),
-            ce_os_shell_healthy: probe_one("ce-os-shell"),
+            ce_scale_healthy: probe_any(&["ce-scale", "ce-scale-worker", "ce-mesh-autojoin"]),
+            ce_door_healthy: probe_any(&["ce-door", "ce-sovereign-controller", "ce-market"]),
+            ce_os_shell_healthy: probe_any(&["ce-os-shell", "lightdm", "greetd"]),
         }
     }
 }
@@ -1297,7 +1406,14 @@ pub fn evaluate_watchdog(
         });
     }
 
-    let elapsed = now_ts.saturating_sub(state.switched_at_unix);
+    // [neon][CRIT-01][BLOCKER-OS-3] ALWAYS prefer monotonic `/proc/uptime` when available on Linux!
+    // Never gate on wall_delta > 86400 — even a +5h (+18000s) NTP step after ce-clock-heal must NEVER falsely roll back.
+    let elapsed = compute_watchdog_elapsed(
+        &state,
+        now_ts,
+        read_monotonic_uptime_secs(),
+        &read_kernel_boot_id(),
+    );
     let deadline = if state.deadline_secs == 0 {
         WATCHDOG_DEADLINE_SECS
     } else {
@@ -1348,6 +1464,100 @@ pub fn evaluate_watchdog(
         health,
         state,
     })
+}
+
+/// Evaluate watchdog with explicit uptime/boot_id (used by tests & deterministic simulation).
+pub fn evaluate_watchdog_with_clock(
+    engine: &OtaEngine,
+    probe: &dyn HealthProbe,
+    now_ts: u64,
+    current_uptime: Option<u64>,
+    current_boot_id: &str,
+) -> Result<WatchdogReport> {
+    let mut state = engine.load_state()?;
+    let health = probe.check();
+
+    if state.state != SlotHealthState::Pending {
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::AlreadyConfirmed,
+            elapsed_secs: 0,
+            deadline_secs: state.deadline_secs,
+            health,
+            state,
+        });
+    }
+
+    let elapsed = compute_watchdog_elapsed(&state, now_ts, current_uptime, current_boot_id);
+    let deadline = if state.deadline_secs == 0 {
+        WATCHDOG_DEADLINE_SECS
+    } else {
+        state.deadline_secs
+    };
+
+    if health.all_healthy() {
+        state.state = SlotHealthState::Confirmed;
+        state.last_known_good = state.active_slot;
+        state.last_known_good_version = state.active_version.clone();
+        state.pending_tier = None;
+        state.last_event = format!(
+            "slot-{}-confirmed-healthy-in-{}s",
+            state.active_slot.as_str(),
+            elapsed
+        );
+        engine.save_state(&state)?;
+        engine.write_grub_slot_env(&state)?;
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::ConfirmedNewSlot,
+            elapsed_secs: elapsed,
+            deadline_secs: deadline,
+            health,
+            state,
+        });
+    }
+
+    if elapsed >= deadline {
+        let failing = health.failing_services().join(",");
+        let reason = format!(
+            "health check failed past {}s deadline (unhealthy: {})",
+            deadline, failing
+        );
+        let rolled = engine.rollback_to_last_known_good(&reason)?;
+        return Ok(WatchdogReport {
+            verdict: WatchdogVerdict::RolledBackToLastKnownGood,
+            elapsed_secs: elapsed,
+            deadline_secs: deadline,
+            health,
+            state: rolled,
+        });
+    }
+
+    Ok(WatchdogReport {
+        verdict: WatchdogVerdict::WaitingWithinDeadline,
+        elapsed_secs: elapsed,
+        deadline_secs: deadline,
+        health,
+        state,
+    })
+}
+
+/// Compute watchdog elapsed seconds: ALWAYS prefers monotonic `/proc/uptime` when available,
+/// falling back to wall-clock `now_ts.saturating_sub(switched_at_unix)` ONLY when `/proc/uptime`
+/// is unavailable. Immune to +5h NTP jumps, +26y CMOS heals, and -55y CMOS resets!
+pub fn compute_watchdog_elapsed(
+    state: &OtaSlotState,
+    now_ts: u64,
+    current_uptime: Option<u64>,
+    current_boot_id: &str,
+) -> u64 {
+    if let Some(up) = current_uptime {
+        if !state.switched_boot_id.is_empty() && state.switched_boot_id == current_boot_id {
+            if let Some(sw_up) = state.switched_uptime_secs {
+                return up.saturating_sub(sw_up);
+            }
+        }
+        return up;
+    }
+    now_ts.saturating_sub(state.switched_at_unix)
 }
 
 /// Helper to load a hex Ed25519 signing key file (compatible with `sovereign.key`).
@@ -1528,11 +1738,25 @@ mod tests {
             ce_door_healthy: true,
             ce_os_shell_healthy: false,
         });
-        let w1 = evaluate_watchdog(&engine, &unhealthy, rep.state.switched_at_unix + 60).unwrap();
+        let w1 = evaluate_watchdog_with_clock(
+            &engine,
+            &unhealthy,
+            rep.state.switched_at_unix + 60,
+            Some(rep.state.switched_uptime_secs.unwrap_or(0) + 60),
+            &rep.state.switched_boot_id,
+        )
+        .unwrap();
         assert_eq!(w1.verdict, WatchdogVerdict::WaitingWithinDeadline);
 
         // Simulate unhealthy boot at t + 125s -> AUTOMATIC ROLLBACK to Slot A!
-        let w2 = evaluate_watchdog(&engine, &unhealthy, rep.state.switched_at_unix + 125).unwrap();
+        let w2 = evaluate_watchdog_with_clock(
+            &engine,
+            &unhealthy,
+            rep.state.switched_at_unix + 125,
+            Some(rep.state.switched_uptime_secs.unwrap_or(0) + 125),
+            &rep.state.switched_boot_id,
+        )
+        .unwrap();
         assert_eq!(w2.verdict, WatchdogVerdict::RolledBackToLastKnownGood);
         assert_eq!(w2.state.active_slot, SlotId::A);
         assert_eq!(w2.state.state, SlotHealthState::RolledBack);
@@ -1738,5 +1962,58 @@ mod tests {
         assert_eq!(rep_override.state.active_version, "1.0.0");
 
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn corrupt_slot_state_quarantines_and_recovers_cleanly() {
+        let work = std::env::temp_dir().join(format!("ce-ota-corrupt-test-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        let engine = OtaEngine::new(work.clone(), LanReleaseCache::new(work.join("cache")));
+        let st = engine.ensure_initialized().unwrap();
+        assert_eq!(st.active_slot, SlotId::A);
+
+        fs::write(engine.state_path(), b"{\"active_slot\":\"b\",\"stat").unwrap();
+        let rec1 = engine.load_state().expect("must recover from truncated slot-state.json");
+        assert!(rec1.last_event.contains("recovered-from-corrupt-slot-state"));
+
+        fs::write(engine.state_path(), &[0xff, 0xfe, 0x00, 0x80]).unwrap();
+        let rec2 = engine.load_state().expect("must recover from invalid UTF-8 slot-state.json");
+        assert!(rec2.last_event.contains("recovered-from-corrupt-slot-state"));
+
+        let ota_dir = engine.state_path().parent().unwrap().to_path_buf();
+        let corrupt_files: Vec<_> = fs::read_dir(&ota_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert!(!corrupt_files.is_empty(), "must create quarantine backup file");
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn dead_cmos_clock_jump_uses_monotonic_uptime() {
+        let mut st = OtaSlotState::default();
+        st.state = SlotHealthState::Pending;
+        st.switched_boot_id = "boot-uuid-1".into();
+        st.switched_uptime_secs = Some(10);
+
+        // Case A: +26y CMOS 2000->2026 NTP heal after 30s -> MUST NOT false rollback!
+        st.switched_at_unix = 946_684_800;
+        let elapsed_fwd = compute_watchdog_elapsed(&st, 1_797_432_000, Some(40), "boot-uuid-1");
+        assert_eq!(elapsed_fwd, 30);
+
+        // Case B (BLOCKER-OS-3): +5h (+18,000s <= 86,400s) NTP jump after ce-clock-heal -> MUST NOT false rollback!
+        st.switched_at_unix = 1_797_400_000;
+        let elapsed_5h = compute_watchdog_elapsed(&st, 1_797_400_000 + 18_000, Some(25), "boot-uuid-1");
+        assert_eq!(elapsed_5h, 15, "+5h NTP jump must use monotonic uptime (15s), NOT 18000s!");
+
+        // Case C: Rebooted with dead CMOS clock at 1970 (behind switched_at_unix) -> after 130s uptime MUST roll back!
+        st.switched_at_unix = 1_797_432_000;
+        let elapsed_back = compute_watchdog_elapsed(&st, 946_684_800, Some(130), "boot-uuid-2");
+        assert_eq!(elapsed_back, 130);
+
+        // Case D: Fallback to wall-clock ONLY when /proc/uptime is unavailable (None)
+        st.switched_at_unix = 5_000;
+        assert_eq!(compute_watchdog_elapsed(&st, 5_125, None, ""), 125);
     }
 }

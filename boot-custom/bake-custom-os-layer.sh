@@ -237,7 +237,7 @@ cat > "${STAGE}/etc/ce-os/auth-policy.json" <<'EOF'
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/auth-policy.json"
 
-# [neon][CRIT-05] 4 GB RAM OOM resilience: 50% zstd zRAM swap + tuned sysctl + earlyoom priority protection
+# [neon][CRIT-05][BLOCKER-OS-4] 4 GB RAM OOM resilience: 50% zstd zRAM swap + tuned sysctl + active zRAM unit + earlyoom/ce-oom-guard daemon
 mkdir -p "${STAGE}/etc/systemd" "${STAGE}/etc/sysctl.d" "${STAGE}/etc/default"
 cat > "${STAGE}/etc/systemd/zram-generator.conf" <<'EOF'
 # [neon] 50% RAM zstd compressed zRAM swap for 4 GB RAM laptops
@@ -252,10 +252,136 @@ vm.swappiness = 120
 vm.page-cluster = 0
 vm.watermark_boost_factor = 0
 EOF
+cat > "${STAGE}/usr/local/bin/ce-zram-setup" <<'EOF'
+#!/bin/sh
+# [neon][BLOCKER-OS-4] Activate 50% RAM zstd zRAM swap on boot (zero dependency on systemd-zram-generator package)
+set -eu
+grep -q '/dev/zram0' /proc/swaps 2>/dev/null && exit 0
+modprobe zram num_devices=1 2>/dev/null || exit 0
+[ -d /sys/block/zram0 ] || exit 0
+MEM_KB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+[ "${MEM_KB:-0}" -gt 0 ] || exit 0
+ZRAM_BYTES=$(( (MEM_KB / 2) * 1024 ))
+[ "$ZRAM_BYTES" -lt 268435456 ] && ZRAM_BYTES=268435456
+[ "$ZRAM_BYTES" -gt 4294967296 ] && ZRAM_BYTES=4294967296
+echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+echo "$ZRAM_BYTES" > /sys/block/zram0/disksize
+mkswap /dev/zram0 >/dev/null 2>&1
+swapon -p 100 /dev/zram0
+sysctl -w vm.swappiness=120 vm.page-cluster=0 vm.watermark_boost_factor=0 >/dev/null 2>&1 || true
+printf '[ce-zram-setup | neon] activated %s bytes zRAM swap\n' "$ZRAM_BYTES"
+EOF
+chmod 0755 "${STAGE}/usr/local/bin/ce-zram-setup"
+cat > "${STAGE}/etc/systemd/system/ce-zram-swap.service" <<'EOF'
+# [neon][BLOCKER-OS-4] Self-contained 50% RAM zstd zRAM swap activation
+[Unit]
+Description=ce-net 50% RAM zstd zRAM swap for 4 GB laptops [neon]
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ce-zram-setup
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sfn /etc/systemd/system/ce-zram-swap.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-zram-swap.service"
+
 cat > "${STAGE}/etc/default/earlyoom" <<'EOF'
 # [neon] Protect core ce-net & OS daemons; shed heavy browser/hydrator first under 4 GB OOM
 EARLYOOM_ARGS="-r 60 -m 5 -s 10 --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|sshd)$' --prefer '(^|/)(chromium|firefox|ce-hydrate)$'"
 EOF
+cat > "${STAGE}/usr/local/bin/ce-oom-guard" <<'EOF'
+#!/bin/sh
+# [neon][BLOCKER-OS-4] Active OOM guard for 4 GB RAM laptops:
+# Delegates to earlyoom when installed, otherwise runs a self-contained low-memory protector
+# that shields core ce-net & OS daemons and sheds heavy browser/hydrator workloads before kernel OOM freeze.
+set -eu
+if command -v earlyoom >/dev/null 2>&1; then
+  exec earlyoom -r 60 -m 5 -s 10 \
+    --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|sshd)$' \
+    --prefer '(^|/)(chromium|firefox|ce-hydrate|WebKitWebProcess)$'
+fi
+printf '[ce-oom-guard | neon] earlyoom binary absent; running built-in 4 GB OOM guard\n' >&2
+while true; do
+  STATUS="$(awk '
+    /^MemTotal:/     { mt = $2 }
+    /^MemAvailable:/ { ma = $2 }
+    /^SwapTotal:/    { st = $2 }
+    /^SwapFree:/     { sf = $2 }
+    END {
+      if (mt <= 0) { print "ok"; exit }
+      mem_pct  = (ma * 100) / mt
+      swap_pct = (st > 0) ? ((sf * 100) / st) : 0
+      if (mem_pct < 5 && (st == 0 || swap_pct < 10)) {
+        printf "critical %.1f %.1f\n", mem_pct, swap_pct
+      } else {
+        print "ok"
+      }
+    }
+  ' /proc/meminfo 2>/dev/null || echo ok)"
+  case "$STATUS" in
+    critical*)
+      VICTIM="$(awk -v self="$$" '
+        BEGIN { best_pref_pid = 0; best_pref_rss = 0; best_any_pid = 0; best_any_rss = 0 }
+        {
+          pid = $1; rss = $2; comm = $3
+          if (pid <= 1 || pid == self) next
+          if (comm ~ /^(systemd|init|kthreadd|dbus-daemon|NetworkManager|sshd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|ce-oom-guard)/) next
+          if (comm ~ /^(chromium|chrome|firefox|ce-hydrate|WebKitWebProcess|electron|node)/) {
+            if (rss > best_pref_rss) { best_pref_rss = rss; best_pref_pid = pid }
+          } else if (rss > best_any_rss) {
+            best_any_rss = rss; best_any_pid = pid
+          }
+        }
+        END {
+          if (best_pref_pid > 0) print best_pref_pid
+          else if (best_any_pid > 0) print best_any_pid
+        }
+      ' <<PROCS
+$(for p in /proc/[0-9]*; do
+    pid="${p#/proc/}"
+    [ -r "$p/comm" ] && [ -r "$p/statm" ] || continue
+    comm="$(cat "$p/comm" 2>/dev/null | tr ' ' '_' || continue)"
+    rss="$(awk '{print $2}' "$p/statm" 2>/dev/null || echo 0)"
+    printf '%s %s %s\n' "$pid" "${rss:-0}" "$comm"
+  done)
+PROCS
+)"
+      if [ -n "$VICTIM" ]; then
+        printf '[ce-oom-guard | neon] %s — terminating pid=%s to protect ce-net daemons\n' "$STATUS" "$VICTIM" >&2
+        kill -TERM "$VICTIM" 2>/dev/null || true
+        sleep 2
+        kill -KILL "$VICTIM" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  sleep 5
+done
+EOF
+chmod 0755 "${STAGE}/usr/local/bin/ce-oom-guard"
+cat > "${STAGE}/etc/systemd/system/ce-oom-guard.service" <<'EOF'
+# [neon][BLOCKER-OS-4] Active 4 GB RAM OOM guard (earlyoom or built-in fallback)
+[Unit]
+Description=ce-net Active OOM Guard for 4 GB Laptops [neon]
+After=local-fs.target ce-zram-swap.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-oom-guard
+Restart=always
+RestartSec=3
+OOMScoreAdjust=-900
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sfn /etc/systemd/system/ce-oom-guard.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-oom-guard.service"
 
 # [neon][CRIT-01] Dead-CMOS 0271 clock floor guard (prevents 1970/2000 boot from breaking OTA/caps before NTP syncs)
 cat > "${STAGE}/usr/local/bin/ce-clock-heal" <<'EOF'

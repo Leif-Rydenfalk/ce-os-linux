@@ -635,6 +635,95 @@ ExecStart=/usr/local/bin/ce-zram-setup
 WantedBy=multi-user.target
 UNIT
 
+  mkdir -p "$ROOTFS/etc/default"
+  cat > "$ROOTFS/etc/default/earlyoom" <<'EOOMEOF'
+# [neon] Protect core ce-net & OS daemons; shed heavy browser/hydrator first under 4 GB OOM
+EARLYOOM_ARGS="-r 60 -m 5 -s 10 --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|sshd)$' --prefer '(^|/)(chromium|firefox|ce-hydrate)$'"
+EOOMEOF
+
+  cat > "$ROOTFS/usr/local/bin/ce-oom-guard" <<'OOMGEOF'
+#!/bin/sh
+# [neon][BLOCKER-OS-4] Active OOM guard for 4 GB RAM laptops (earlyoom if present, else built-in guard)
+set -eu
+if command -v earlyoom >/dev/null 2>&1; then
+  exec earlyoom -r 60 -m 5 -s 10 \
+    --avoid '(^|/)(systemd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|sshd)$' \
+    --prefer '(^|/)(chromium|firefox|ce-hydrate|WebKitWebProcess)$'
+fi
+printf '[ce-oom-guard | neon] earlyoom binary absent; running built-in 4 GB OOM guard\n' >&2
+while true; do
+  STATUS="$(awk '
+    /^MemTotal:/     { mt = $2 }
+    /^MemAvailable:/ { ma = $2 }
+    /^SwapTotal:/    { st = $2 }
+    /^SwapFree:/     { sf = $2 }
+    END {
+      if (mt <= 0) { print "ok"; exit }
+      mem_pct  = (ma * 100) / mt
+      swap_pct = (st > 0) ? ((sf * 100) / st) : 0
+      if (mem_pct < 5 && (st == 0 || swap_pct < 10)) {
+        printf "critical %.1f %.1f\n", mem_pct, swap_pct
+      } else {
+        print "ok"
+      }
+    }
+  ' /proc/meminfo 2>/dev/null || echo ok)"
+  case "$STATUS" in
+    critical*)
+      VICTIM="$(awk -v self="$$" '
+        BEGIN { best_pref_pid = 0; best_pref_rss = 0; best_any_pid = 0; best_any_rss = 0 }
+        {
+          pid = $1; rss = $2; comm = $3
+          if (pid <= 1 || pid == self) next
+          if (comm ~ /^(systemd|init|kthreadd|dbus-daemon|NetworkManager|sshd|ce-scale|ce-door|ce-market|ce-reverse-access|ce-sovereign|ce-ota|ce-oom-guard)/) next
+          if (comm ~ /^(chromium|chrome|firefox|ce-hydrate|WebKitWebProcess|electron|node)/) {
+            if (rss > best_pref_rss) { best_pref_rss = rss; best_pref_pid = pid }
+          } else if (rss > best_any_rss) {
+            best_any_rss = rss; best_any_pid = pid
+          }
+        }
+        END {
+          if (best_pref_pid > 0) print best_pref_pid
+          else if (best_any_pid > 0) print best_any_pid
+        }
+      ' <<PROCS
+$(for p in /proc/[0-9]*; do
+    pid="${p#/proc/}"
+    [ -r "$p/comm" ] && [ -r "$p/statm" ] || continue
+    comm="$(cat "$p/comm" 2>/dev/null | tr ' ' '_' || continue)"
+    rss="$(awk '{print $2}' "$p/statm" 2>/dev/null || echo 0)"
+    printf '%s %s %s\n' "$pid" "${rss:-0}" "$comm"
+  done)
+PROCS
+)"
+      if [ -n "$VICTIM" ]; then
+        printf '[ce-oom-guard | neon] %s — terminating pid=%s to protect ce-net daemons\n' "$STATUS" "$VICTIM" >&2
+        kill -TERM "$VICTIM" 2>/dev/null || true
+        sleep 2
+        kill -KILL "$VICTIM" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  sleep 5
+done
+OOMGEOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-oom-guard"
+
+  cat > "$ROOTFS/etc/systemd/system/ce-oom-guard.service" <<'UNIT'
+[Unit]
+Description=ce-net Active OOM Guard for 4 GB Laptops [neon]
+After=local-fs.target ce-zram-swap.service
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-oom-guard
+Restart=always
+RestartSec=3
+OOMScoreAdjust=-900
+MemoryMax=32M
+[Install]
+WantedBy=multi-user.target
+UNIT
+
   cat > "$ROOTFS/usr/local/bin/ce-clock-heal" <<'CLKEOF'
 #!/bin/sh
 # [neon] Dead-CMOS 0271 clock floor & non-blocking NTP/chrony heal (CRIT-01)
@@ -847,7 +936,7 @@ NoNewPrivileges=yes
 WantedBy=multi-user.target
 UNIT
 
-  for svc in ce-zram-swap.service ce-clock-heal.service ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service ce-reverse-access.service; do
+  for svc in ce-zram-swap.service ce-oom-guard.service ce-clock-heal.service ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service ce-reverse-access.service; do
     ln -sfn "/etc/systemd/system/${svc}" "$ROOTFS/etc/systemd/system/multi-user.target.wants/${svc}"
   done
   ln -sfn "/etc/systemd/system/ce-ota.timer" "$ROOTFS/etc/systemd/system/timers.target.wants/ce-ota.timer"
