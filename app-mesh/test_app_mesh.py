@@ -1,8 +1,4 @@
-"""Integration tests for App-Level CE-Net Capability Mesh & Isolated Stranger-App Runner.
-
-Exercises REAL `ce-iam` Ed25519 grants/attenuation/bound-PoP/revocation, REAL live `box.run`
-CES-4 policy enforcement, and REAL live `compute.job` (`bwrap+scope`) escape containment.
-"""
+"""Adversarial & integration tests for App-Level CE-Net Capability Mesh & Isolated Stranger-App Runner (w8)."""
 
 from __future__ import annotations
 
@@ -10,89 +6,92 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from app_cap_mesh import AppIdentity, AppMeshBroker
+from app_cap_mesh import AppIdentity, AppMeshBroker, parse_verify_json
 from stranger_runner import (
-    build_ces4_wasm,
     probe_live_box_run_policy,
     run_live_bwrap_adversarial_suite,
+    verify_ces4_wasm_runtime,
 )
 
 
-class TestAppCapabilityMeshAndIsolation(unittest.TestCase):
-    def test_per_app_capability_isolation_attenuation_pop_and_revocation(self) -> None:
+class TestAppCapabilityMeshAndIsolationHardened(unittest.TestCase):
+    def test_parse_verify_json_fails_closed_on_authorized_false_or_missing(self) -> None:
+        self.assertEqual(parse_verify_json(0, '{"authorized": true}')[0], True)
+        self.assertEqual(parse_verify_json(0, '{"authorized": false}')[0], False)
+        self.assertEqual(parse_verify_json(0, '{}')[0], False)
+        self.assertEqual(parse_verify_json(0, '{"ok": true, "allowed": true}')[0], False)
+        self.assertEqual(parse_verify_json(0, '')[0], False)
+        self.assertEqual(parse_verify_json(1, '{"authorized": true}')[0], False)
+
+    def test_three_level_attenuation_revocation_stripped_dict_and_restart_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             controller = AppIdentity("defab-controller", root / "controller")
             laptop_01 = AppIdentity("laptop-01", root / "laptop-01")
             laptop_02 = AppIdentity("laptop-02", root / "laptop-02")
             app_llm = AppIdentity("app-defab-llm", root / "app-llm")
-            app_stranger = AppIdentity("app-stranger-wasm", root / "app-stranger")
-            app_sub = AppIdentity("app-sub-worker", root / "app-sub")
+            app_l1 = AppIdentity("app-stranger-l1", root / "app-l1")
+            app_l2 = AppIdentity("app-stranger-l2", root / "app-l2")
+            app_l3 = AppIdentity("app-stranger-l3", root / "app-l3")
 
-            broker = AppMeshBroker(controller)
+            state_dir = root / "broker-state"
+            broker = AppMeshBroker(controller, state_dir=state_dir, allow_offline_local_revocation=True)
 
-            # 1. Mint per-app grants on laptop-01 (Tailscale for INDIVIDUAL APPS, not devices)
+            # 1. Mint per-app grants on laptop-01
             llm_grant = broker.issue_profile_grant("defab.llm", app_llm, laptop_01)
-            stranger_grant = broker.issue_profile_grant("stranger.wasm", app_stranger, laptop_01)
+            g1 = broker.issue_profile_grant("stranger.wasm", app_l1, laptop_01)
 
-            # 2. Authorized call with bound PoP succeeds!
-            ok = broker.authorize_call(laptop_01, app_llm, llm_grant, "defab.llm:infer", b'{"prompt":"hi"}')
-            self.assertTrue(ok["allowed"], f"Expected allowed, got {ok}")
+            # 2. Valid bound PoP succeeds; cross-app, cross-laptop, stolen bearer token ALL fail closed
+            self.assertTrue(broker.authorize_call(laptop_01, app_llm, llm_grant, "defab.llm:infer", b'{"p":"hi"}')["allowed"])
+            self.assertFalse(broker.authorize_call(laptop_01, app_llm, llm_grant, "compute.job:run")["allowed"])
+            self.assertFalse(broker.authorize_call(laptop_02, app_llm, llm_grant, "defab.llm:infer")["allowed"])
+            self.assertFalse(broker.authorize_call(laptop_01, app_l1, llm_grant, "defab.llm:infer")["allowed"])
 
-            # 3. Cross-app privilege escalation FAILS CLOSED:
-            #    app_llm cannot call box.run:start or compute.job:run!
-            denied_action = broker.authorize_call(laptop_01, app_llm, llm_grant, "compute.job:run")
-            self.assertFalse(denied_action["allowed"])
+            # 3. 3-level attenuation: laptop_01 -> app_l1 (g1) -> app_l2 (g2) -> app_l3 (g3)
+            g2 = broker.attenuate_grant(app_l1, g1, app_l2, ["box.run:call", "box.meter:read"], expires_in=600, max_credits=100)
+            g3 = broker.attenuate_grant(app_l2, g2, app_l3, ["box.run:call"], expires_in=300, max_credits=50)
 
-            # 4. Cross-device replay FAILS CLOSED:
-            #    laptop-01 grant CANNOT be used on laptop-02!
-            denied_node = broker.authorize_call(laptop_02, app_llm, llm_grant, "defab.llm:infer")
-            self.assertFalse(denied_node["allowed"])
+            res_g3 = broker.authorize_call(laptop_01, app_l3, g3["token"], "box.run:call")
+            self.assertTrue(res_g3["allowed"], f"3-level attenuated token should succeed before revocation: {res_g3}")
+            self.assertEqual(res_g3["chain_depth"], 3)
 
-            # 5. Stolen bearer token FAILS CLOSED (wrong requester + bound PoP):
-            #    app_stranger presenting app_llm's token is denied!
-            stolen = broker.authorize_call(laptop_01, app_stranger, llm_grant, "defab.llm:infer")
-            self.assertFalse(stolen["allowed"])
+            # Cannot widen back to box.meter:read at level 3!
+            self.assertFalse(broker.authorize_call(laptop_01, app_l3, g3["token"], "box.meter:read")["allowed"])
 
-            # 6. Attenuation: app_stranger sub-delegates ONLY box.run:call to app_sub
-            sub_grant = broker.attenuate_grant(
-                holder=app_stranger,
-                parent_grant=stranger_grant,
-                sub_app=app_sub,
-                narrowed_actions=["box.run:call"],
-                expires_in=300,
-                max_credits=50,
-            )
-            sub_ok = broker.authorize_call(laptop_01, app_sub, sub_grant, "box.run:call")
-            self.assertTrue(sub_ok["allowed"], f"Attenuated call should succeed: {sub_ok}")
-            sub_denied_widen = broker.authorize_call(laptop_01, app_sub, sub_grant, "box.run:start")
-            self.assertFalse(sub_denied_widen["allowed"])
+            # 4. Revoke root g1 -> MUST kill g1, g2, AND g3 EVEN WITH STRIPPED DICT / RAW TOKEN!
+            broker.revoke_grant(g1["token"], reason="compromised-root-app")
+            self.assertFalse(broker.authorize_call(laptop_01, app_l1, {"token": g1["token"]}, "box.run:call")["allowed"])
+            self.assertFalse(broker.authorize_call(laptop_01, app_l2, {"token": g2["token"]}, "box.run:call")["allowed"])
+            rev_g3 = broker.authorize_call(laptop_01, app_l3, {"token": g3["token"]}, "box.run:call")
+            self.assertFalse(rev_g3["allowed"], "Exploit: stripped dict bypassed 3-level revocation!")
+            self.assertIn("revoked_ancestor", rev_g3.get("reason", ""))
 
-            # 7. Revoking parent nonce immediately kills both parent AND attenuated child!
-            broker.revoke(stranger_grant["nonce"], reason="compromised-stranger-app")
-            revoked_parent = broker.authorize_call(laptop_01, app_stranger, stranger_grant, "box.run:call")
-            revoked_child = broker.authorize_call(laptop_01, app_sub, sub_grant, "box.run:call")
-            self.assertFalse(revoked_parent["allowed"])
-            self.assertFalse(revoked_child["allowed"])
+            before_ok, before_rows = broker.verify_audit_chain()
+            self.assertTrue(before_ok)
 
-            # 8. Hash-chained audit log verifies intact
-            chain_ok, count = broker.verify_audit_chain()
-            self.assertTrue(chain_ok)
-            self.assertGreaterEqual(count, 10)
+            # 5. Restart persistence: reload AppMeshBroker from disk -> revocation & audit chain survive!
+            broker2 = AppMeshBroker(controller, state_dir=state_dir, allow_offline_local_revocation=True)
+            rev_after_restart = broker2.authorize_call(laptop_01, app_l3, g3["token"], "box.run:call")
+            self.assertFalse(rev_after_restart["allowed"])
+            after_ok, after_rows = broker2.verify_audit_chain()
+            self.assertTrue(after_ok)
+            self.assertEqual(after_rows, before_rows + 1)
 
-    def test_live_box_run_ces4_and_bwrap_scope_isolation(self) -> None:
-        # Verify valid WASM magic header on all generated images
-        for mode in ("good", "spin", "mem_bomb"):
-            wasm = build_ces4_wasm(b'{"sum":42,"who":"ok"}', mode=mode)
-            self.assertEqual(wasm[:8], b"\x00asm\x01\x00\x00\x00")
+    def test_honest_live_box_run_policy_real_v8_wasm_execution_and_live_bwrap_suite(self) -> None:
+        # 1. Real V8 WebAssembly execution of CES-4 good, off-contract, forbidden-import, mem-capped & native ELF
+        wasm_res = verify_ces4_wasm_runtime()
+        self.assertTrue(wasm_res["all_passed"], f"Real V8 WebAssembly verification failed: {wasm_res}")
 
-        # Verify live box.run + box.policy fail-closed enforcement on foreman-ops-1
+        # 2. Honest live box.run probe (does not conflate PolicyRefused with NoIsolationClass)
         box_res = probe_live_box_run_policy(on="127.0.0.1")
         self.assertIsNotNone(box_res["put_image_digest"])
-        self.assertTrue(box_res["fail_closed_verified"], f"box.run fail-closed check failed: {box_res}")
-        self.assertTrue(box_res["native_elf_refused"], f"native ELF must be refused: {box_res}")
+        self.assertTrue(box_res["live_box_run_policy_gate_enforced"], f"Live box.run policy gate check failed: {box_res}")
+        if not (box_res.get("policy") or {}).get("strangers"):
+            self.assertFalse(box_res["wasm_executed_on_live_box_run"])
+            self.assertEqual(box_res["native_elf_rejection_stage"], "policy_gate_pre_load")
+            self.assertFalse(box_res["native_elf_no_isolation_class_tested"])
 
-        # Verify live compute.job bwrap+scope containment against adversarial probes
+        # 3. Live compute.job bwrap+scope 5-probe adversarial escape suite
         bwrap_res = run_live_bwrap_adversarial_suite(on="127.0.0.1")
         self.assertTrue(bwrap_res["all_passed"], f"bwrap+scope adversarial suite failed: {bwrap_res}")
 

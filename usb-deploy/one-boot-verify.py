@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Pre-flash SanDisk USB-C verifier & 50-laptop post-boot onboarding verifier.
+"""Pre-flash SanDisk USB-C verifier & installed-desktop trial verifier (w8 hardened).
 
 Read-only on release artifacts (never writes to /dev/sd* or /dev/disk* or QEMU scratch dirs).
 Verifies:
-1. Pre-flash: release manifest JSON + SHA-256 of all 5 squashfs layers + vmlinuz + zero leaked
-   host keys or private state inside the release directory.
-2. Post-boot: parses installed-desktop trial logs (serial*.log, login*.log) or live laptop
-   JSON reports and prints exact pass/fail matrix for XFCE, LightDM autologin, CE identity
-   persistence across reboot, compute.job bwrap+scope, local llama.cpp tokens, and Nairobi clock.
+1. Pre-flash:
+   - All 5 `*.squashfs` layers in `manifest["inputs"]`
+   - `layers/grub.cfg` (when present in `manifest["inputs"]`)
+   - `vmlinuz` SHA-256 against `manifest["verified"]` (or `--vmlinuz-sha256`), REQUIRED whenever
+     the manifest lists a `vmlinuz` digest (fail-closed if missing or mismatched!)
+   - `initrd` SHA-256 when `--initrd` is supplied or `initrd.img` exists in `release_dir`
+   - Zero leaked private key files in `release_dir`
+   - Honestly surfaces `manifest_desktop_boot_verified` and `manifest_production_ready` (and
+     enforces them when `--require-production-ready` is passed).
+2. Post-boot trial audit:
+   - Parses `serial*.log` and `login*.log` for XFCE, LightDM autologin, CE identity persistence,
+     `compute.job` `bwrap+scope`, local model tokens, Nairobi timezone, and clock sync.
 """
 
 from __future__ import annotations
@@ -18,11 +25,11 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any
-
+from typing import Any, Optional
 
 REQUIRED_XFCE_PROCS = ("xfce4-session", "xfce4-panel", "xfwm4", "xfdesktop", "xfconfd")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+VERIFIED_LINE_RE = re.compile(r"^checked\s+(\S+)\s+(\d+)\s+([0-9a-f]{64})$")
 
 
 def sha256_file(path: Path) -> str:
@@ -36,13 +43,32 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify_preflash(release_dir: Path, manifest_path: Path) -> dict[str, Any]:
-    """Verify all squashfs layers and manifest inputs before flashing a SanDisk USB-C stick."""
-    manifest = json.loads(manifest_path.read_text())
+def parse_verified_digests(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for line in manifest.get("verified", []):
+        if not isinstance(line, str):
+            continue
+        m = VERIFIED_LINE_RE.match(line.strip())
+        if m:
+            out[m.group(1)] = {"bytes": int(m.group(2)), "sha256": m.group(3)}
+    return out
+
+
+def verify_preflash(
+    release_dir: Path,
+    manifest_path: Path,
+    vmlinuz_path: Optional[Path] = None,
+    initrd_path: Optional[Path] = None,
+    require_production_ready: bool = False,
+) -> dict[str, Any]:
+    """Verify squashfs layers, vmlinuz, grub.cfg, optional initrd & secret hygiene."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     inputs: dict[str, str] = manifest.get("inputs", {})
+    verified_digests = parse_verified_digests(manifest)
     checked: list[dict[str, Any]] = []
     failures: list[str] = []
 
+    # 1. Verify all 5 squashfs layers
     squashfs_entries = {k: v for k, v in inputs.items() if k.endswith(".squashfs")}
     if len(squashfs_entries) != 5:
         failures.append(f"Expected 5 squashfs layers in manifest, found {len(squashfs_entries)}")
@@ -59,18 +85,72 @@ def verify_preflash(release_dir: Path, manifest_path: Path) -> dict[str, Any]:
             failures.append(f"SHA-256 mismatch on {rel}: expected {expected_digest[:12]} got {actual[:12]}")
         checked.append({"file": rel, "bytes": target.stat().st_size, "sha256": actual, "ok": ok})
 
-    # Safety check: ensure no private key material or raw secrets exist in staged release dir
+    # 2. Verify grub.cfg if declared in manifest
+    if "layers/grub.cfg" in inputs:
+        grub_candidates = [release_dir / "layers/grub.cfg", release_dir / "desktop/office.cfg"]
+        grub_file = next((p for p in grub_candidates if p.is_file()), None)
+        if grub_file is None:
+            failures.append("Missing grub.cfg declared in manifest")
+            checked.append({"file": "grub.cfg", "ok": False, "error": "missing"})
+        else:
+            actual = sha256_file(grub_file)
+            ok = actual == inputs["layers/grub.cfg"]
+            if not ok:
+                failures.append("SHA-256 mismatch on grub.cfg")
+            checked.append({"file": str(grub_file.relative_to(release_dir)), "bytes": grub_file.stat().st_size, "sha256": actual, "ok": ok})
+
+    # 3. Verify vmlinuz SHA-256 (REQUIRED whenever manifest declares vmlinuz!)
+    expected_vmlinuz = verified_digests.get("vmlinuz", {}).get("sha256") or inputs.get("vmlinuz")
+    if expected_vmlinuz:
+        kern = vmlinuz_path if vmlinuz_path is not None else (release_dir / "vmlinuz")
+        if not kern.is_file():
+            failures.append(f"Missing vmlinuz (expected at {kern}; pass --vmlinuz <path>)")
+            checked.append({"file": "vmlinuz", "ok": False, "error": "missing"})
+        else:
+            actual = sha256_file(kern)
+            ok = actual == expected_vmlinuz
+            if not ok:
+                failures.append(f"SHA-256 mismatch on vmlinuz: expected {expected_vmlinuz[:12]} got {actual[:12]}")
+            checked.append({"file": "vmlinuz", "path": str(kern), "bytes": kern.stat().st_size, "sha256": actual, "ok": ok})
+
+    # 4. Verify initrd if explicitly provided or present in release_dir
+    expected_initrd = verified_digests.get("initrd.img", {}).get("sha256") or inputs.get("initrd.img")
+    if expected_initrd and (initrd_path is not None or (release_dir / "initrd.img").is_file()):
+        init_f = initrd_path if initrd_path is not None else (release_dir / "initrd.img")
+        if not init_f.is_file():
+            failures.append(f"Missing initrd at {init_f}")
+            checked.append({"file": "initrd.img", "ok": False, "error": "missing"})
+        else:
+            actual = sha256_file(init_f)
+            ok = actual == expected_initrd
+            if not ok:
+                failures.append(f"SHA-256 mismatch on initrd.img: expected {expected_initrd[:12]} got {actual[:12]}")
+            checked.append({"file": "initrd.img", "path": str(init_f), "bytes": init_f.stat().st_size, "sha256": actual, "ok": ok})
+
+    # 5. Secret hygiene check: refuse if private keys exist inside release dir
     forbidden_names = (".key", "id_ed25519", "id_rsa", "private.pem", "secret.key")
     for p in release_dir.rglob("*"):
         if p.is_file() and any(p.name.endswith(s) for s in forbidden_names):
             failures.append(f"Forbidden key/secret file in release dir: {p.relative_to(release_dir)}")
 
+    # 6. Respect manifest desktop_boot_verified / production_ready flags honestly
+    desktop_verified = manifest.get("desktop_boot_verified")
+    prod_ready = manifest.get("production_ready")
+    if require_production_ready:
+        if desktop_verified is not True:
+            failures.append("Manifest reports desktop_boot_verified != true")
+        if prod_ready is not True:
+            failures.append("Manifest reports production_ready != true")
+
     return {
         "mode": "preflash",
+        "build": manifest.get("build"),
         "release_dir": str(release_dir),
         "manifest": str(manifest_path),
-        "layers_checked": len(checked),
-        "layers": checked,
+        "manifest_desktop_boot_verified": desktop_verified,
+        "manifest_production_ready": prod_ready,
+        "files_checked": len(checked),
+        "checked": checked,
         "safe_to_flash": len(failures) == 0,
         "failures": failures,
     }
@@ -153,16 +233,25 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Defab USB-C one-boot pre-flash & trial verifier")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_pre = sub.add_parser("preflash", help="Verify Build 12/13 squashfs release inputs before flashing")
+    p_pre = sub.add_parser("preflash", help="Verify squashfs layers, vmlinuz, grub.cfg & secret hygiene")
     p_pre.add_argument("--release-dir", type=Path, required=True)
     p_pre.add_argument("--manifest", type=Path, required=True)
+    p_pre.add_argument("--vmlinuz", type=Path, default=None)
+    p_pre.add_argument("--initrd", type=Path, default=None)
+    p_pre.add_argument("--require-production-ready", action="store_true")
 
     p_trial = sub.add_parser("audit-trial", help="Audit an installed desktop QEMU trial directory")
     p_trial.add_argument("--trial-dir", type=Path, required=True)
 
     args = parser.parse_args(argv)
     if args.cmd == "preflash":
-        res = verify_preflash(args.release_dir, args.manifest)
+        res = verify_preflash(
+            args.release_dir,
+            args.manifest,
+            vmlinuz_path=args.vmlinuz,
+            initrd_path=args.initrd,
+            require_production_ready=args.require_production_ready,
+        )
         print(json.dumps(res, indent=2))
         return 0 if res["safe_to_flash"] else 1
     if args.cmd == "audit-trial":

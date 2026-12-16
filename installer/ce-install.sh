@@ -32,6 +32,9 @@ for d in bin sbin etc usr lib lib64 opt var root home; do
 done
 mkdir -p /mnt/ceos/proc /mnt/ceos/sys /mnt/ceos/dev /mnt/ceos/tmp /mnt/ceos/run /mnt/ceos/mnt /mnt/ceos/boot /mnt/ceos/var/log /mnt/ceos/var/lib/ce-os
 chmod 1777 /mnt/ceos/tmp
+if [ -x /opt/ce-os/usb-deploy/install-defab-stack.sh ]; then
+  /opt/ce-os/usb-deploy/install-defab-stack.sh --root /mnt/ceos
+fi
 
 cp /boot/vmlinuz /mnt/ceos/boot/vmlinuz
 [ -f /boot/disk-initrd.gz ] && cp /boot/disk-initrd.gz /mnt/ceos/boot/disk-initrd.gz
@@ -48,27 +51,31 @@ mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -o remount,rw / 2>/dev/null || true
 hostname ce-os-nairobi
 
-for mod in e1000 e1000e virtio_net; do
+for mod in virtio_pci virtio_net e1000 e1000e; do
   modprobe "$mod" 2>/dev/null || true
 done
 
 ip link set lo up 2>/dev/null || true
-for nic in eth0 ens3 enp0s3; do
-  if [ -d "/sys/class/net/$nic" ]; then
-    ip link set "$nic" up 2>/dev/null || true
-    udhcpc -i "$nic" -n -q -t 2 >/dev/null 2>&1 || true
-    if ! ip addr show "$nic" 2>/dev/null | grep -q "inet "; then
-      ip addr add 10.0.2.15/24 dev "$nic" 2>/dev/null || true
-      ip route add default via 10.0.2.2 2>/dev/null || true
-    fi
-    break
+for p in /sys/class/net/*; do
+  nic=$(basename "$p")
+  [ "$nic" = "lo" ] && continue
+  ip link set "$nic" up 2>/dev/null || true
+  udhcpc -i "$nic" -n -q -t 2 >/dev/null 2>&1 || true
+  if ! ip addr show "$nic" 2>/dev/null | grep -q "inet "; then
+    ip addr add 10.0.2.15/24 dev "$nic" 2>/dev/null || true
+    ip route add default via 10.0.2.2 2>/dev/null || true
   fi
+  echo "[ce-os] Network UP on $nic: $(ip -4 addr show "$nic" | awk '/inet /{print $2}' | head -n 1)"
+  break
 done
 
 echo "=== CE-OS BOOTED FROM INSTALLED DISK ==="
 /opt/ce-os/installer/ce-triage.sh || true
 CE_OS_DATA=/var/lib/ce-os python3 /opt/ce-os/ce-os-ui/server.py >/var/log/ce-os.log 2>&1 &
-sleep 1
+for _w in $(seq 1 20); do
+  python3 -c "import socket; s=socket.create_connection(('127.0.0.1',8080),1); s.close()" 2>/dev/null && break
+  sleep 0.5
+done
 echo "CE-OS-DISK-BOOT-OK"
 while true; do sleep 60; done
 INITEOF

@@ -1,16 +1,21 @@
 {
   "api": "economy.ledger",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "runtime": "python-http-reference-service",
+  "entrypoint": "economy-cell/server.py",
+  "auth": "ce-iam-ed25519+ce-pop-v1",
   "standards": ["CES-1", "CES-4", "CES-5", "CES-6"],
   "ops": [
-    {"name": "HealthOp", "right": "economy.ledger:health"},
-    {"name": "MintCredits", "right": "economy.treasury:mint"},
-    {"name": "LockEscrow", "right": "economy.escrow:lock"},
-    {"name": "SettleReceipt", "right": "economy.receipt:settle"},
-    {"name": "SlashAndRefund", "right": "economy.escrow:slash"},
-    {"name": "ApprovePayout", "right": "economy.payout:approve"},
-    {"name": "Balance", "right": "economy.balance:read"},
-    {"name": "VerifyChain", "right": "economy.ledger:read"}
+    {"name": "HealthOp", "http": "GET /health", "right": "economy.ledger:health"},
+    {"name": "RegisterWorker", "http": "POST /ops/worker/register", "right": "economy.admin:register"},
+    {"name": "RegisterAttester", "http": "POST /ops/attester/register", "right": "economy.admin:register"},
+    {"name": "MintCredits", "http": "POST /ops/mint", "right": "economy.treasury:mint"},
+    {"name": "LockEscrow", "http": "POST /ops/escrow/lock", "right": "economy.escrow:lock"},
+    {"name": "SettleReceipt", "http": "POST /ops/receipt/settle", "right": "economy.receipt:settle"},
+    {"name": "SlashAndRefund", "http": "POST /ops/escrow/slash", "right": "economy.escrow:slash"},
+    {"name": "ApprovePayout", "http": "POST /ops/payout/approve", "right": "economy.payout:approve"},
+    {"name": "Balance", "http": "GET /ops/balance", "right": "economy.balance:read"},
+    {"name": "VerifyChain", "http": "GET /ops/verify", "right": "economy.ledger:read"}
   ],
   "pricing": {
     "credits_per_wasm_fuel_unit": 1,
@@ -20,10 +25,5 @@
     "commons_share_bps": 1500,
     "credit_usd_micros": 100,
     "kes_per_usd": 129
-  },
-  "budget": {
-    "idle_cpu_pct": 0.1,
-    "mem_bytes": "128M",
-    "pids": 16
   }
 }

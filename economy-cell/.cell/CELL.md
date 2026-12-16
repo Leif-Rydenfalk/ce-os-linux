@@ -1,11 +1,15 @@
-# `economy.ledger` (.cell) — Defab Compute Economy & Settlement Cell
+# `economy.ledger` (.cell Reference Service) — Defab Compute Economy & Settlement
 
-Capability-gated, double-entry compute economy ledger for the 50-laptop CE-OS datacenter.
+Runnable, fail-closed, capability-gated double-entry compute economy ledger for the 50-laptop CE-OS datacenter.
 
-## Core Invariants
-1. **Capability-Gated Ops:** Every mutation requires a verified `ce-iam` capability for its exact op (`economy.escrow:lock`, `economy.receipt:settle`, `economy.payout:approve`). No ambient authority.
-2. **Isolation-Proof Required for Settlement:** Work receipts MUST carry verified isolation (`sandbox == "bwrap+scope"` or CES-4 `class in {"W", "I2", "I3"}`) and a valid cryptographic signature. Unsandboxed or tampered receipts are refused fail-closed.
-3. **Zero Double-Spend:** Each canonical `receipt_hash` may settle at most once.
-4. **Conservation (Double-Entry):** `sum(all_accounts) == total_minted - total_settled_payouts` at every sequence number.
-5. **Human Sign-Off on Real-Money Payouts:** Fiat/M-Pesa/Stripe disbursements require an explicit `economy.payout:approve` capability from an authorized human approver key.
-6. **Tamper-Evident Hash Chain:** Every journal row links `prev -> sha256(canonical_row)`.
+> **Transport note (honest architecture):** This directory ships a runnable Python reference service (`server.py`, HTTP/JSON-RPC on `127.0.0.1` gated by real `ce-iam` Ed25519 capability tokens + bound `ce-pop-v1` Proof-of-Possession) ready to be swapped behind a compiled Rust `ce-wire` cell under the same typed ops in `dna.json`.
+
+## Core Invariants (All Enforced Fail-Closed)
+1. **Fail-Closed Capability Auth:** Default authorizer is `deny-all` (never ambient allow). Production callers authenticate every op via `CeIamAuthorizer` (`ce-iam verify --json` requiring `authorized === true` + bound `ce-pop-v1` + full-chain cryptographic revocation).
+2. **Real Ed25519 Receipts + Independent Host Attestation:** Work receipts require TWO distinct Ed25519 signatures bound directly to `ce-iam` node IDs:
+   - `worker_sig` signed by `worker_node_id` (worker claim)
+   - `attester_sig` signed by a registered trusted host/runtime `attester_node_id != worker_node_id` (independent isolation & metering attestation). Self-attested or unsandboxed receipts are refused.
+3. **Zero Double-Spend:** Each canonical `receipt_hash` settles at most once (persisted across restarts).
+4. **Durable Hash-Chained Journal + Locking:** Every mutation runs under `threading.RLock` + `fcntl.flock` with `fsync` to `ledger.jsonl` and replays/verifies the full hash chain on startup.
+5. **Double-Entry Conservation:** `sum(all_accounts) == total_minted - total_paid_out` at every sequence number.
+6. **Human Sign-Off on Real-Money Payouts:** Fiat/M-Pesa/Stripe disbursements require explicit `economy.payout:approve` capability.

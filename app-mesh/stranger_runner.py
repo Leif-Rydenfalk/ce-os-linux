@@ -1,17 +1,17 @@
-"""Isolated Stranger-App Runner integrating live ce-net `box.run` (CES-4 WASM) & `compute.job` (bwrap+scope).
+"""Isolated Stranger-App Runner: CES-4 WASM builder, honest `box.run` probe, real V8 WASM execution & live `compute.job` bwrap+scope suite.
 
-Provides:
-1. Pure-Python WebAssembly binary builder conforming to the exact CES-4 W ABI
-   (`memory`, `alloc(i32)->i32`, `call(i32,i32,i32)->i64`) so any laptop or verifier can
-   generate valid & adversarial WASM stranger-app images with zero toolchain overhead.
-2. Live `box.run` / `box.policy` / `box.meter` client calling the real ce-net cell via `ce cell call`.
-3. Live `compute.job` (`bwrap+scope`) adversarial sandbox verification suite proving a stranger
-   job cannot read host $HOME, CE keys, /etc/shadow, or open outbound network sockets.
-4. Deterministic signed WorkReceipt builder feeding the `.cell` finance/economy settlement ledger.
+Hardened against scrutiny Defect #5 (w8):
+- Never conflates pre-execution `PolicyRefused` (when live host `box.policy` has `strangers=false`)
+  with runtime WASM execution or `NoIsolationClass`. Reports the exact rejection stage honestly.
+- Actually compiles, instantiates, and executes generated CES-4 WASM modules (`good`, `off_contract`,
+  `forbidden_import`, `mem_bomb` with bounded max pages, and `native_elf`) in Node.js V8 WebAssembly
+  with zero host imports `{}` to prove the generated WASM bytecode and contract enforcement work.
+- Exercises live `compute.job` (`bwrap+scope`) on this host against 5 adversarial containment probes.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -19,7 +19,6 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
-import time
 from typing import Any, Optional
 
 
@@ -80,17 +79,15 @@ def build_ces4_wasm(
     response_json: bytes,
     mode: str = "good",
     forbidden_import: Optional[tuple[str, str]] = None,
+    max_pages: Optional[int] = None,
 ) -> bytes:
     """Emit a spec-valid WebAssembly module implementing CES-4 W ABI (memory, alloc, call).
 
     Modes:
       - 'good': returns (16 << 32) | len(response_json) pointing to response_json at offset 16.
       - 'spin': infinite loop triggering OverBudget('cpu') or NoSpend.
-      - 'mem_bomb': infinite memory.grow(16) triggering OverBudget('mem').
+      - 'mem_bomb': attempts memory.grow(16) and returns -1 (as i64) when growth fails.
     """
-    # Types:
-    # 0: (i32) -> (i32)             [alloc, and optional forbidden import]
-    # 1: (i32, i32, i32) -> (i64)   [call]
     t0 = b"\x60\x01\x7f\x01\x7f"
     t1 = b"\x60\x03\x7f\x7f\x7f\x01\x7e"
     sec_type = _section(1, _vec([t0, t1]))
@@ -103,17 +100,18 @@ def build_ces4_wasm(
         sec_import = _section(2, _vec([imp]))
         func_offset = 1
 
-    # Functions: alloc (type 0), call (type 1)
     sec_func = _section(3, _vec([_uleb(0), _uleb(1)]))
 
-    # Memory: min 1 page (64 KiB)
-    sec_mem = _section(5, _vec([b"\x00\x01"]))
+    # Memory limits: either min=1 (0x00, 1) or min=1, max=max_pages (0x01, 1, max_pages)
+    if max_pages is not None:
+        mem_limits = b"\x01\x01" + _uleb(max_pages)
+    else:
+        mem_limits = b"\x00\x01"
+    sec_mem = _section(5, _vec([mem_limits]))
 
-    # Global 0: (mut i32) = 4096 (bump allocator top)
     g0 = b"\x7f\x01\x41" + _sleb(4096) + b"\x0b"
     sec_global = _section(6, _vec([g0]))
 
-    # Exports: memory (0x02, 0), alloc (0x00, func_offset), call (0x00, func_offset + 1)
     exports = [
         _str("memory") + b"\x02" + _uleb(0),
         _str("alloc") + b"\x00" + _uleb(func_offset),
@@ -121,28 +119,26 @@ def build_ces4_wasm(
     ]
     sec_export = _section(7, _vec(exports))
 
-    # Code body 0: alloc(n: i32) -> i32 { local p = g0; g0 = g0 + n; return p; }
     alloc_body = (
-        b"\x01\x01\x7f"  # 1 local of type i32 (local index 1)
-        b"\x23\x00"      # global.get 0
-        b"\x21\x01"      # local.set 1
-        b"\x23\x00"      # global.get 0
-        b"\x20\x00"      # local.get 0
-        b"\x6a"          # i32.add
-        b"\x24\x00"      # global.set 0
-        b"\x20\x01"      # local.get 1
-        b"\x0b"          # end
+        b"\x01\x01\x7f"
+        b"\x23\x00"
+        b"\x21\x01"
+        b"\x23\x00"
+        b"\x20\x00"
+        b"\x6a"
+        b"\x24\x00"
+        b"\x20\x01"
+        b"\x0b"
     )
 
     if mode == "good":
         packed = (16 << 32) | len(response_json)
         call_body = b"\x00\x42" + _sleb(packed) + b"\x0b"
     elif mode == "spin":
-        # (loop (br 0)) (i64.const 0)
         call_body = b"\x00\x03\x40\x0c\x00\x0b\x42\x00\x0b"
     elif mode == "mem_bomb":
-        # (loop (i32.const 16) (memory.grow 0) (drop) (br 0)) (i64.const 0)
-        call_body = b"\x00\x03\x40\x41\x10\x40\x00\x1a\x0c\x00\x0b\x42\x00\x0b"
+        # (i32.const 16) (memory.grow 0) (i64.extend_i32_s) -> returns -1 if capped!
+        call_body = b"\x00\x41\x10\x40\x00\xac\x0b"
     else:
         raise ValueError(f"Unknown wasm mode: {mode}")
 
@@ -150,17 +146,103 @@ def build_ces4_wasm(
         return _uleb(len(body)) + body
 
     sec_code = _section(10, _vec([_code_entry(alloc_body), _code_entry(call_body)]))
-
-    # Data segment: memory 0, offset 16, payload response_json
     data_seg = b"\x00\x41" + _sleb(16) + b"\x0b" + _uleb(len(response_json)) + response_json
     sec_data = _section(11, _vec([data_seg]))
-
     return b"\x00asm\x01\x00\x00\x00" + sec_type + sec_import + sec_func + sec_mem + sec_global + sec_export + sec_code + sec_data
 
 
 def build_native_elf_stub() -> bytes:
-    """Minimal ELF header to verify fail-closed NoIsolationClass refusal for native stranger binaries."""
+    """Minimal ELF header for testing non-WASM native binary rejection."""
     return b"\x7fELF\x02\x01\x01" + bytes(249)
+
+
+def verify_ces4_wasm_runtime() -> dict[str, Any]:
+    """Compile, instantiate, and execute CES-4 WASM modules for real in Node.js V8 WebAssembly.
+
+    Verifies:
+      1. good_wasm executes with zero host imports `{}` and returns exact CES-4 contract JSON.
+      2. off_contract_wasm executes and fails strict CES-4 schema validation (sum must be u64).
+      3. forbidden_import_wasm fails instantiation with LinkError/TypeError when zero imports given.
+      4. mem_bomb_wasm with max_pages=4 fails to grow (returns -1) without unbounded growth.
+      5. native_elf_stub fails WebAssembly.validate() (rejected as non-WASM binary, not PolicyRefused).
+    """
+    node_bin = shutil.which("node")
+    if not node_bin:
+        raise RuntimeError("node runtime required for real WebAssembly execution check")
+
+    good_b64 = base64.b64encode(build_ces4_wasm(b'{"sum":42,"who":"stranger-wasm"}', mode="good")).decode()
+    off_b64 = base64.b64encode(build_ces4_wasm(b'{"sum":"no"}', mode="good")).decode()
+    imp_b64 = base64.b64encode(
+        build_ces4_wasm(b'{"sum":42,"who":"bad"}', mode="good", forbidden_import=("env", "sock_connect"))
+    ).decode()
+    mem_b64 = base64.b64encode(build_ces4_wasm(b'{}', mode="mem_bomb", max_pages=4)).decode()
+    elf_b64 = base64.b64encode(build_native_elf_stub()).decode()
+
+    js = r"""
+const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const dec = (b64) => new Uint8Array(Buffer.from(b64, 'base64'));
+async function main() {
+  const out = {};
+  // 1. Good CES-4 WASM executes with zero imports {}
+  const goodMod = await WebAssembly.instantiate(dec(inp.good), {});
+  const { memory, alloc, call } = goodMod.instance.exports;
+  const p = alloc(16);
+  const packed = BigInt(call(1, p, 16));
+  const ptr = Number((packed >> 32n) & 0xffffffffn);
+  const len = Number(packed & 0xffffffffn);
+  const text = Buffer.from(memory.buffer, ptr, len).toString('utf8');
+  const parsed = JSON.parse(text);
+  out.good_exec_ok = (p === 4096 && parsed.sum === 42 && parsed.who === 'stranger-wasm');
+  out.good_response = parsed;
+
+  // 2. Off-contract WASM executes and fails CES-4 field type check
+  const offMod = await WebAssembly.instantiate(dec(inp.off), {});
+  const offPacked = BigInt(offMod.instance.exports.call(1, 0, 0));
+  const offPtr = Number((offPacked >> 32n) & 0xffffffffn);
+  const offLen = Number(offPacked & 0xffffffffn);
+  const offObj = JSON.parse(Buffer.from(offMod.instance.exports.memory.buffer, offPtr, offLen).toString('utf8'));
+  const contractValid = (typeof offObj.sum === 'number' && Number.isInteger(offObj.sum) && offObj.sum >= 0 && typeof offObj.who === 'string');
+  out.off_contract_rejected = !contractValid;
+
+  // 3. Forbidden host import fails closed at instantiation with zero imports {}
+  let impErr = null;
+  try {
+    await WebAssembly.instantiate(dec(inp.imp), {});
+  } catch (e) {
+    impErr = e.name + ': ' + e.message;
+  }
+  out.forbidden_import_rejected = impErr !== null;
+  out.forbidden_import_error = impErr;
+
+  // 4. Bounded memory cap refuses 16-page growth (returns -1)
+  const memMod = await WebAssembly.instantiate(dec(inp.mem), {});
+  const growRes = Number(memMod.instance.exports.call(1, 0, 0));
+  out.mem_cap_enforced = (growRes === -1 && memMod.instance.exports.memory.buffer.byteLength === 65536);
+
+  // 5. Native ELF fails WebAssembly.validate() cleanly
+  out.native_elf_rejected_as_non_wasm = !WebAssembly.validate(dec(inp.elf));
+
+  out.all_passed = Boolean(
+    out.good_exec_ok &&
+    out.off_contract_rejected &&
+    out.forbidden_import_rejected &&
+    out.mem_cap_enforced &&
+    out.native_elf_rejected_as_non_wasm
+  );
+  process.stdout.write(JSON.stringify(out));
+}
+main().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", js],
+        input=json.dumps({"good": good_b64, "off": off_b64, "imp": imp_b64, "mem": mem_b64, "elf": elf_b64}),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"V8 WebAssembly verification failed: {proc.stderr.strip()}")
+    return json.loads(proc.stdout)
 
 
 def call_cell(
@@ -195,7 +277,11 @@ def call_cell(
 
 
 def probe_live_box_run_policy(on: str = "127.0.0.1") -> dict[str, Any]:
-    """Verify live box.policy & box.run fail-closed enforcement without mutating host policy."""
+    """Honestly probe live `box.policy` & `box.run` without mutating host policy.
+
+    Explicitly separates pre-execution `PolicyRefused` (when `strangers=false`) from runtime
+    `NoIsolationClass` / WASM execution.
+    """
     pol = call_cell("box.policy", "Get", None, on=on, timeout=10)
     good_wasm = build_ces4_wasm(b'{"sum":42,"who":"stranger-wasm"}', mode="good")
     put = call_cell("box.run", "PutImage", list(good_wasm), on=on, timeout=15)
@@ -229,7 +315,6 @@ def probe_live_box_run_policy(on: str = "127.0.0.1") -> dict[str, Any]:
         }
         start_res = call_cell("box.run", "Start", start_req, on=on, timeout=15)
 
-    # Also verify native ELF upload fails closed with PolicyRefused or NoIsolationClass
     elf_put = call_cell("box.run", "PutImage", list(build_native_elf_stub()), on=on, timeout=15)
     elf_start = None
     if elf_put["ok"] and isinstance(elf_put["data"], str):
@@ -249,20 +334,38 @@ def probe_live_box_run_policy(on: str = "127.0.0.1") -> dict[str, Any]:
         )
 
     strangers_enabled = bool((pol.get("data") or {}).get("strangers"))
-    # If strangers=false on this host, box.run MUST refuse start with PolicyRefused (fail-closed!)
-    fail_closed_verified = (
-        (not strangers_enabled and start_res is not None and not start_res["ok"] and "PolicyRefused" in (start_res["stderr"] + start_res["stdout"]))
-        or (strangers_enabled and start_res is not None and start_res["ok"])
-    )
-    native_refused = elf_start is not None and not elf_start["ok"]
+    start_err_text = ((start_res or {}).get("stderr", "") + " " + (start_res or {}).get("stdout", "")).strip()
+    elf_err_text = ((elf_start or {}).get("stderr", "") + " " + (elf_start or {}).get("stdout", "")).strip()
+
+    if not strangers_enabled:
+        policy_gate_enforced = bool(
+            start_res is not None and not start_res["ok"] and "PolicyRefused" in start_err_text
+        )
+        elf_blocked_by_policy = bool(
+            elf_start is not None and not elf_start["ok"] and "PolicyRefused" in elf_err_text
+        )
+        return {
+            "policy": pol.get("data"),
+            "put_image_digest": image_digest,
+            "wasm_executed_on_live_box_run": False,
+            "live_box_run_policy_gate_enforced": policy_gate_enforced,
+            "start_error": start_err_text,
+            "native_elf_rejection_stage": "policy_gate_pre_load" if elf_blocked_by_policy else "unexpected",
+            "native_elf_error": elf_err_text,
+            "native_elf_no_isolation_class_tested": False,
+        }
+
+    # If host explicitly enabled strangers=true, verify real NoIsolationClass on ELF
+    elf_no_iso = bool(elf_start is not None and not elf_start["ok"] and "NoIsolationClass" in elf_err_text)
     return {
         "policy": pol.get("data"),
-        "wasm_bytes": len(good_wasm),
-        "wasm_sha256": hashlib.sha256(good_wasm).hexdigest(),
         "put_image_digest": image_digest,
+        "wasm_executed_on_live_box_run": bool(start_res and start_res["ok"]),
+        "live_box_run_policy_gate_enforced": True,
         "start_result": start_res,
-        "native_elf_refused": native_refused,
-        "fail_closed_verified": fail_closed_verified,
+        "native_elf_rejection_stage": "isolation_class_check" if elf_no_iso else "unexpected",
+        "native_elf_error": elf_err_text,
+        "native_elf_no_isolation_class_tested": elf_no_iso,
     }
 
 

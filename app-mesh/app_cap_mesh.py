@@ -1,18 +1,23 @@
 """App-level CE-Net Capability Mesh ("Tailscale for Individual Applications").
 
-Unlike device-level VPNs where any process on host A can reach host B, every application
-on every Defab laptop gets its own Ed25519 identity and a narrow, attenuated `ce-iam`
-capability chain binding:
-  - exact app ops (--action <api>:<op>)
-  - exact target laptop (--resource <64-hex-node-id>)
-  - exact door port (--allowed-port 7700)
-  - resource ceilings (--max-cpu, --max-mem-mb, --max-credits)
-  - short TTL (--expires-in) and unique revocation nonce (--nonce)
-  - bound Proof-of-Possession (ce-iam sign + ce-iam verify --pop-bound --fail-closed)
+Hardened against scrutiny defects (w8):
+- Cryptographic full-chain ancestry revocation: decodes EVERY link (issuer, nonce) directly
+  from the signed capability token via `ce-iam policy inspect --json <token>` — NEVER trusts
+  caller-supplied dict keys (immune to stripped dicts and arbitrary N-level attenuation).
+- Strictly fail-closed `ce-iam verify`: requires `returncode == 0` AND JSON `authorized is True`.
+  Uses `--fail-closed` on-chain revocation checks by default unless an explicit offline-local
+  mode is requested (which still enforces the persisted local revocation store across all links).
+- Durable, locked state: `AppMeshBroker` persists revocations (`revocations.json`) and its
+  SHA-256 hash-chained audit log (`audit.jsonl`) to `state_dir` under `RLock` + `fcntl.flock`,
+  reloading and verifying integrity on startup.
+- Real Ed25519 signing/verification directly bound to `ce-iam`'s `identity/node.key` (whose raw
+  public key equals the 64-hex `node_id`).
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -21,11 +26,20 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional, Union
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-HEX_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{80,24000}$")
+HEX128_RE = re.compile(r"^[0-9a-f]{128}$")
+HEX_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{80,32000}$")
 
 
 def find_ce_iam() -> str:
@@ -39,8 +53,95 @@ def find_ce_iam() -> str:
     raise FileNotFoundError("ce-iam binary not found")
 
 
+def atomic_write_json(path: Path, obj: Any, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    raw = json.dumps(obj, sort_keys=True, indent=2).encode("utf-8")
+    with tmp.open("xb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.chmod(mode)
+    tmp.replace(path)
+
+
+def parse_verify_json(returncode: int, stdout: str) -> tuple[bool, Any]:
+    """Strictly fail-closed parser for `ce-iam verify --json` output.
+
+    Real `ce-iam verify --json` emits `{"authorized": true}` or `{"authorized": false}`.
+    Returns True ONLY when returncode == 0 AND parsed JSON has `authorized is True`.
+    """
+    if returncode != 0:
+        try:
+            return False, json.loads(stdout) if stdout.strip() else stdout.strip()
+        except ValueError:
+            return False, stdout.strip()
+    if not stdout.strip():
+        return False, "empty_verify_output"
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        return False, "invalid_verify_json"
+    if not isinstance(payload, dict):
+        return False, "non_object_verify_json"
+    authorized = payload.get("authorized") is True
+    return authorized, payload
+
+
+def inspect_token_links(token: str, ce_iam: Optional[str] = None) -> list[dict[str, Any]]:
+    """Decode all links directly from the signed capability token (never trust caller dicts)."""
+    if not isinstance(token, str) or not HEX_TOKEN_RE.fullmatch(token):
+        raise ValueError("Invalid capability token format")
+    binary = ce_iam or find_ce_iam()
+    proc = subprocess.run(
+        [binary, "policy", "inspect", "--json", token],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"Failed to decode capability token: {proc.stderr.strip()}")
+    parsed = json.loads(proc.stdout)
+    links = parsed.get("links")
+    if not isinstance(links, list) or not links:
+        raise ValueError("Capability token contains no links")
+    out: list[dict[str, Any]] = []
+    for link in links:
+        issuer = link.get("issuer")
+        nonce = link.get("nonce")
+        if not isinstance(issuer, str) or not HEX64_RE.fullmatch(issuer):
+            raise ValueError("Malformed link issuer in token")
+        if type(nonce) is not int or nonce < 0:
+            raise ValueError("Malformed link nonce in token")
+        out.append(
+            {
+                "issuer": issuer,
+                "audience": link.get("audience"),
+                "nonce": nonce,
+                "not_after": link.get("not_after"),
+                "abilities": link.get("abilities", []),
+                "resource": link.get("resource"),
+            }
+        )
+    return out
+
+
+def verify_ed25519_sig(node_id_hex: str, message: bytes, sig_hex: str) -> bool:
+    """Verify a real Ed25519 signature against a 64-hex `ce-iam` node_id (raw public key)."""
+    if not isinstance(node_id_hex, str) or not HEX64_RE.fullmatch(node_id_hex):
+        return False
+    if not isinstance(sig_hex, str) or not HEX128_RE.fullmatch(sig_hex):
+        return False
+    try:
+        pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(node_id_hex))
+        pub.verify(bytes.fromhex(sig_hex), message)
+        return True
+    except (ValueError, InvalidSignature):
+        return False
+
+
 class AppIdentity:
-    """Isolated Ed25519 identity for a single application or laptop worker."""
+    """Isolated Ed25519 identity for a single application, laptop worker, or cell service."""
 
     def __init__(self, name: str, data_dir: Path, ce_iam: Optional[str] = None) -> None:
         self.name = name
@@ -48,6 +149,7 @@ class AppIdentity:
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.ce_iam = ce_iam or find_ce_iam()
         self.node_id = self._whoami()
+        self._verify_key_binding()
 
     def _run(self, *args: str, timeout: int = 15) -> str:
         out = subprocess.check_output(
@@ -62,6 +164,22 @@ class AppIdentity:
         if not HEX64_RE.fullmatch(node):
             raise ValueError(f"Invalid node_id from ce-iam for {self.name}: {node!r}")
         return node
+
+    def _private_key(self) -> Ed25519PrivateKey:
+        key_path = self.data_dir / "identity/node.key"
+        seed = key_path.read_bytes()
+        if len(seed) != 32:
+            raise ValueError(f"Expected 32-byte Ed25519 seed in {key_path}")
+        return Ed25519PrivateKey.from_private_bytes(seed)
+
+    def _verify_key_binding(self) -> None:
+        pub_hex = self._private_key().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        if pub_hex != self.node_id:
+            raise ValueError("Ed25519 node.key public key does not match ce-iam whoami")
+
+    def sign_ed25519(self, message: bytes) -> str:
+        """Sign arbitrary bytes directly with this identity's Ed25519 private key."""
+        return self._private_key().sign(message).hex()
 
     def mint_app_grant(
         self,
@@ -166,13 +284,32 @@ class AppIdentity:
         action: str,
         on_node: Optional[str] = None,
         pop: Optional[dict[str, str]] = None,
-        revoked_nonces: Optional[set[int]] = None,
-        grant_nonce: Optional[int] = None,
-        check_onchain_revocation: bool = False,
+        revoked_entries: Optional[set[tuple[str, int]]] = None,
+        allow_offline_local_revocation: bool = False,
     ) -> dict[str, Any]:
-        """Fail-closed capability verification (chain + action + node + PoP + local/mesh revocation)."""
-        if revoked_nonces is not None and grant_nonce is not None and grant_nonce in revoked_nonces:
-            return {"allowed": False, "reason": f"revoked_nonce:{grant_nonce}"}
+        """Fail-closed capability verification across the ENTIRE cryptographic token chain.
+
+        1. Decodes ALL links from the signed token (`ce-iam policy inspect --json`) — never
+           trusting caller-supplied metadata — and rejects immediately if ANY ancestor
+           `(issuer, nonce)` appears in `revoked_entries`.
+        2. Calls `ce-iam verify --json` (with `--fail-closed` unless `allow_offline_local_revocation`
+           is explicitly True) and requires `returncode == 0` AND `authorized is True`.
+        """
+        try:
+            links = inspect_token_links(token, ce_iam=self.ce_iam)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            return {"allowed": False, "returncode": 1, "reason": f"invalid_token:{exc}"}
+
+        if revoked_entries:
+            for depth_idx, link in enumerate(links):
+                pair = (link["issuer"], link["nonce"])
+                if pair in revoked_entries:
+                    return {
+                        "allowed": False,
+                        "returncode": 1,
+                        "reason": f"revoked_ancestor:depth={depth_idx}:issuer={pair[0][:12]}:nonce={pair[1]}",
+                    }
+
         target = on_node or self.node_id
         cmd = [
             self.ce_iam,
@@ -184,7 +321,7 @@ class AppIdentity:
             "--on-node", target,
             "--json",
         ]
-        if not check_onchain_revocation:
+        if allow_offline_local_revocation:
             cmd.append("--no-revocation-check")
         else:
             cmd.append("--fail-closed")
@@ -198,24 +335,20 @@ class AppIdentity:
                 "--pop-body-sha256", pop["body_sha256"],
             ])
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        try:
-            payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
-        except ValueError:
-            payload = {}
-        allowed = proc.returncode == 0 and payload.get("allowed", payload.get("ok", True)) is not False
-        if proc.returncode != 0:
-            allowed = False
+        allowed, detail = parse_verify_json(proc.returncode, proc.stdout)
+        if not allowed and not detail and proc.stderr.strip():
+            detail = proc.stderr.strip()
         return {
             "allowed": allowed,
             "returncode": proc.returncode,
-            "detail": payload if payload else (proc.stderr.strip() or proc.stdout.strip()),
+            "chain_depth": len(links),
+            "detail": detail,
         }
 
 
 class AppMeshBroker:
-    """Manages per-app capability policies, attenuation, revocation, and hash-chained audit logs."""
+    """Durable, locked per-app capability broker with full-chain cryptographic revocation."""
 
-    # Standard least-privilege capability profiles for Defab 50-laptop apps
     APP_PROFILES: dict[str, dict[str, Any]] = {
         "defab.llm": {
             "actions": ["tunnel", "defab.llm:infer", "machine.stats:read"],
@@ -247,12 +380,74 @@ class AppMeshBroker:
         },
     }
 
-    def __init__(self, controller: AppIdentity) -> None:
+    def __init__(
+        self,
+        controller: AppIdentity,
+        state_dir: Optional[Path] = None,
+        allow_offline_local_revocation: bool = False,
+    ) -> None:
         self.controller = controller
-        self.revoked_nonces: set[int] = set()
-        self.grants_by_nonce: dict[int, dict[str, Any]] = {}
+        self.state_dir = Path(state_dir) if state_dir is not None else (controller.data_dir / "app-mesh-state")
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.allow_offline_local_revocation = allow_offline_local_revocation
+        self._lock = threading.RLock()
+        self._revocations_path = self.state_dir / "revocations.json"
+        self._audit_path = self.state_dir / "audit.jsonl"
+        self._lock_path = self.state_dir / ".broker.lock"
+        self.revoked_entries: set[tuple[str, int]] = set()
         self.audit_chain: list[dict[str, Any]] = []
         self._head_hash = "0" * 64
+        self._load_state()
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with self._lock:
+            self._lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with self._lock_path.open("a+") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+    def _load_state(self) -> None:
+        with self._locked():
+            if self._revocations_path.is_file():
+                raw = json.loads(self._revocations_path.read_text(encoding="utf-8"))
+                if not isinstance(raw, list):
+                    raise ValueError("Corrupted revocations.json: expected list")
+                loaded: set[tuple[str, int]] = set()
+                for item in raw:
+                    issuer = item.get("issuer")
+                    nonce = item.get("nonce")
+                    if not isinstance(issuer, str) or not HEX64_RE.fullmatch(issuer) or type(nonce) is not int:
+                        raise ValueError("Corrupted revocation entry")
+                    loaded.add((issuer, nonce))
+                self.revoked_entries = loaded
+
+            if self._audit_path.is_file():
+                rows: list[dict[str, Any]] = []
+                for line in self._audit_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    rows.append(json.loads(line))
+                prev = "0" * 64
+                for idx, row in enumerate(rows, start=1):
+                    if row.get("seq") != idx or row.get("prev") != prev:
+                        raise ValueError(f"Corrupted audit chain at seq {idx}")
+                    check = {k: v for k, v in row.items() if k != "hash"}
+                    digest = hashlib.sha256(
+                        json.dumps(check, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
+                    if digest != row.get("hash"):
+                        raise ValueError(f"Tampered audit row at seq {idx}")
+                    prev = digest
+                self.audit_chain = rows
+                self._head_hash = prev
+
+    def _persist_revocations(self) -> None:
+        items = [{"issuer": i, "nonce": n} for (i, n) in sorted(self.revoked_entries)]
+        atomic_write_json(self._revocations_path, items)
 
     def _append_audit(self, kind: str, record: dict[str, Any]) -> dict[str, Any]:
         entry = {
@@ -267,6 +462,10 @@ class AppMeshBroker:
         entry["hash"] = digest
         self._head_hash = digest
         self.audit_chain.append(entry)
+        with self._audit_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         return entry
 
     def issue_profile_grant(
@@ -280,7 +479,6 @@ class AppMeshBroker:
             raise ValueError(f"Unknown app profile: {app_profile}")
         prof = self.APP_PROFILES[app_profile]
         actions = list(prof["actions"]) + (list(extra_actions) if extra_actions else [])
-        # Target laptop mints the capability scoped exclusively to its own resource node_id
         grant = target_laptop.mint_app_grant(
             audience_node_id=app_identity.node_id,
             actions=actions,
@@ -293,19 +491,20 @@ class AppMeshBroker:
         )
         grant["profile"] = app_profile
         grant["app_name"] = app_identity.name
-        self.grants_by_nonce[grant["nonce"]] = grant
-        self._append_audit(
-            "grant",
-            {
-                "profile": app_profile,
-                "app": app_identity.name,
-                "audience": app_identity.node_id,
-                "resource": target_laptop.node_id,
-                "actions": actions,
-                "nonce": grant["nonce"],
-                "token_sha256": grant["token_sha256"],
-            },
-        )
+        with self._locked():
+            self._append_audit(
+                "grant",
+                {
+                    "profile": app_profile,
+                    "app": app_identity.name,
+                    "issuer": target_laptop.node_id,
+                    "audience": app_identity.node_id,
+                    "resource": target_laptop.node_id,
+                    "actions": actions,
+                    "nonce": grant["nonce"],
+                    "token_sha256": grant["token_sha256"],
+                },
+            )
         return grant
 
     def attenuate_grant(
@@ -335,67 +534,93 @@ class AppMeshBroker:
             parent_token=parent_grant["token"],
         )
         grant["profile"] = parent_grant.get("profile", "attenuated") + ":attenuated"
-        grant["parent_nonce"] = parent_grant["nonce"]
-        self.grants_by_nonce[grant["nonce"]] = grant
-        self._append_audit(
-            "attenuate",
-            {
-                "parent_nonce": parent_grant["nonce"],
-                "nonce": grant["nonce"],
-                "audience": sub_app.node_id,
-                "actions": narrowed_actions,
-            },
-        )
+        with self._locked():
+            self._append_audit(
+                "attenuate",
+                {
+                    "issuer": holder.node_id,
+                    "nonce": grant["nonce"],
+                    "audience": sub_app.node_id,
+                    "actions": narrowed_actions,
+                },
+            )
         return grant
 
-    def revoke(self, nonce: int, reason: str = "operator-revoke") -> None:
-        self.revoked_nonces.add(nonce)
-        self._append_audit("revoke", {"nonce": nonce, "reason": reason})
+    def revoke(self, issuer_node_id: str, nonce: int, reason: str = "operator-revoke") -> None:
+        """Persist revocation of `(issuer_node_id, nonce)`. Kills any chain descending from it."""
+        if not HEX64_RE.fullmatch(issuer_node_id):
+            raise ValueError("issuer_node_id must be 64-hex")
+        if type(nonce) is not int or nonce < 0:
+            raise ValueError("nonce must be non-negative int")
+        with self._locked():
+            self.revoked_entries.add((issuer_node_id, nonce))
+            self._persist_revocations()
+            self._append_audit(
+                "revoke",
+                {"issuer": issuer_node_id, "nonce": nonce, "reason": reason},
+            )
+
+    def revoke_grant(self, grant: Union[str, dict[str, Any]], reason: str = "operator-revoke") -> None:
+        """Revoke the leaf `(issuer, nonce)` decoded cryptographically from a token or grant dict."""
+        token = grant if isinstance(grant, str) else grant.get("token", "")
+        links = inspect_token_links(token, ce_iam=self.controller.ce_iam)
+        leaf = links[-1]
+        self.revoke(leaf["issuer"], leaf["nonce"], reason=reason)
 
     def authorize_call(
         self,
         target_laptop: AppIdentity,
         caller_app: AppIdentity,
-        grant: dict[str, Any],
+        grant_or_token: Union[str, dict[str, Any]],
         action: str,
         body: bytes = b"",
         require_pop: bool = True,
     ) -> dict[str, Any]:
-        """Fail-closed per-app authorization check with optional bound PoP."""
-        # Check both leaf nonce and parent nonce if attenuated
-        for n in (grant.get("nonce"), grant.get("parent_nonce")):
-            if n is not None and n in self.revoked_nonces:
-                res = {"allowed": False, "reason": f"revoked_nonce:{n}"}
-                self._append_audit("deny", {"action": action, "caller": caller_app.node_id, "reason": res["reason"]})
-                return res
+        """Fail-closed per-app authorization using ONLY the signed token string + bound PoP."""
+        token = grant_or_token if isinstance(grant_or_token, str) else grant_or_token.get("token", "")
+        if not isinstance(token, str) or not token:
+            return {"allowed": False, "reason": "missing_token"}
+
         pop = None
         if require_pop:
             pop = caller_app.sign_pop(action=action, target_node_id=target_laptop.node_id, body=body)
+
+        with self._locked():
+            revoked_snapshot = set(self.revoked_entries)
+
         res = target_laptop.verify_grant(
-            token=grant["token"],
+            token=token,
             requester_node_id=caller_app.node_id,
             action=action,
             on_node=target_laptop.node_id,
             pop=pop,
-            revoked_nonces=self.revoked_nonces,
-            grant_nonce=grant.get("nonce"),
+            revoked_entries=revoked_snapshot,
+            allow_offline_local_revocation=self.allow_offline_local_revocation,
         )
-        self._append_audit(
-            "admit" if res["allowed"] else "deny",
-            {"action": action, "caller": caller_app.node_id, "resource": target_laptop.node_id, "allowed": res["allowed"]},
-        )
+        with self._locked():
+            self._append_audit(
+                "admit" if res["allowed"] else "deny",
+                {
+                    "action": action,
+                    "caller": caller_app.node_id,
+                    "resource": target_laptop.node_id,
+                    "allowed": res["allowed"],
+                    "reason": res.get("reason", ""),
+                },
+            )
         return res
 
     def verify_audit_chain(self) -> tuple[bool, int]:
-        prev = "0" * 64
-        for idx, row in enumerate(self.audit_chain, start=1):
-            if row["seq"] != idx or row["prev"] != prev:
-                return False, idx
-            check = {k: v for k, v in row.items() if k != "hash"}
-            digest = hashlib.sha256(
-                json.dumps(check, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            ).hexdigest()
-            if digest != row["hash"]:
-                return False, idx
-            prev = digest
-        return True, len(self.audit_chain)
+        with self._locked():
+            prev = "0" * 64
+            for idx, row in enumerate(self.audit_chain, start=1):
+                if row["seq"] != idx or row["prev"] != prev:
+                    return False, idx
+                check = {k: v for k, v in row.items() if k != "hash"}
+                digest = hashlib.sha256(
+                    json.dumps(check, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                if digest != row["hash"]:
+                    return False, idx
+                prev = digest
+            return True, len(self.audit_chain)

@@ -249,6 +249,111 @@ class TestBuild13Resilience(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_signed_clock_proof(valid, "abcd" * 8, pem_p, rtt_seconds=6.1)
 
+    def test_clock_hostname_url_falls_back_to_mesh_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            key_p, pem_p, cfg_p = td_p / "office.key", td_p / "office.pem", td_p / "office.json"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-keyout", str(key_p), "-out", str(pem_p),
+                    "-days", "30", "-nodes", "-subj", "/CN=defab-office-hostname",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            controller_id = "0e95015b2d034b3c973e1fe22e2e811067c409daa24e01ac8d9eadb1543ed493"
+            # Hostname URL previously crashed ipaddress.IPv4Address(url.hostname) with AddressValueError!
+            cfg_p.write_text(json.dumps({"controller": controller_id, "receiver": "http://office.local:18639/defab"}))
+            now_epoch = int(time.time())
+
+            def fake_mesh(to: str, topic: str, payload: bytes) -> bytes:
+                nonce = json.loads(payload)["nonce"]
+                msg = f"defab-clock-v1:{nonce}:{now_epoch}".encode("ascii")
+                sig = subprocess.run(
+                    ["openssl", "dgst", "-sha256", "-sign", str(key_p)],
+                    input=msg, check=True, capture_output=True,
+                ).stdout
+                return json.dumps({"nonce": nonce, "seconds": now_epoch, "signature": base64.b64encode(sig).decode()}).encode()
+
+            secs, source = fetch_clock_with_mesh_fallback(cfg_p, pem_p, mesh_requester=fake_mesh)
+            self.assertEqual(secs, now_epoch)
+            self.assertEqual(source, "office-ce-mesh")
+
+    def test_clock_lan_http_branch_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            key_p, pem_p, cfg_p = td_p / "office.key", td_p / "office.pem", td_p / "office.json"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-keyout", str(key_p), "-out", str(pem_p),
+                    "-days", "30", "-nodes", "-subj", "/CN=defab-office-lan",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            now_epoch = int(time.time())
+
+            class ClockHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args) -> None:
+                    return
+
+                def do_GET(self) -> None:
+                    if self.path.startswith("/clock/"):
+                        nonce = self.path.split("/clock/", 1)[1]
+                        msg = f"defab-clock-v1:{nonce}:{now_epoch}".encode("ascii")
+                        sig = subprocess.run(
+                            ["openssl", "dgst", "-sha256", "-sign", str(key_p)],
+                            input=msg, check=True, capture_output=True,
+                        ).stdout
+                        body = json.dumps({"nonce": nonce, "seconds": now_epoch, "signature": base64.b64encode(sig).decode()}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+            srv = socketserver.TCPServer(("127.0.0.1", 0), ClockHandler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                controller_id = "0e95015b2d034b3c973e1fe22e2e811067c409daa24e01ac8d9eadb1543ed493"
+                cfg_p.write_text(json.dumps({"controller": controller_id, "receiver": f"http://127.0.0.1:{port}/defab"}))
+                # mesh_requester=None proves LAN HTTP branch itself succeeded without fallback!
+                secs, source = fetch_clock_with_mesh_fallback(
+                    cfg_p, pem_p, mesh_requester=None, allow_loopback_for_test=True
+                )
+                self.assertEqual(secs, now_epoch)
+                self.assertEqual(source, "office-lan")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_async_model_monitor_timeout_boundary_never_clobbers_completed_result(self) -> None:
+        state = _FakeLlamaState(fail_503_count=0, completion_delay_s=0.01)
+        srv, port = _start_fake_llama(state)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                rpath = Path(td) / "compute-result.json"
+                base = {"boot": "race-boot", "node": "c" * 64, "build": "defab-13", "job": {"ok": True}}
+                for _ in range(15):
+                    mon = AsyncModelMonitor(result_path=rpath, port=port, health_wait_s=5.0, inference_timeout_s=5.0)
+                    # Repeatedly hammer quick_wait_s=0.01 right at completion boundary!
+                    mon.start(base, quick_wait_s=0.01)
+                    mon.join(timeout=5.0)
+                    final = json.loads(rpath.read_text())
+                    self.assertNotIn("model_error", final, f"TOCTOU clobbered completed result: {final}")
+                    self.assertEqual(final["usage"]["completion_tokens"], 9)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

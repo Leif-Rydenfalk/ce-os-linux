@@ -228,16 +228,18 @@ class AsyncModelMonitor:
         t = threading.Thread(target=worker, name="defab-model-probe", daemon=True)
         self._thread = t
         t.start()
-        if done.wait(quick_wait_s):
-            with self._lock:
-                assert self._latest is not None
+        done.wait(quick_wait_s)
+        with self._lock:
+            if self._latest is not None:
                 merged = dict(base_report)
+                if "model_error" not in self._latest:
+                    merged.pop("model_error", None)
                 merged.update(self._latest)
                 return merged
-        pending = dict(base_report)
-        pending["model_error"] = "Model warming up in background"
-        atomic_write(self.result_path, json.dumps(pending, sort_keys=True).encode("utf-8"))
-        return pending
+            pending = dict(base_report)
+            pending["model_error"] = "Model warming up in background"
+            atomic_write(self.result_path, json.dumps(pending, sort_keys=True).encode("utf-8"))
+            return pending
 
     def _merge_into_file(self, base_report: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
         current = dict(base_report)
@@ -364,6 +366,7 @@ def fetch_clock_with_mesh_fallback(
     office_pem_path: Path,
     mesh_requester: Optional[Callable[[str, str, bytes], bytes]] = None,
     openssl_bin: str = "/usr/bin/openssl",
+    allow_loopback_for_test: bool = False,
 ) -> tuple[int, str]:
     """Try LAN office HTTP clock first; fall back to authenticated CE-Net mesh clock."""
     cfg = json.loads(office_json_path.read_text())
@@ -374,15 +377,18 @@ def fetch_clock_with_mesh_fallback(
 
     # 1. Local LAN office HTTP clock (:18639/clock/<nonce>)
     url = urllib.parse.urlsplit(receiver)
-    host = ipaddress.IPv4Address(url.hostname)
-    if (
-        url.scheme == "http"
-        and url.port == 18639
-        and url.path == "/defab"
-        and host.is_private
-        and not host.is_link_local
-        and not host.is_loopback
-    ):
+    try:
+        host: Optional[ipaddress.IPv4Address] = ipaddress.IPv4Address(url.hostname)
+    except (ValueError, TypeError):
+        host = None
+
+    lan_host_ok = host is not None and (
+        (host.is_private and not host.is_link_local and not host.is_loopback)
+        or (allow_loopback_for_test and host.is_loopback)
+    )
+    lan_port_ok = url.port == 18639 or (allow_loopback_for_test and url.port is not None and url.port > 0)
+    if url.scheme == "http" and lan_port_ok and url.path == "/defab" and lan_host_ok:
+        assert host is not None
         nonce = secrets.token_hex(16)
         t0 = time.monotonic()
         conn = http.client.HTTPConnection(str(host), url.port, timeout=4)
