@@ -1,10 +1,10 @@
 # ce-os Nairobi: Civilization-Scale Open-Source OS, Container-to-Community Laptop Pipeline & Distributed Economy Plan
 
-> **Mission:** Turn steady shipping containers of US corporate off-lease laptops (sourced by Daniel from America → Mombasa → Nairobi) into an open-source, offline-first **Distributed AI Operating System (`ce-os`)** pre-loaded with local LLMs, autonomous agents, civic transparency ledgers, schools/education, and every marketplace people need to earn, trade, move, and build together.
+> **Mission:** Turn steady shipping containers of US corporate off-lease laptops (sourced via our US ITAD supply partners → Mombasa → Nairobi) into an open-source, offline-first **Distributed AI Operating System (`ce-os`)** pre-loaded with local LLMs, autonomous agents, civic transparency ledgers, schools/education, and every marketplace people need to earn, trade, move, and build together.
 
 ---
 
-## 1. Daniel's US → Mombasa → Nairobi Container Pipeline
+## 1. US → Mombasa → Nairobi Container Pipeline
 
 ### Container Unit Economics (20ft Dry Container)
 | Metric | Value | Notes |
@@ -52,7 +52,7 @@ Every `ce-os` laptop boots directly into a **Distributed Operating System & Econ
 
 - **Day 1 (TODAY):** Build `ce-os-linux` (Distributed `ce-os` Desktop UI + Unified Multi-Vertical Marketplace + Offline AI Agent + School Hub + Anti-Corruption Civic Ledger + `ce-triage` + Zero-Touch Disk Installer + Bootable x86_64 ISO) and **boot-test & benchmark on QEMU emulating an old US laptop (2-core Haswell, 4GB RAM, 16GB disk)**.
 - **Weeks 1–2:** Scrub & open-source `ce-mount`, `robot-disassembly`, `arm-learn-oneshot`, `alice-mesh-migrate`, and `ce-os-linux` on GitHub. Launch live demo & Nairobi waitlist.
-- **Weeks 3–4:** Daniel locks first US corporate off-lease lot (50–100 pilot ThinkPad/Dell units → then first full 1,500-unit 20ft container). Host **Nairobi Open-Source & Offline-AI Hackathon #1** with Moringa / iHub / UoN / JKUAT / Strathmore.
+- **Weeks 3–4:** Lock first US corporate off-lease lot (50–100 pilot ThinkPad/Dell units → then first full 1,500-unit 20ft container). Host **Nairobi Open-Source & Offline-AI Hackathon #1** with Moringa / iHub / UoN / JKUAT / Strathmore.
 - **Months 2–3:** Stand up **Nairobi Micro-Factory Cell #1** (6 stations + 24-port PXE flasher + `ce-parts-graph` + WEEE Centre e-waste partnership) shipping 150–300 laptops/month.
 - **Months 4–6:** Deploy **Station 2 Robotic Unscrewing (`robot-disassembly`)** trained on Nairobi bench video; scale M-Pesa Lipa-Mdogo-Mdogo student financing; launch 5 partner micro-factories across Nairobi, Mombasa, and Kisumu.
 - **Months 6–12:** 1,000+ AI laptops/month → 10,000+ distributed `ce-os` nodes across Kenyan schools, creators, drivers, merchants, and civic transparency monitors!
