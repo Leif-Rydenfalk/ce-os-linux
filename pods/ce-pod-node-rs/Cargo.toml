@@ -1,0 +1,11 @@
+[package]
+name = "ce-pod-node"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Rust engine for ce-os 100->10,000 Laptop Solar Micro-Datacenter Pods: INT8 Pipeline Activation Compressor, ALICE DiLoCo Byzantine Poison-Gate & Hardware/Battery Telemetry"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
