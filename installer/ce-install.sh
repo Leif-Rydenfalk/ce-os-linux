@@ -83,22 +83,47 @@ if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" =
   fi
 
   MOUNTED_DEV=0
+  cleanup_mount() {
+    if [ "${MOUNTED_DEV:-0}" -eq 1 ] && [ -n "${TARGET_ROOT:-}" ]; then
+      sync || true
+      umount "$TARGET_ROOT" 2>/dev/null || true
+      MOUNTED_DEV=0
+    fi
+  }
+  trap cleanup_mount EXIT INT TERM
+
   if [ -n "$TARGET_DEV" ]; then
     if [ ! -b "$TARGET_DEV" ]; then
       echo "[ce-install | neon] ERROR: block device $TARGET_DEV not found" >&2
       exit 1
     fi
-    printf "o\nn\np\n1\n\n\na\nw\n" | fdisk "$TARGET_DEV" >/dev/null 2>&1 || true
-    sleep 1
+    if ! printf "o\nn\np\n1\n\n\na\nw\n" | fdisk "$TARGET_DEV" >/dev/null 2>&1; then
+      echo "[ce-install | neon] ERROR: fdisk failed on $TARGET_DEV (refusing unbootable disk)" >&2
+      exit 1
+    fi
+    command -v partprobe >/dev/null 2>&1 && partprobe "$TARGET_DEV" >/dev/null 2>&1 || true
+    command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=15 >/dev/null 2>&1 || sleep 1
     PART="${TARGET_DEV}1"
     [ -b "${TARGET_DEV}p1" ] && PART="${TARGET_DEV}p1"
-    mkfs.ext4 -F -O ^64bit,^metadata_csum -E lazy_itable_init=1,lazy_journal_init=1 -L CE_OS_ROOT "$PART" >/dev/null 2>&1
+    if [ ! -b "$PART" ]; then
+      echo "[ce-install | neon] ERROR: partition $PART did not appear after fdisk/partprobe" >&2
+      exit 1
+    fi
+    # Keep ext4 metadata_csum enabled for dying-HDD data integrity!
+    mkfs.ext4 -F -O metadata_csum -E lazy_itable_init=1,lazy_journal_init=1 -L CE_OS_ROOT "$PART" >/dev/null 2>&1
     TARGET_ROOT="/mnt/ceos-fast"
     mkdir -p "$TARGET_ROOT"
     mount "$PART" "$TARGET_ROOT"
     MOUNTED_DEV=1
   else
     mkdir -p "$TARGET_ROOT"
+  fi
+
+  # Pre-flight free space guard (require >= 2000 MiB free before unpacking Core Minimal SquashFS)
+  AVAIL_MB=$(df -Pm "$TARGET_ROOT" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
+  if [ "${AVAIL_MB:-0}" -lt 2000 ]; then
+    echo "[ce-install | neon] ERROR: insufficient free space on $TARGET_ROOT (${AVAIL_MB:-0} MiB < 2000 MiB required)" >&2
+    exit 1
   fi
 
   echo "[ce-install | neon] Unpacking Core Minimal ce-os SquashFS ($((SQFS_BYTES / 1048576)) MiB) -> $TARGET_ROOT ..."
@@ -177,10 +202,16 @@ menuentry "ce-os 2026.12 (ce-net core minimal)" {
 }
 GRUBEOF
 
+    BOOTLOADER_OK=0
     if command -v grub-install >/dev/null 2>&1; then
-      grub-install --root-directory="$TARGET_ROOT" "$TARGET_DEV" >/dev/null 2>&1 || true
+      if grub-install --root-directory="$TARGET_ROOT" "$TARGET_DEV" >/dev/null 2>&1; then
+        BOOTLOADER_OK=1
+        echo "[ce-install | neon] Bootloader installed cleanly via grub-install ($TARGET_DEV)"
+      else
+        echo "[ce-install | neon] WARN: grub-install failed on $TARGET_DEV; trying extlinux fallback" >&2
+      fi
     fi
-    if command -v extlinux >/dev/null 2>&1; then
+    if [ "$BOOTLOADER_OK" -eq 0 ] && command -v extlinux >/dev/null 2>&1; then
       mkdir -p "$TARGET_ROOT/boot/extlinux"
       cat > "$TARGET_ROOT/boot/extlinux/extlinux.conf" <<EXTEOF
 DEFAULT ceos
@@ -191,10 +222,17 @@ LABEL ceos
   INITRD /boot/initrd.img
   APPEND root=${ROOT_SPEC} rw quiet
 EXTEOF
-      extlinux --install "$TARGET_ROOT/boot/extlinux" >/dev/null 2>&1 || true
-      if [ -f /usr/share/syslinux/mbr.bin ]; then
-        dd if=/usr/share/syslinux/mbr.bin of="$TARGET_DEV" bs=440 count=1 conv=notrunc 2>/dev/null || true
+      if extlinux --install "$TARGET_ROOT/boot/extlinux" >/dev/null 2>&1; then
+        if [ -f /usr/share/syslinux/mbr.bin ]; then
+          dd if=/usr/share/syslinux/mbr.bin of="$TARGET_DEV" bs=440 count=1 conv=notrunc 2>/dev/null
+        fi
+        BOOTLOADER_OK=1
+        echo "[ce-install | neon] Bootloader installed cleanly via extlinux ($TARGET_DEV)"
       fi
+    fi
+    if [ "$BOOTLOADER_OK" -ne 1 ]; then
+      echo "[ce-install | neon] ERROR: fail-closed — both grub-install and extlinux failed on $TARGET_DEV (refusing unbootable disk)" >&2
+      exit 1
     fi
   fi
 
@@ -239,7 +277,9 @@ RECEIPT
   if [ "$MOUNTED_DEV" -eq 1 ]; then
     sync
     umount "$TARGET_ROOT"
+    MOUNTED_DEV=0
   fi
+  trap - EXIT INT TERM
   echo "CE-OS-INSTALL-COMPLETE target=${TARGET_DEV:-$TARGET_ROOT} elapsed_sec=${ELAPSED} under_60s=${UNDER60}"
   exit 0
 fi
@@ -256,8 +296,12 @@ fi
 
 # 1. Partition with single bootable Linux partition (MBR for maximum old-laptop BIOS/CSM compatibility)
 echo "[ce-install] Partitioning $TARGET ..."
-printf "o\nn\np\n1\n\n\na\nw\n" | fdisk "$TARGET" >/dev/null 2>&1 || true
-sleep 1
+if ! printf "o\nn\np\n1\n\n\na\nw\n" | fdisk "$TARGET" >/dev/null 2>&1; then
+  echo "[ce-install] ERROR: fdisk failed on $TARGET" >&2
+  exit 1
+fi
+command -v partprobe >/dev/null 2>&1 && partprobe "$TARGET" >/dev/null 2>&1 || true
+command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=15 >/dev/null 2>&1 || sleep 1
 PART="${TARGET}1"
 [ -b "${TARGET}p1" ] && PART="${TARGET}p1"
 

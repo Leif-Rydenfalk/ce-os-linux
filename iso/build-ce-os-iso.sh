@@ -523,10 +523,23 @@ if command -v xfwm4 >/dev/null 2>&1; then
   sleep 1
 fi
 
-# Auto-respawn loop: closing browser cleanly (exit 0) never drops the user out of X11!
+# Auto-respawn loop with exponential backoff (1s..15s) and 1 MiB log cap so browser crashes NEVER cause ENOSPC or CPU storm!
+BACKOFF=1
 while true; do
+  LOG_SIZE=$(stat -c '%s' "${LOG_DIR}/kiosk.log" 2>/dev/null || echo 0)
+  if [ "$LOG_SIZE" -gt 1048576 ]; then
+    tail -c 65536 "${LOG_DIR}/kiosk.log" > "${LOG_DIR}/kiosk.log.tmp" 2>/dev/null && mv -f "${LOG_DIR}/kiosk.log.tmp" "${LOG_DIR}/kiosk.log" || true
+  fi
+  T_START=$(date +%s)
   /usr/local/bin/ce-net-browser "ce://home" || true
-  sleep 1
+  T_END=$(date +%s)
+  if [ $((T_END - T_START)) -ge 30 ]; then
+    BACKOFF=1
+  else
+    BACKOFF=$((BACKOFF * 2))
+    [ "$BACKOFF" -gt 15 ] && BACKOFF=15
+  fi
+  sleep "$BACKOFF"
 done
 KIOSKEOF
   chmod 0755 "$ROOTFS/usr/local/bin/ce-os-minimal-kiosk"
@@ -572,17 +585,109 @@ session   [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selin
 @include common-password
 PAMEOF
 
-  # 6. Systemd service units for core minimal runtime + post-boot background hydration + $1/day ai.api.qwen4
+  # 6. Bad-hardware 4 GB RAM OOM protection (50% zstd zRAM swap + sysctl tuning) & Dead-CMOS clock heal (CRIT-01, CRIT-05)
+  mkdir -p "$ROOTFS/etc/systemd" "$ROOTFS/etc/sysctl.d"
+  cat > "$ROOTFS/etc/systemd/zram-generator.conf" <<'ZRAMEOF'
+# [neon] ce-net 4 GB RAM OOM protection: 50% RAM zstd compressed zRAM swap
+[zram0]
+zram-size = ram / 2
+compression-algorithm = zstd
+swap-priority = 100
+ZRAMEOF
+
+  cat > "$ROOTFS/etc/sysctl.d/99-ce-os-4gb-oom.conf" <<'SYSEOF'
+# [neon] ce-net 4 GB laptop OOM & zRAM tuning
+vm.swappiness = 120
+vm.page-cluster = 0
+vm.vfs_cache_pressure = 100
+SYSEOF
+
+  cat > "$ROOTFS/usr/local/bin/ce-zram-setup" <<'ZSETUPEOF'
+#!/bin/sh
+# [neon] Activate 50% RAM zstd zRAM swap on boot (4 GB RAM old-laptop OOM defense)
+set -eu
+grep -q '/dev/zram0' /proc/swaps 2>/dev/null && exit 0
+modprobe zram num_devices=1 2>/dev/null || exit 0
+[ -d /sys/block/zram0 ] || exit 0
+MEM_KB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+[ "${MEM_KB:-0}" -gt 0 ] || exit 0
+ZRAM_BYTES=$(( (MEM_KB / 2) * 1024 ))
+[ "$ZRAM_BYTES" -lt 268435456 ] && ZRAM_BYTES=268435456
+echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+echo "$ZRAM_BYTES" > /sys/block/zram0/disksize
+mkswap /dev/zram0 >/dev/null 2>&1
+swapon -p 100 /dev/zram0
+sysctl -w vm.swappiness=120 vm.page-cluster=0 >/dev/null 2>&1 || true
+ZSETUPEOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-zram-setup"
+
+  cat > "$ROOTFS/etc/systemd/system/ce-zram-swap.service" <<'UNIT'
+[Unit]
+Description=ce-net 50% RAM zstd zRAM swap for 4 GB laptops
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target multi-user.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ce-zram-setup
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/usr/local/bin/ce-clock-heal" <<'CLKEOF'
+#!/bin/sh
+# [neon] Dead-CMOS 0271 clock floor & non-blocking NTP/chrony heal (CRIT-01)
+set -eu
+MIN_EPOCH=1764547200
+BUILD_FLOOR="2026-12-16 12:00:00 UTC"
+NOW=$(date +%s 2>/dev/null || echo 0)
+if [ "${NOW:-0}" -lt "$MIN_EPOCH" ]; then
+  echo "[ce-clock-heal | neon] Dead CMOS RTC detected (epoch=$NOW < $MIN_EPOCH); stepping to build floor $BUILD_FLOOR"
+  date -u -s "$BUILD_FLOOR" >/dev/null 2>&1 || true
+fi
+# Non-blocking best-effort NTP nudge (never stalls offline boot!)
+if command -v timedatectl >/dev/null 2>&1; then
+  timedatectl set-ntp true >/dev/null 2>&1 || true
+fi
+if command -v chronyc >/dev/null 2>&1; then
+  chronyc -a makestep >/dev/null 2>&1 || true
+fi
+exit 0
+CLKEOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-clock-heal"
+
+  cat > "$ROOTFS/etc/systemd/system/ce-clock-heal.service" <<'UNIT'
+[Unit]
+Description=ce-net dead-CMOS 0271 clock floor & non-blocking time heal
+DefaultDependencies=no
+After=local-fs.target
+Before=ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-reverse-access.service ce-ota.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=10
+ExecStart=/usr/local/bin/ce-clock-heal
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  # 6b. Hardened systemd service units (MemoryMax, MemoryHigh, OOMScoreAdjust, StartLimitBurst, CPUQuota)
   cat > "$ROOTFS/etc/systemd/system/ce-door.service" <<'UNIT'
 [Unit]
 Description=ce-net core minimal ce-door daemon
-After=network-online.target
+After=network-online.target ce-clock-heal.service ce-zram-swap.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/ce-door
 Restart=on-failure
 RestartSec=3
+MemoryHigh=128M
+MemoryMax=192M
+OOMScoreAdjust=-400
 NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
@@ -591,13 +696,18 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-scale.service" <<'UNIT'
 [Unit]
 Description=ce-net core minimal ce-scale peer gossip & capability mesh
-After=network-online.target ce-door.service
+After=network-online.target ce-clock-heal.service ce-door.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/ce-scale
 Restart=on-failure
 RestartSec=5
+MemoryHigh=256M
+MemoryMax=384M
+OOMScoreAdjust=-500
 NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
@@ -606,12 +716,18 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-hydrate.service" <<'UNIT'
 [Unit]
 Description=ce-net post-boot background hydrator (Chrome, VS Code, local Qwen4, dev stack) + immediate $1/day ai.api.qwen4
-After=network-online.target ce-door.service
+After=network-online.target ce-clock-heal.service ce-door.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=simple
 Nice=10
 IOSchedulingClass=idle
+CPUQuota=40%
+MemoryHigh=384M
+MemoryMax=512M
+OOMScoreAdjust=500
 ExecStart=/usr/local/bin/ce-hydrate daemon --state-dir /var/lib/ce-os/hydrate --socket-dir /run/ce-os/sockets --registry-dir /run/ce-os/cell-registry
 Restart=on-failure
 RestartSec=5
@@ -623,9 +739,14 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-os-hub.service" <<'UNIT'
 [Unit]
 Description=ce-net Dark Observatory browser hub & CE-DISC-1 resolver (ephemeral bind)
-After=network.target ce-hydrate.service
+After=network.target ce-clock-heal.service ce-hydrate.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=simple
+MemoryHigh=192M
+MemoryMax=256M
+OOMScoreAdjust=100
 ExecStart=/usr/local/bin/ce-os-hub --bind 127.0.0.1:0 --state-dir /var/lib/ce-os --registry-dir /run/ce-os/cell-registry
 Restart=on-failure
 RestartSec=3
@@ -637,9 +758,12 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-cap-exec-announce.service" <<'UNIT'
 [Unit]
 Description=ce-net ce-cap-exec CE-DISC-1 capability announcement
-After=network.target
+After=network.target ce-clock-heal.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=oneshot
+MemoryMax=128M
 ExecStart=/usr/local/bin/ce-cap-exec announce --state-dir /var/lib/ce-os/cap-exec --registry-dir /run/ce-os/cell-registry
 [Install]
 WantedBy=multi-user.target
@@ -648,9 +772,12 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-ota.service" <<'UNIT'
 [Unit]
 Description=ce-net signed OTA & LAN cache sync
-After=network-online.target
+After=network-online.target ce-clock-heal.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=oneshot
+MemoryMax=256M
 ExecStart=/usr/local/bin/ce-ota status
 UNIT
 
@@ -660,6 +787,7 @@ Description=ce-net periodic signed OTA check
 [Timer]
 OnBootSec=90s
 OnUnitActiveSec=15m
+RandomizedDelaySec=90s
 [Install]
 WantedBy=timers.target
 UNIT
@@ -702,10 +830,15 @@ UNIT
   cat > "$ROOTFS/etc/systemd/system/ce-reverse-access.service" <<'UNIT'
 [Unit]
 Description=ce-net capability-based remote operator tunnel & CE-DISC-1 auto-discovery (ce://shell/<node_id>, ce://llm/qwen4-api, ce://comms/hub)
-After=network-online.target ce-firstboot-user.service
+After=network-online.target ce-clock-heal.service ce-firstboot-user.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Type=simple
+MemoryHigh=128M
+MemoryMax=192M
+OOMScoreAdjust=-500
 ExecStart=/usr/local/bin/ce-cap-exec tunnel --discovery-config /etc/ce-os/discovery.toml --voucher-file /etc/ce-os/enrollment.voucher.json --root-pk-file /etc/ce-os/identity/foreman-root.pub --state-dir /var/lib/ce-os/remote-access --registry-dir /run/ce-os/cell-registry
 Restart=always
 RestartSec=3
@@ -714,7 +847,7 @@ NoNewPrivileges=yes
 WantedBy=multi-user.target
 UNIT
 
-  for svc in ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service ce-reverse-access.service; do
+  for svc in ce-zram-swap.service ce-clock-heal.service ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service ce-reverse-access.service; do
     ln -sfn "/etc/systemd/system/${svc}" "$ROOTFS/etc/systemd/system/multi-user.target.wants/${svc}"
   done
   ln -sfn "/etc/systemd/system/ce-ota.timer" "$ROOTFS/etc/systemd/system/timers.target.wants/ce-ota.timer"
