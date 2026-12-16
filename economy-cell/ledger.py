@@ -204,20 +204,31 @@ class PopReplayCache:
                 yield
 
     def check_and_consume(self, requester: str, pop: dict[str, str]) -> bool:
-        """Atomically record a PoP key. Returns True if fresh, False if replayed."""
-        key = hashlib.sha256(
-            f"{requester}|{pop.get('pop_msg','')}|{pop.get('pop_sig','')}".encode("utf-8")
-        ).hexdigest()
+        """Atomically record canonical hex PoP key. Returns True if fresh, False if replayed."""
+        if not isinstance(requester, str) or not isinstance(pop, dict):
+            raise LedgerError("InvalidPop", "requester and pop must be valid")
+        try:
+            req_norm = bytes.fromhex(requester.strip()).hex()
+            msg_norm = bytes.fromhex(str(pop.get("pop_msg", "")).strip()).hex()
+            sig_norm = bytes.fromhex(str(pop.get("pop_sig", "")).strip()).hex()
+        except ValueError as exc:
+            raise LedgerError("InvalidPop", f"non-hex PoP field: {exc}") from exc
+        if not req_norm or not msg_norm or not sig_norm:
+            raise LedgerError("InvalidPop", "empty PoP field")
+        key = hashlib.sha256(f"{req_norm}|{msg_norm}|{sig_norm}".encode("ascii")).hexdigest()
         now = time.time()
         with self._locked():
             if self.cache_path is not None and self.cache_path.is_file():
                 try:
                     disk = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                    if isinstance(disk, dict):
-                        self._seen = {str(k): float(v) for k, v in disk.items()}
-                except (OSError, ValueError):
-                    pass
-            # Prune expired entries beyond TTL window
+                except (OSError, ValueError) as exc:
+                    raise LedgerError("CorruptedReplayCache", f"unreadable replay cache: {exc}") from exc
+                if not isinstance(disk, dict):
+                    raise LedgerError("CorruptedReplayCache", "replay cache must be a JSON object")
+                try:
+                    self._seen = {str(k): float(v) for k, v in disk.items()}
+                except (TypeError, ValueError) as exc:
+                    raise LedgerError("CorruptedReplayCache", f"invalid timestamp in replay cache: {exc}") from exc
             cutoff = now - self.ttl_s
             self._seen = {k: ts for k, ts in self._seen.items() if ts >= cutoff}
             if key in self._seen:
@@ -253,22 +264,32 @@ class CeIamAuthorizer:
     ) -> bool:
         if not token or not requester_node_id or (require_pop and pop is None):
             return False
-        # Always reload fresh revocations from disk under flock on every auth check!
+        token_norm = token.strip().lower()
+        req_norm = requester_node_id.strip().lower()
+        pop_norm = None
+        if pop is not None:
+            try:
+                pop_norm = {
+                    **pop,
+                    "pop_msg": bytes.fromhex(str(pop.get("pop_msg", "")).strip()).hex(),
+                    "pop_sig": bytes.fromhex(str(pop.get("pop_sig", "")).strip()).hex(),
+                }
+            except ValueError:
+                return False
         revoked = self.broker.current_revocations() if self.broker is not None else None
         res = self.ledger_identity.verify_grant(
-            token=token,
-            requester_node_id=requester_node_id,
+            token=token_norm,
+            requester_node_id=req_norm,
             action=action,
             on_node=self.ledger_identity.node_id,
-            pop=pop,
+            pop=pop_norm,
             revoked_entries=revoked,
             allow_offline_local_revocation=self.allow_offline_local_revocation,
         )
         if res.get("allowed") is not True:
             return False
-        # After cryptographic verification passes, atomically consume PoP to block replay!
-        if require_pop and pop is not None:
-            if not self.replay_cache.check_and_consume(requester_node_id, pop):
+        if require_pop and pop_norm is not None:
+            if not self.replay_cache.check_and_consume(req_norm, pop_norm):
                 raise LedgerError("PopReplay", "ce-pop-v1 proof already consumed")
         return True
 
@@ -413,25 +434,35 @@ class ComputeEconomyLedger:
                 raise LedgerError("CorruptedJournal", f"unbalanced entries at seq {expected_seq}")
         return expected_hash
 
-    def _apply_row_to_state(self, row: dict[str, Any]) -> None:
+    def _apply_row_to_dicts(
+        self,
+        row: dict[str, Any],
+        balances: dict[str, int],
+        escrows: dict[str, dict[str, Any]],
+        settled_receipts: set[str],
+        worker_strikes: dict[str, int],
+        registered_workers: set[str],
+        trusted_attesters: set[str],
+        totals: list[int],
+    ) -> None:
         kind = row["kind"]
         entries = row["entries"]
         meta = row["meta"]
         for entry in entries:
             acct = entry["account"]
             delta = entry["delta"]
-            self.balances[acct] = self.balances.get(acct, 0) + delta
+            balances[acct] = balances.get(acct, 0) + delta
         if kind == "register_worker":
             nid = meta["worker_node_id"]
-            self.registered_workers.add(nid)
-            self.balances.setdefault(f"laptop:{nid}", 0)
+            registered_workers.add(nid)
+            balances.setdefault(f"laptop:{nid}", 0)
         elif kind == "register_attester":
-            self.trusted_attesters.add(meta["attester_node_id"])
+            trusted_attesters.add(meta["attester_node_id"])
         elif kind == "mint":
-            self.total_minted += sum(e["delta"] for e in entries)
+            totals[0] += sum(e["delta"] for e in entries)
         elif kind == "escrow_lock":
             job_id = meta["job_id"]
-            self.escrows[job_id] = {
+            escrows[job_id] = {
                 "job_id": job_id,
                 "client": meta["client"],
                 "escrow_account": f"escrow:{job_id}",
@@ -441,26 +472,26 @@ class ComputeEconomyLedger:
         elif kind == "settle":
             job_id = meta["job_id"]
             rh = meta["receipt_hash"]
-            esc = self.escrows[job_id]
+            esc = escrows[job_id]
             esc["state"] = "settled"
             esc["receipt_hash"] = rh
             esc["charged"] = meta["charged"]
             esc["worker_pay"] = meta["worker_pay"]
             esc["commons_fee"] = meta["commons_fee"]
             esc["refund"] = meta["refund"]
-            self.settled_receipts.add(rh)
+            settled_receipts.add(rh)
         elif kind == "sla_slash_refund":
             job_id = meta["job_id"]
-            self.escrows[job_id]["state"] = "refunded"
+            escrows[job_id]["state"] = "refunded"
             w = meta["worker_node_id"]
-            self.worker_strikes[w] = self.worker_strikes.get(w, 0) + 1
+            worker_strikes[w] = worker_strikes.get(w, 0) + 1
         elif kind == "payout":
-            self.total_paid_out += sum(-e["delta"] for e in entries)
+            totals[1] += sum(-e["delta"] for e in entries)
         else:
             raise LedgerError("CorruptedJournal", f"unknown journal row kind {kind!r}")
 
-    def _sync_from_journal_locked(self) -> None:
-        """Reload any rows appended by other instances and verify signed checkpoint (under flock)."""
+    def _sync_from_journal_locked(self, full_disk_verify: bool = False) -> None:
+        """Atomically stage & verify journal rows from disk under flock before updating memory."""
         if self.journal_path is None:
             return
         cp = self._verify_checkpoint_locked()
@@ -485,27 +516,72 @@ class ComputeEconomyLedger:
         elif len(lines) > 0 and self._signer is not None:
             raise LedgerError("CorruptedCheckpoint", "missing signed checkpoint for non-empty journal")
 
-        if len(lines) > len(self.chain):
+        if full_disk_verify:
+            # Re-verify EVERY row from disk (detects in-place tampering of historical rows!)
+            staged_balances: dict[str, int] = {"commons:stewardship": 0}
+            staged_escrows: dict[str, dict[str, Any]] = {}
+            staged_settled: set[str] = set()
+            staged_strikes: dict[str, int] = {}
+            staged_workers: set[str] = set()
+            staged_attesters: set[str] = set()
+            staged_totals = [0, 0]
+            staged_chain: list[dict[str, Any]] = []
+            prev = "0" * 64
+            start_offset = 0
+        else:
+            if len(lines) == len(self.chain):
+                if cp is not None and (len(self.chain) != cp["seq"] or self._head_hash != cp["head"]):
+                    raise LedgerError("JournalTruncated", "journal head does not match signed checkpoint")
+                return
+            staged_balances = dict(self.balances)
+            staged_escrows = {k: dict(v) for k, v in self.escrows.items()}
+            staged_settled = set(self.settled_receipts)
+            staged_strikes = dict(self.worker_strikes)
+            staged_workers = set(self.registered_workers)
+            staged_attesters = set(self.trusted_attesters)
+            staged_totals = [self.total_minted, self.total_paid_out]
+            staged_chain = list(self.chain)
             prev = self._head_hash
-            start_seq = len(self.chain) + 1
-            for offset, line in enumerate(lines[len(self.chain):]):
-                seq = start_seq + offset
-                try:
-                    row = json.loads(line)
-                except ValueError as exc:
-                    raise LedgerError("CorruptedJournal", f"invalid JSON at seq {seq}: {exc}") from exc
-                digest = self._verify_row_hash_and_sig(row, seq, prev)
-                self._apply_row_to_state(row)
-                self.chain.append(row)
-                prev = digest
-            self._head_hash = prev
+            start_offset = len(self.chain)
 
-        if cp is not None and (len(self.chain) != cp["seq"] or self._head_hash != cp["head"]):
+        for offset, line in enumerate(lines[start_offset:]):
+            seq = start_offset + offset + 1
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise LedgerError("CorruptedJournal", f"invalid JSON at seq {seq}: {exc}") from exc
+            digest = self._verify_row_hash_and_sig(row, seq, prev)
+            self._apply_row_to_dicts(
+                row,
+                staged_balances,
+                staged_escrows,
+                staged_settled,
+                staged_strikes,
+                staged_workers,
+                staged_attesters,
+                staged_totals,
+            )
+            staged_chain.append(row)
+            prev = digest
+
+        if cp is not None and (len(staged_chain) != cp["seq"] or prev != cp["head"]):
             raise LedgerError("JournalTruncated", "journal head does not match signed checkpoint")
 
-        total_balances = sum(self.balances.values())
-        if total_balances != self.total_minted - self.total_paid_out:
+        total_balances = sum(staged_balances.values())
+        if total_balances != staged_totals[0] - staged_totals[1]:
             raise LedgerError("CorruptedJournal", "conservation invariant failed on sync")
+
+        # Atomic commit to in-memory state ONLY after full verification succeeds!
+        self.balances = staged_balances
+        self.escrows = staged_escrows
+        self.settled_receipts = staged_settled
+        self.worker_strikes = staged_strikes
+        self.registered_workers = staged_workers
+        self.trusted_attesters = staged_attesters
+        self.total_minted = staged_totals[0]
+        self.total_paid_out = staged_totals[1]
+        self.chain = staged_chain
+        self._head_hash = prev
 
     def _append_locked(
         self, kind: str, actor: str, entries: list[dict[str, Any]], meta: dict[str, Any]
@@ -736,7 +812,8 @@ class ComputeEconomyLedger:
     def verify_integrity(self) -> dict[str, Any]:
         with self._locked():
             try:
-                self._sync_from_journal_locked()
+                # Re-verify the FULL disk journal from row 1 to catch in-place historical tampering!
+                self._sync_from_journal_locked(full_disk_verify=True)
             except LedgerError as exc:
                 return {"ok": False, "broken_at": len(self.chain), "reason": f"{exc.code}:{exc.message}"}
 

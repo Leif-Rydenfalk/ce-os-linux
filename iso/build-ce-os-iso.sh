@@ -21,7 +21,7 @@ echo "[build] Using kernel: $KERNEL_SRC"
 # 2. Build clean minimal Alpine x86_64 rootfs via Docker (includes Python 3, SQLite, ext4 tools, syslinux, DHCP!)
 echo "[build] Building minimal Alpine x86_64 rootfs via Docker ..."
 CID=$(docker create --platform linux/amd64 alpine:3.20 /bin/sh -c '
-  apk add --no-cache python3 py3-pip sqlite e2fsprogs util-linux syslinux iproute2 busybox-extras ca-certificates >/dev/null
+  apk add --no-cache python3 py3-pip py3-cryptography sqlite e2fsprogs util-linux syslinux iproute2 busybox-extras ca-certificates >/dev/null
 ')
 docker start -a "$CID"
 docker export "$CID" | tar -C "$WORK_DIR/rootfs" -xf -

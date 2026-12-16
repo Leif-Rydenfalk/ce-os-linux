@@ -376,17 +376,23 @@ def fetch_clock_with_mesh_fallback(
         raise ValueError("Invalid controller node id")
 
     # 1. Local LAN office HTTP clock (:18639/clock/<nonce>)
-    try:
-        url = urllib.parse.urlsplit(receiver)
-        url_port = url.port
-        url_scheme = url.scheme
-        url_path = url.path
-        host: Optional[ipaddress.IPv4Address] = ipaddress.IPv4Address(url.hostname)
-    except (ValueError, TypeError):
+    if not isinstance(receiver, str):
         host = None
         url_port = None
         url_scheme = ""
         url_path = ""
+    else:
+        try:
+            url = urllib.parse.urlsplit(receiver)
+            url_port = url.port
+            url_scheme = url.scheme
+            url_path = url.path
+            host = ipaddress.IPv4Address(url.hostname)
+        except (ValueError, TypeError, AttributeError):
+            host = None
+            url_port = None
+            url_scheme = ""
+            url_path = ""
 
     lan_host_ok = host is not None and (
         (host.is_private and not host.is_link_local and not host.is_loopback)

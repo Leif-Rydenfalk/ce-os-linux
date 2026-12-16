@@ -255,12 +255,21 @@ def call_cell(
 ) -> dict[str, Any]:
     ce = ce_bin or find_ce()
     arg = "null" if payload is None else json.dumps(payload)
-    proc = subprocess.run(
-        [ce, "cell", "call", cell, op, arg, "--on", on, "--timeout", str(timeout)],
-        capture_output=True,
-        text=True,
-        timeout=timeout + 10,
-    )
+    try:
+        proc = subprocess.run(
+            [ce, "cell", "call", cell, op, arg, "--on", on, "--timeout", str(timeout)],
+            capture_output=True,
+            text=True,
+            timeout=timeout + 10,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "returncode": 124,
+            "data": None,
+            "stdout": "",
+            "stderr": f"TimeoutExpired after {timeout + 10}s calling {cell}.{op}",
+        }
     stdout = proc.stdout.strip()
     stderr = proc.stderr.strip()
     try:
@@ -282,9 +291,9 @@ def probe_live_box_run_policy(on: str = "127.0.0.1") -> dict[str, Any]:
     Explicitly separates pre-execution `PolicyRefused` (when `strangers=false`) from runtime
     `NoIsolationClass` / WASM execution.
     """
-    pol = call_cell("box.policy", "Get", None, on=on, timeout=10)
+    pol = call_cell("box.policy", "Get", None, on=on, timeout=25)
     good_wasm = build_ces4_wasm(b'{"sum":42,"who":"stranger-wasm"}', mode="good")
-    put = call_cell("box.run", "PutImage", list(good_wasm), on=on, timeout=15)
+    put = call_cell("box.run", "PutImage", list(good_wasm), on=on, timeout=25)
     image_digest = put["data"] if put["ok"] and isinstance(put["data"], str) else None
 
     contract = {

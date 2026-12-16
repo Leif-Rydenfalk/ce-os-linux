@@ -279,6 +279,27 @@ class TestComputeEconomyLedgerHardened(unittest.TestCase):
                         NO_PROXY.open(req_dup, timeout=10)
                     self.assertEqual(ctx.exception.code, 409)
 
+                # Mixed/uppercase hex replay of X-CE-Pop-Sig / X-CE-Pop-Msg / X-CE-Requester MUST ALSO return 409!
+                for mutated in (
+                    dict(hdr_r, **{"X-CE-Pop-Sig": pop_r["pop_sig"].upper()}),
+                    dict(hdr_r, **{"X-CE-Pop-Msg": pop_r["pop_msg"].upper()}),
+                    dict(hdr_r, **{"X-CE-Requester": admin.node_id.upper()}),
+                    dict(hdr_r, **{"X-CE-Pop-Sig": pop_r["pop_sig"][0].swapcase() + pop_r["pop_sig"][1:]}),
+                ):
+                    req_case = urllib.request.Request(f"http://127.0.0.1:{port}/ops/mint", data=raw_mint, headers=mutated, method="POST")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        NO_PROXY.open(req_case, timeout=10)
+                    self.assertEqual(ctx.exception.code, 409, f"Hex-case replay bypassed cache!")
+
+                # Corrupted pop-replay.json MUST fail closed (never silently ignore)!
+                from ledger import PopReplayCache
+                bad_cache_file = root / "bad-replay.json"
+                bad_cache_file.write_text("{corrupt json", encoding="utf-8")
+                bad_cache = PopReplayCache(cache_path=bad_cache_file)
+                with self.assertRaises(LedgerError) as ctx_c:
+                    bad_cache.check_and_consume(admin.node_id, pop_r)
+                self.assertEqual(ctx_c.exception.code, "CorruptedReplayCache")
+
                 # Malformed non-dict receipt returns 400 cleanly (never crashes!)
                 status_bad, _ = _http_call(
                     port, "POST", "/ops/receipt/settle", {"receipt": 5},
@@ -347,6 +368,18 @@ class TestComputeEconomyLedgerHardened(unittest.TestCase):
                 f.write(json.dumps(forged, sort_keys=True) + "\n")
             with self.assertRaises(LedgerError):
                 ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+
+            # In-place disk tampering of row 1 on a RUNNING ledger MUST be caught by verify_integrity()!
+            jp.write_text("\n".join(lines) + "\n")
+            running = ComputeEconomyLedger(journal_path=jp, authorizer=allow)
+            self.assertTrue(running.verify_integrity()["ok"])
+            tampered_lines = list(lines)
+            row0 = json.loads(tampered_lines[0])
+            row0["actor"] = "evil-actor"
+            tampered_lines[0] = json.dumps(row0, sort_keys=True)
+            jp.write_text("\n".join(tampered_lines) + "\n")
+            res_tamper = running.verify_integrity()
+            self.assertFalse(res_tamper["ok"], "Running ledger failed to detect in-place disk tamper of row 1!")
 
 
 if __name__ == "__main__":

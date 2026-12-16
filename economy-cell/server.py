@@ -48,10 +48,10 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
             self.wfile.write(raw)
 
         def _caller_from_headers(self, method: str, path: str, raw_body: bytes) -> dict[str, Any]:
-            token = self.headers.get("X-CE-Token", "").strip()
-            requester = self.headers.get("X-CE-Requester", "").strip()
-            pop_msg = self.headers.get("X-CE-Pop-Msg", "").strip()
-            pop_sig = self.headers.get("X-CE-Pop-Sig", "").strip()
+            token = self.headers.get("X-CE-Token", "").strip().lower()
+            requester = self.headers.get("X-CE-Requester", "").strip().lower()
+            pop_msg = self.headers.get("X-CE-Pop-Msg", "").strip().lower()
+            pop_sig = self.headers.get("X-CE-Pop-Sig", "").strip().lower()
             pop = None
             if pop_msg and pop_sig:
                 pop = {
@@ -145,7 +145,7 @@ def make_handler(ledger: ComputeEconomyLedger, identity: AppIdentity):
 def start_server(
     data_dir: Path,
     host: str = "127.0.0.1",
-    port: int = 18940,
+    port: int = 18945,
     allow_offline_local_revocation: bool = False,
 ) -> tuple[http.server.ThreadingHTTPServer, AppIdentity, AppMeshBroker, ComputeEconomyLedger]:
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -175,7 +175,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run capability-gated economy.ledger reference service")
     parser.add_argument("--data-dir", type=Path, default=Path.home() / ".local/state/defab-economy")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=18940)
+    parser.add_argument("--port", type=int, default=18945)
     parser.add_argument("--offline-local-revocation", action="store_true")
     args = parser.parse_args(argv)
     srv, identity, _, _ = start_server(

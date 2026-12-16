@@ -272,6 +272,10 @@ class TestBuild13Resilience(unittest.TestCase):
                 "http://10.0.0.5:abc/defab",
                 "http:///defab",
                 "not a url",
+                None,
+                12345,
+                {},
+                [],
             ]:
                 cfg_p.write_text(json.dumps({"controller": controller_id, "receiver": bad_recv}))
                 now_epoch = int(time.time())

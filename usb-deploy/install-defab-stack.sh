@@ -8,7 +8,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 TARGET_ROOT=""
 ENABLE_USER_UNIT=1
-ECONOMY_PORT="${CE_ECONOMY_PORT:-18940}"
+ECONOMY_PORT="${CE_ECONOMY_PORT:-18945}"
 
 while [ $# -gt 0 ]; do
   case "$1" in

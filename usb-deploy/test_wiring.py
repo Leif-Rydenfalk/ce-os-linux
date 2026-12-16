@@ -132,6 +132,35 @@ class TestDefabWiring(unittest.TestCase):
             proc = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, f"Clean checkout ISO step 3 failed: {proc.stderr}")
             self.assertTrue((rootfs / "etc/systemd/user/ce-economy-ledger.service").is_file())
+            self.assertIn("py3-cryptography", iso_src)
+
+    def test_one_boot_verify_requires_initrd_when_declared_in_verified_or_empty_input(self) -> None:
+        import hashlib, importlib.util
+        spec = importlib.util.spec_from_file_location("obv", ROOT / "usb-deploy/one-boot-verify.py")
+        assert spec and spec.loader
+        obv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(obv)
+        with tempfile.TemporaryDirectory() as td:
+            rd = Path(td)
+            (rd / "layers").mkdir()
+            inputs = {}
+            for i in range(5):
+                p = rd / "layers" / f"l{i}.squashfs"
+                p.write_bytes(f"layer{i}".encode())
+                inputs[f"layers/l{i}.squashfs"] = hashlib.sha256(p.read_bytes()).hexdigest()
+            kern = rd / "vmlinuz"
+            kern.write_bytes(b"KERNEL")
+            inputs["vmlinuz"] = hashlib.sha256(kern.read_bytes()).hexdigest()
+            # Case A: initrd.img declared in manifest["verified"] but missing on disk -> MUST fail closed!
+            man = rd / "m1.json"
+            man.write_text(json.dumps({"inputs": inputs, "verified": [f"checked initrd.img 123 {'a'*64}"]}))
+            res_a = obv.verify_preflash(rd, man, vmlinuz_path=kern)
+            self.assertFalse(res_a["safe_to_flash"], f"Missing verified initrd passed: {res_a}")
+            # Case B: initrd.img declared as empty string in inputs -> MUST fail closed!
+            man2 = rd / "m2.json"
+            man2.write_text(json.dumps({"inputs": {**inputs, "initrd.img": ""}}))
+            res_b = obv.verify_preflash(rd, man2, vmlinuz_path=kern)
+            self.assertFalse(res_b["safe_to_flash"], f"Empty initrd digest passed: {res_b}")
 
 
 if __name__ == "__main__":
