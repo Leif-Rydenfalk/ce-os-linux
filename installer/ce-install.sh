@@ -1,7 +1,224 @@
 #!/bin/sh
-# ce-install.sh — Zero-touch fast installer for ce-os onto an old laptop's internal drive
+# [neon] ce-install.sh — Fast (<60s) zero-touch installer for ce-os (ce-net)
+# Supports:
+#   1. Core Minimal SquashFS fast install (<650MB zstd -> <60s unpack + post-boot hydration):
+#        ce-install.sh --squashfs <ce-os-core-minimal.squashfs> --target-root <dir> [--hostname <name>]
+#        ce-install.sh --squashfs <ce-os-core-minimal.squashfs> --device </dev/sdX> [--hostname <name>]
+#   2. Legacy live-rootfs copy mode:
+#        ce-install.sh /dev/sda
 set -eu
+
+# Hard SanDisk /dev/disk4 hold guard (NEVER write to /dev/disk4!)
+guard_target_device() {
+  case "${1:-}" in
+    *disk4*|*rdisk4*)
+      echo "[ce-install | neon] BLOCKED: /dev/disk4 is protected by SanDisk hold!" >&2
+      exit 1
+      ;;
+  esac
+}
+
+if [ "${1:-}" = "--squashfs" ] || [ "${1:-}" = "--target-root" ] || [ "${1:-}" = "--device" ]; then
+  SQFS=""
+  TARGET_ROOT=""
+  TARGET_DEV=""
+  INITRD_SRC=""
+  EXPECTED_SHA=""
+  ALLOW_UNVERIFIED=0
+  NEW_HOST="ce-os-node"
+  MAX_MB=650
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --squashfs) SQFS="$2"; shift 2 ;;
+      --target-root) TARGET_ROOT="$2"; shift 2 ;;
+      --device) TARGET_DEV="$2"; shift 2 ;;
+      --initrd) INITRD_SRC="$2"; shift 2 ;;
+      --sha256) EXPECTED_SHA="$2"; shift 2 ;;
+      --allow-unverified) ALLOW_UNVERIFIED=1; shift 1 ;;
+      --hostname) NEW_HOST="$2"; shift 2 ;;
+      --max-mb) MAX_MB="$2"; shift 2 ;;
+      *) echo "[ce-install | neon] ERROR: unknown arg: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  [ -n "$TARGET_DEV" ] && guard_target_device "$TARGET_DEV"
+  [ -n "$TARGET_ROOT" ] && guard_target_device "$TARGET_ROOT"
+
+  if [ -z "$SQFS" ] || [ ! -f "$SQFS" ]; then
+    echo "[ce-install | neon] ERROR: missing --squashfs file: ${SQFS:-<empty>}" >&2
+    exit 1
+  fi
+  if [ -z "$TARGET_ROOT" ] && [ -z "$TARGET_DEV" ]; then
+    echo "[ce-install | neon] ERROR: provide --target-root <dir> or --device </dev/sdX>" >&2
+    exit 1
+  fi
+
+  T0=$(date +%s)
+  SQFS_BYTES=$(stat -c '%s' "$SQFS" 2>/dev/null || wc -c < "$SQFS")
+  MAX_BYTES=$((MAX_MB * 1024 * 1024))
+  if [ "$SQFS_BYTES" -ge "$MAX_BYTES" ]; then
+    echo "[ce-install | neon] ERROR: SquashFS (${SQFS_BYTES} B) exceeds <${MAX_MB} MiB fast-install budget" >&2
+    exit 1
+  fi
+
+  # Fail-closed SHA-256 verification (requires sidecar .sha256 or --sha256 unless --allow-unverified)
+  if [ -z "$EXPECTED_SHA" ] && [ -f "${SQFS}.sha256" ]; then
+    EXPECTED_SHA=$(awk '{print $1; exit}' "${SQFS}.sha256")
+  fi
+  if [ -z "$EXPECTED_SHA" ]; then
+    if [ "$ALLOW_UNVERIFIED" -ne 1 ]; then
+      echo "[ce-install | neon] ERROR: fail-closed — missing ${SQFS}.sha256 (pass --sha256 <hex> or --allow-unverified)" >&2
+      exit 1
+    fi
+    echo "[ce-install | neon] WARN: proceeding without SHA-256 due to explicit --allow-unverified" >&2
+  else
+    ACT_SHA=$(sha256sum "$SQFS" | awk '{print $1}')
+    if [ "$EXPECTED_SHA" != "$ACT_SHA" ]; then
+      echo "[ce-install | neon] ERROR: SHA-256 mismatch on $SQFS (expected $EXPECTED_SHA, got $ACT_SHA)" >&2
+      exit 1
+    fi
+    echo "[ce-install | neon] SHA-256 verified: $ACT_SHA"
+  fi
+
+  MOUNTED_DEV=0
+  if [ -n "$TARGET_DEV" ]; then
+    if [ ! -b "$TARGET_DEV" ]; then
+      echo "[ce-install | neon] ERROR: block device $TARGET_DEV not found" >&2
+      exit 1
+    fi
+    printf "o\nn\np\n1\n\n\na\nw\n" | fdisk "$TARGET_DEV" >/dev/null 2>&1 || true
+    sleep 1
+    PART="${TARGET_DEV}1"
+    [ -b "${TARGET_DEV}p1" ] && PART="${TARGET_DEV}p1"
+    mkfs.ext4 -F -O ^64bit,^metadata_csum -E lazy_itable_init=1,lazy_journal_init=1 -L CE_OS_ROOT "$PART" >/dev/null 2>&1
+    TARGET_ROOT="/mnt/ceos-fast"
+    mkdir -p "$TARGET_ROOT"
+    mount "$PART" "$TARGET_ROOT"
+    MOUNTED_DEV=1
+  else
+    mkdir -p "$TARGET_ROOT"
+  fi
+
+  echo "[ce-install | neon] Unpacking Core Minimal ce-os SquashFS ($((SQFS_BYTES / 1048576)) MiB) -> $TARGET_ROOT ..."
+  unsquashfs -f -no-xattrs -d "$TARGET_ROOT" -processors 2 -no-progress "$SQFS" >/dev/null
+
+  # Ensure core runtime dirs, hostname, fstab, and post-boot hydration enablement exist on target
+  mkdir -p \
+    "$TARGET_ROOT/etc/ce-os" \
+    "$TARGET_ROOT/var/lib/ce-os/hydrate/bundles" \
+    "$TARGET_ROOT/var/lib/ce-os/cap-exec" \
+    "$TARGET_ROOT/run/ce-os/cell-registry" \
+    "$TARGET_ROOT/run/ce-os/sockets"
+  printf '%s\n' "$NEW_HOST" > "$TARGET_ROOT/etc/hostname"
+  : > "$TARGET_ROOT/etc/machine-id"
+
+  if [ "$MOUNTED_DEV" -eq 1 ]; then
+    ROOT_UUID=$(blkid -s UUID -o value "$PART" 2>/dev/null || echo "")
+    if [ -n "$ROOT_UUID" ]; then
+      ROOT_SPEC="UUID=${ROOT_UUID}"
+      printf 'UUID=%s / ext4 errors=remount-ro,noatime 0 1\n' "$ROOT_UUID" > "$TARGET_ROOT/etc/fstab"
+    else
+      ROOT_SPEC="$PART"
+      printf '%s / ext4 errors=remount-ro,noatime 0 1\n' "$PART" > "$TARGET_ROOT/etc/fstab"
+    fi
+
+    # Locate companion initrd.img (fail-closed on direct block-device install so disk is guaranteed bootable!)
+    SQFS_DIR=$(dirname "$SQFS")
+    if [ -z "$INITRD_SRC" ]; then
+      if [ -f "${SQFS_DIR}/initrd.img" ]; then
+        INITRD_SRC="${SQFS_DIR}/initrd.img"
+      elif [ -f /run/live/medium/live/initrd.img ]; then
+        INITRD_SRC=/run/live/medium/live/initrd.img
+      fi
+    fi
+    if [ -n "$INITRD_SRC" ] && [ -f "$INITRD_SRC" ]; then
+      cp "$INITRD_SRC" "$TARGET_ROOT/boot/initrd.img"
+    elif [ ! -f "$TARGET_ROOT/boot/initrd.img" ]; then
+      echo "[ce-install | neon] ERROR: fail-closed — no initrd.img found for --device boot (pass --initrd <path>)" >&2
+      umount "$TARGET_ROOT" 2>/dev/null || true
+      exit 1
+    fi
+
+    VMLINUZ_REL=$(cd "$TARGET_ROOT" && ls -1 boot/vmlinuz-* 2>/dev/null | head -n 1 || echo "boot/vmlinuz")
+    mkdir -p "$TARGET_ROOT/boot/grub"
+    cat > "$TARGET_ROOT/boot/grub/grub.cfg" <<GRUBEOF
+set timeout=2
+set default=0
+menuentry "ce-os 2026.12 (ce-net core minimal)" {
+  linux /${VMLINUZ_REL} root=${ROOT_SPEC} rw quiet
+  initrd /boot/initrd.img
+}
+GRUBEOF
+
+    if command -v grub-install >/dev/null 2>&1; then
+      grub-install --root-directory="$TARGET_ROOT" "$TARGET_DEV" >/dev/null 2>&1 || true
+    fi
+    if command -v extlinux >/dev/null 2>&1; then
+      mkdir -p "$TARGET_ROOT/boot/extlinux"
+      cat > "$TARGET_ROOT/boot/extlinux/extlinux.conf" <<EXTEOF
+DEFAULT ceos
+TIMEOUT 20
+PROMPT 0
+LABEL ceos
+  KERNEL /${VMLINUZ_REL}
+  INITRD /boot/initrd.img
+  APPEND root=${ROOT_SPEC} rw quiet
+EXTEOF
+      extlinux --install "$TARGET_ROOT/boot/extlinux" >/dev/null 2>&1 || true
+      if [ -f /usr/share/syslinux/mbr.bin ]; then
+        dd if=/usr/share/syslinux/mbr.bin of="$TARGET_DEV" bs=440 count=1 conv=notrunc 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  # Verify essential installed artifacts
+  for must in \
+    "$TARGET_ROOT/usr/local/bin/ce-door" \
+    "$TARGET_ROOT/usr/local/bin/ce-scale" \
+    "$TARGET_ROOT/usr/local/bin/ce-ota" \
+    "$TARGET_ROOT/usr/local/bin/ce-cap-exec" \
+    "$TARGET_ROOT/usr/local/bin/ce-hydrate" \
+    "$TARGET_ROOT/usr/local/bin/ce-os-hub" \
+    "$TARGET_ROOT/usr/local/bin/ce-net-browser" \
+    "$TARGET_ROOT/usr/sbin/NetworkManager" \
+    "$TARGET_ROOT/etc/systemd/system/ce-hydrate.service"
+  do
+    if [ ! -e "$must" ]; then
+      echo "[ce-install | neon] ERROR: installed rootfs missing required component: $must" >&2
+      [ "$MOUNTED_DEV" -eq 1 ] && umount "$TARGET_ROOT" 2>/dev/null || true
+      exit 1
+    fi
+  done
+
+  T1=$(date +%s)
+  ELAPSED=$((T1 - T0))
+  UNDER60="true"
+  [ "$ELAPSED" -ge 60 ] && UNDER60="false"
+
+  cat > "$TARGET_ROOT/etc/ce-os/install-receipt.json" <<RECEIPT
+{
+  "author_tag": "[neon]",
+  "brand": "ce-net",
+  "profile": "core-minimal-fastboot",
+  "squashfs_bytes": ${SQFS_BYTES},
+  "elapsed_sec": ${ELAPSED},
+  "under_60s": ${UNDER60},
+  "hostname": "${NEW_HOST}",
+  "immediate_ai": "ai.api.qwen4 (\$1/day ce://llm/qwen4)",
+  "post_boot_hydration": ["chrome", "vscode", "local-qwen4", "dev-stack"]
+}
+RECEIPT
+
+  if [ "$MOUNTED_DEV" -eq 1 ]; then
+    sync
+    umount "$TARGET_ROOT"
+  fi
+  echo "CE-OS-INSTALL-COMPLETE target=${TARGET_DEV:-$TARGET_ROOT} elapsed_sec=${ELAPSED} under_60s=${UNDER60}"
+  exit 0
+fi
+
 TARGET="${1:-/dev/sda}"
+guard_target_device "$TARGET"
 T0=$(date +%s)
 
 echo "[ce-install] Zero-touch installing ce-os onto $TARGET ..."

@@ -1,9 +1,716 @@
 #!/usr/bin/env bash
-# build-ce-os-iso.sh — Builds a real bootable x86_64 ce-os Live/Install image + PXE initramfs on Linux x86_64 (debian)
+# [neon] build-ce-os-iso.sh — Builds bootable x86_64 ce-os images:
+#   Default mode:        Alpine x86_64 Live/PXE ISO (legacy fast QEMU lab profile)
+#   --minimal-core mode: Core Minimal ce-os SquashFS (<650MB, zstd, <60s install) with
+#                        kernel + systemd + NetworkManager + minimal GUI + ce-door +
+#                        ce-scale + ce-ota + ce-cap-exec + ce-hydrate ($1/day ai.api.qwen4) +
+#                        ce-net browser (Dark Observatory, lowercase ce-net, zero hardcoded ports).
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+build_minimal_core_squashfs() {
+  local ISO_PATH="${ROOT_DIR}/out/b8e4/debian.iso"
+  local OUT_DIR="${ROOT_DIR}/out/core-minimal"
+  local HUB_BIN_DIR="${CE_OS_HUB_BIN_DIR:-${OUT_DIR}/bin-x86_64}"
+  local ZZ_CE_SQFS="${ROOT_DIR}/out/b8e4/zz-ce.squashfs"
+  local CE_SCALE_BIN="${ROOT_DIR}/out/b8e4/ce-scale"
+  local CE_OTA_BIN="${ROOT_DIR}/boot-custom/bin/linux-x86_64/ce-ota"
+  local MAX_MB=650
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --iso) ISO_PATH="$2"; shift 2 ;;
+      --out-dir) OUT_DIR="$2"; shift 2 ;;
+      --hub-bin-dir) HUB_BIN_DIR="$2"; shift 2 ;;
+      --max-mb) MAX_MB="$2"; shift 2 ;;
+      -h|--help)
+        echo "Usage: $0 --minimal-core [--iso <debian.iso>] [--out-dir <dir>] [--hub-bin-dir <dir>] [--max-mb 650]"
+        exit 0
+        ;;
+      *) echo "[build-minimal-core | neon] unknown arg: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  for tool in unsquashfs mksquashfs isoinfo sha256sum python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "[build-minimal-core | neon] ERROR: required tool '$tool' not found" >&2
+      exit 1
+    fi
+  done
+
+  for req in "$ISO_PATH" "$ZZ_CE_SQFS" "$CE_SCALE_BIN" "$CE_OTA_BIN" \
+             "$HUB_BIN_DIR/ce-os-hub" "$HUB_BIN_DIR/ce-cap-exec" "$HUB_BIN_DIR/ce-hydrate"; do
+    if [ ! -f "$req" ]; then
+      echo "[build-minimal-core | neon] ERROR: missing required input: $req" >&2
+      exit 1
+    fi
+  done
+
+  mkdir -p "$OUT_DIR"
+  local STAGE_BASE="/dev/shm"
+  [ ! -w "$STAGE_BASE" ] && STAGE_BASE="/tmp"
+  MINIMAL_WORK_DIR="$(mktemp -d "${STAGE_BASE}/ce-os-minimal-build.XXXXXX")"
+  trap '[ -n "${MINIMAL_WORK_DIR:-}" ] && rm -rf "$MINIMAL_WORK_DIR"' EXIT
+  local WORK_DIR="$MINIMAL_WORK_DIR"
+
+  local ROOTFS="$WORK_DIR/rootfs"
+  local EXCLUDE_FILE="$WORK_DIR/exclude.txt"
+  mkdir -p "$ROOTFS"
+
+  # 1. Auto-detect exact byte offset of live/filesystem.squashfs inside Debian ISO (0-copy read!)
+  local SQFS_LBA
+  SQFS_LBA="$(isoinfo -J -l -i "$ISO_PATH" 2>/dev/null | awk '/filesystem\.squashfs/ && !found {gsub(/[\[\]]/,""); print $9; found=1}')"
+  if [ -z "$SQFS_LBA" ] || ! printf '%s' "$SQFS_LBA" | grep -Eq '^[0-9]+$'; then
+    echo "[build-minimal-core | neon] ERROR: could not locate filesystem.squashfs LBA in $ISO_PATH" >&2
+    exit 1
+  fi
+  local SQFS_OFFSET=$((SQFS_LBA * 2048))
+  echo "[build-minimal-core | neon] Reading base Debian 13 amd64 rootfs from $ISO_PATH @ offset ${SQFS_OFFSET} (LBA ${SQFS_LBA}) ..."
+
+  # 2. Surgical bloat exclusion list (drops ~7.3 GB office/fonts/locales/QtWebEngine/Firefox/doc/smartNIC firmware;
+  #    preserves kernel 6.12 amd64 + systemd + NetworkManager + minimal Xorg/LightDM/GTK3/WebKit2GTK + bwrap + dpkg/apt)
+  cat > "$EXCLUDE_FILE" <<'EXCL'
+usr/lib/libreoffice
+usr/share/libreoffice
+etc/libreoffice
+usr/lib/firefox-esr
+usr/share/gimp
+usr/lib/gimp
+usr/lib/x86_64-linux-gnu/libQt5*
+usr/lib/x86_64-linux-gnu/libQt6*
+usr/lib/x86_64-linux-gnu/libKF5*
+usr/lib/x86_64-linux-gnu/libKF6*
+usr/lib/x86_64-linux-gnu/qt5
+usr/lib/x86_64-linux-gnu/qt6
+usr/lib/qt5
+usr/lib/qt6
+usr/lib/x86_64-linux-gnu/libLLVM.so*
+usr/lib/x86_64-linux-gnu/libdnnl.so*
+usr/lib/x86_64-linux-gnu/libgdal.so*
+usr/lib/x86_64-linux-gnu/libz3.so*
+usr/lib/x86_64-linux-gnu/libgallium-*
+usr/lib/x86_64-linux-gnu/libvulkan_*
+usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so
+usr/lib/x86_64-linux-gnu/libxatracker.so*
+usr/lib/x86_64-linux-gnu/libavcodec.so*
+usr/lib/x86_64-linux-gnu/libavfilter.so*
+usr/lib/x86_64-linux-gnu/libavformat.so*
+usr/lib/x86_64-linux-gnu/libx265.so*
+usr/lib/x86_64-linux-gnu/libcodec2.so*
+usr/lib/x86_64-linux-gnu/libgs.so*
+usr/lib/x86_64-linux-gnu/libonnxruntime.so*
+usr/lib/x86_64-linux-gnu/libplacebo.so*
+usr/lib/x86_64-linux-gnu/libmwaw-*
+usr/lib/x86_64-linux-gnu/libasan.so*
+usr/lib/x86_64-linux-gnu/libtsan.so*
+usr/lib/x86_64-linux-gnu/libubsan.so*
+usr/lib/x86_64-linux-gnu/liblsan.so*
+usr/lib/x86_64-linux-gnu/libhwasan.so*
+usr/lib/x86_64-linux-gnu/libgtk-4.so*
+usr/lib/x86_64-linux-gnu/gtk-4.0
+usr/lib/x86_64-linux-gnu/espeak-ng-data
+usr/lib/x86_64-linux-gnu/libime
+usr/lib/x86_64-linux-gnu/sane
+usr/lib/x86_64-linux-gnu/ImageMagick-*
+usr/lib/x86_64-linux-gnu/samba
+usr/lib/x86_64-linux-gnu/gstreamer-1.0
+usr/lib/x86_64-linux-gnu/lapack
+usr/lib/x86_64-linux-gnu/libflite_*
+usr/lib/x86_64-linux-gnu/libopencv_*
+usr/lib/x86_64-linux-gnu/libSvtAv1Enc*
+usr/lib/x86_64-linux-gnu/libaom.so*
+usr/lib/x86_64-linux-gnu/libspatialite*
+usr/lib/x86_64-linux-gnu/libproj.so*
+usr/lib/x86_64-linux-gnu/libgtkmm-4.0*
+usr/lib/x86_64-linux-gnu/libhwy_contrib*
+usr/lib/x86_64-linux-gnu/*.a
+usr/libexec/gcc
+usr/bin/x86_64-linux-gnu-lto-dump*
+usr/bin/x86_64-linux-gnu-gcc*
+usr/bin/x86_64-linux-gnu-g++*
+usr/bin/gtk4-encode-symbolic-svg
+usr/bin/goldendict
+usr/sbin/ipp-usb
+usr/lib/gcc
+usr/lib/mozc
+usr/lib/7zip
+usr/lib/ispell
+usr/lib/aspell
+usr/lib/libime
+usr/lib/x86_64-linux-gnu/perl
+usr/share/ispell
+usr/share/fcitx
+var/cache/cracklib
+var/cache/fontconfig
+usr/share/qt5
+usr/share/qt6
+usr/share/gtk-4.0
+usr/share/doc
+usr/share/man
+usr/share/info
+usr/share/help
+usr/share/proj
+usr/share/aspell
+usr/share/libime
+usr/share/desktop-base
+usr/share/liblouis
+usr/share/fcitx5
+usr/share/poppler
+usr/share/cups
+usr/share/m17n
+usr/share/extrepo
+usr/share/zhcon
+usr/share/libhangul
+usr/share/hunspell
+usr/share/hunspell-bdic
+usr/share/mythes
+usr/share/dict
+usr/share/ibus
+usr/share/pocketsphinx
+usr/share/presage
+usr/share/anthy
+usr/share/speech-dispatcher
+usr/share/unifont
+usr/share/javascript
+usr/share/icons
+usr/share/backgrounds
+usr/share/wallpapers
+usr/share/sounds
+usr/share/perl
+usr/share/i18n
+usr/share/fonts/truetype/noto
+usr/share/fonts/opentype/noto
+usr/share/fonts/opentype/unifont
+usr/share/fonts/opentype/ipafont-mincho
+usr/share/fonts/opentype/ipafont-gothic
+usr/share/fonts/truetype/fonts-ukij-uyghur
+usr/share/fonts/truetype/freefont
+usr/share/fonts/truetype/lato
+usr/share/fonts/truetype/teluguvijayam
+usr/share/fonts/truetype/vlgothic
+usr/share/fonts/truetype/tlwg
+usr/share/fonts/truetype/fonts-arabeyes
+usr/share/fonts/truetype/culmus
+usr/share/fonts/truetype/droid
+usr/share/fonts/truetype/samyak*
+usr/share/fonts/truetype/lohit*
+usr/share/fonts/truetype/malayalam
+usr/share/fonts/truetype/kacst*
+usr/share/fonts/truetype/khmeros
+usr/share/fonts/truetype/lao
+usr/share/fonts/truetype/tibetan-machine
+usr/share/fonts/truetype/sinhala
+usr/share/fonts/X11/100dpi
+usr/share/fonts/X11/75dpi
+usr/share/fonts/X11/Type1
+usr/share/type1
+usr/share/fonts/type1
+usr/share/locale
+usr/include
+usr/lib/firmware/netronome
+usr/lib/firmware/mrvl
+usr/lib/firmware/amdgpu
+usr/lib/firmware/nvidia
+usr/lib/firmware/liquidio
+usr/lib/firmware/qcom
+usr/lib/firmware/mediatek
+usr/lib/firmware/ath11k
+usr/lib/firmware/ath12k
+usr/lib/firmware/ath10k
+usr/lib/firmware/cypress
+usr/lib/firmware/cirrus
+usr/lib/firmware/radeon
+usr/lib/firmware/xe
+usr/lib/firmware/qca
+usr/lib/firmware/rtw89
+usr/lib/firmware/intel
+usr/lib/firmware/qed
+usr/lib/firmware/cxgb4
+usr/lib/firmware/bnx2x
+usr/lib/firmware/cavium
+usr/lib/firmware/mellanox
+usr/lib/firmware/qlogic
+usr/lib/firmware/dpaa2
+usr/lib/firmware/ti-connectivity
+usr/lib/firmware/nxp
+usr/lib/firmware/marvell
+usr/lib/firmware/silabs
+usr/lib/firmware/rockchip
+usr/lib/firmware/meson
+usr/lib/firmware/amlogic
+var/lib/aspell
+var/lib/ispell
+var/lib/apt/lists
+var/cache/apt
+boot/initrd.img*
+EXCL
+
+  # Extract cleanly without needing root device nodes (-exclude-file skips bloat before decompressing!)
+  unsquashfs -o "$SQFS_OFFSET" -f -no-xattrs -d "$ROOTFS" -processors 2 -exclude-file "$EXCLUDE_FILE" -no-progress "$ISO_PATH" >/dev/null 2>&1 || true
+  mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/tmp" "$ROOTFS/run" "$ROOTFS/mnt"
+  chmod 1777 "$ROOTFS/tmp"
+
+  # Verify essential base directories extracted
+  if [ ! -d "$ROOTFS/usr/bin" ] || [ ! -f "$ROOTFS/usr/sbin/NetworkManager" ]; then
+    echo "[build-minimal-core | neon] ERROR: base rootfs extraction missing /usr/bin or NetworkManager" >&2
+    exit 1
+  fi
+
+  # 3. Extract core ce-net x86_64 binaries from zz-ce.squashfs + prebuilt binaries + freshly compiled ce-os-hub suite
+  echo "[build-minimal-core | neon] Injecting core ce-net x86_64 binaries (ce-door, ce-scale, ce-ota, ce-cap-exec, ce-hydrate, ce-os-hub) ..."
+  mkdir -p \
+    "$ROOTFS/usr/local/bin" \
+    "$ROOTFS/usr/local/share/ce-os/cells/ce-os-hub/.cell" \
+    "$ROOTFS/etc/ce-os" \
+    "$ROOTFS/etc/lightdm/lightdm.conf.d" \
+    "$ROOTFS/usr/share/xsessions" \
+    "$ROOTFS/etc/systemd/system/multi-user.target.wants" \
+    "$ROOTFS/etc/systemd/system/timers.target.wants" \
+    "$ROOTFS/var/lib/ce-os/hydrate/bundles" \
+    "$ROOTFS/var/lib/ce-os/cap-exec" \
+    "$ROOTFS/var/cache/ce-os/release-cache" \
+    "$ROOTFS/run/ce-os/cell-registry" \
+    "$ROOTFS/run/ce-os/sockets"
+
+  for zbin in ce-door ce-qwen ce-home cell-install state-store compute-job machine-stats; do
+    unsquashfs -processors 1 -cat "$ZZ_CE_SQFS" "usr/local/bin/${zbin}" > "$ROOTFS/usr/local/bin/${zbin}" 2>/dev/null || true
+    [ -s "$ROOTFS/usr/local/bin/${zbin}" ] && chmod 0755 "$ROOTFS/usr/local/bin/${zbin}"
+  done
+
+  install -m 0755 "$CE_SCALE_BIN" "$ROOTFS/usr/local/bin/ce-scale"
+  install -m 0755 "$CE_OTA_BIN" "$ROOTFS/usr/local/bin/ce-ota"
+  install -m 0755 "$HUB_BIN_DIR/ce-os-hub" "$ROOTFS/usr/local/bin/ce-os-hub"
+  install -m 0755 "$HUB_BIN_DIR/ce-cap-exec" "$ROOTFS/usr/local/bin/ce-cap-exec"
+  install -m 0755 "$HUB_BIN_DIR/ce-hydrate" "$ROOTFS/usr/local/bin/ce-hydrate"
+
+  if [ -f "$HOME/dev/ce-os-hub/.cell/dna.json" ]; then
+    install -m 0644 "$HOME/dev/ce-os-hub/.cell/dna.json" "$ROOTFS/usr/local/share/ce-os/cells/ce-os-hub/.cell/dna.json"
+  fi
+  if [ -f "$HOME/dev/ce-os-hub/cell.toml" ]; then
+    install -m 0644 "$HOME/dev/ce-os-hub/cell.toml" "$ROOTFS/usr/local/share/ce-os/cells/ce-os-hub/cell.toml"
+  fi
+
+  # Copy kernel & fast installer scripts into rootfs
+  mkdir -p "$ROOTFS/opt/ce-os/installer"
+  install -m 0755 "$ROOT_DIR/installer/ce-install.sh" "$ROOTFS/opt/ce-os/installer/ce-install.sh"
+  install -m 0755 "$ROOT_DIR/installer/ce-triage.sh" "$ROOTFS/opt/ce-os/installer/ce-triage.sh"
+
+  # 4. Install canonical ce-net browser launcher (WebKit2GTK 4.1 Dark Observatory + GTK3 fallback; ZERO hardcoded ports; ce:// with cell:// silent alias)
+  cat > "$ROOTFS/usr/local/bin/ce-net-browser" <<'BROWSEREOF'
+#!/usr/bin/env bash
+# [neon] ce-net minimal browser — canonical ce:// URI resolver + Dark Observatory WebKit2GTK 4.1 shell
+# ZERO hardcoded live app ports; silently normalizes legacy cell:// -> ce://.
+set -uo pipefail
+
+RAW_URI="${1:-ce://home}"
+case "$RAW_URI" in
+  cell://*) RAW_URI="ce://${RAW_URI#cell://}" ;;
+esac
+
+resolve_target() {
+  local uri="$1"
+  case "$uri" in
+    http://*|https://*) printf '%s' "$uri"; return 0 ;;
+  esac
+  local reg
+  for reg in "${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}" "${HOME:-/tmp}/.local/state/ce-os/cell-registry"; do
+    if [ -x /usr/local/bin/ce-os-hub ]; then
+      local ep
+      ep="$(/usr/local/bin/ce-os-hub --registry-dir "$reg" --resolve "$uri" 2>/dev/null || true)"
+      if [ -n "$ep" ]; then
+        printf '%s' "$ep"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+URL="$(resolve_target "$RAW_URI" || true)"
+if [ -z "$URL" ] && [ -x /usr/local/bin/ce-os-hub ]; then
+  USR_REG="${HOME:-/tmp}/.local/state/ce-os/cell-registry"
+  mkdir -p "$USR_REG"
+  /usr/local/bin/ce-os-hub --bind 127.0.0.1:0 --registry-dir "$USR_REG" >/dev/null 2>&1 &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.2
+    URL="$(resolve_target "$RAW_URI" || true)"
+    [ -n "$URL" ] && break
+  done
+fi
+
+# Prefer hydrated Chrome/Chromium if wave 1 already completed; otherwise native WebKit2GTK 4.1 Dark Observatory!
+for bin in google-chrome chromium chromium-browser; do
+  if command -v "$bin" >/dev/null 2>&1 && [ -n "$URL" ]; then
+    exec "$bin" --no-first-run --disable-infobars --app="$URL"
+  fi
+done
+
+exec python3 - "${URL:-about:blank}" "$RAW_URI" <<'PY'
+import sys
+url = sys.argv[1]
+uri = sys.argv[2]
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk
+    css = b"window,box{background:#070807;color:#eef0ec;font-family:monospace;}"
+    prov = Gtk.CssProvider()
+    prov.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    win = Gtk.Window(title=f"ce-net // {uri}")
+    win.set_default_size(1280, 760)
+    win.connect("destroy", Gtk.main_quit)
+    try:
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import WebKit2
+        wv = WebKit2.WebView()
+        wv.set_background_color(Gdk.RGBA(0.027, 0.031, 0.027, 1.0))
+        wv.load_uri(url)
+        win.add(wv)
+    except Exception:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(24); box.set_margin_start(28)
+        lbl = Gtk.Label(label=f"ce-net core minimal observatory | {uri} -> {url}")
+        box.pack_start(lbl, False, False, 0)
+        win.add(box)
+    win.show_all()
+    Gtk.main()
+except Exception as exc:
+    print(f"[ce-net-browser | neon] {uri} -> {url} (headless: {exc})")
+PY
+BROWSEREOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-net-browser"
+
+  # 5. Minimal Dark Observatory X11 kiosk session (unprivileged user, private 0700 runtime logs, respawn loop!)
+  cat > "$ROOTFS/usr/local/bin/ce-os-minimal-kiosk" <<'KIOSKEOF'
+#!/usr/bin/env bash
+# [neon] Minimal Dark Observatory X11 session for ce-net (runs as unprivileged user, NEVER root)
+set -uo pipefail
+
+LOG_DIR="${XDG_RUNTIME_DIR:-${HOME:-/tmp}/.local/state}/ce-os"
+mkdir -p "$LOG_DIR"
+chmod 0700 "$LOG_DIR" 2>/dev/null || true
+exec >>"${LOG_DIR}/kiosk.log" 2>&1
+
+command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "#070807" || true
+command -v xset >/dev/null 2>&1 && { xset s off; xset -dpms; xset s noblank; } || true
+if command -v xfwm4 >/dev/null 2>&1; then
+  xfwm4 --compositor=off --replace >/dev/null 2>&1 &
+  sleep 0.3
+fi
+
+# Auto-respawn loop: closing browser cleanly (exit 0) never drops the user out of X11!
+while true; do
+  /usr/local/bin/ce-net-browser "ce://home" || true
+  sleep 1
+done
+KIOSKEOF
+  chmod 0755 "$ROOTFS/usr/local/bin/ce-os-minimal-kiosk"
+
+  cat > "$ROOTFS/usr/share/xsessions/ce-os-minimal.desktop" <<'XSEOF'
+[Desktop Entry]
+Name=ce-os core minimal (ce-net)
+Comment=Dark Observatory minimal ce-net shell with background hydration & immediate $1/day ai.api.qwen4
+Exec=/usr/local/bin/ce-os-minimal-kiosk
+Type=Application
+DesktopNames=ce-os
+XSEOF
+
+  cat > "$ROOTFS/etc/lightdm/lightdm.conf.d/99-ce-os-minimal.conf" <<'LDMEOF'
+# [neon] Core Minimal ce-os LightDM autologin as unprivileged user (never root)
+[Seat:*]
+autologin-user=user
+autologin-user-timeout=0
+autologin-session=ce-os-minimal
+user-session=ce-os-minimal
+greeter-session=lightdm-gtk-greeter
+LDMEOF
+
+  cat > "$ROOTFS/etc/lightdm/lightdm-gtk-greeter.conf" <<'GREETEOF'
+[greeter]
+background=#070807
+theme-name=Adwaita-dark
+font-name=JetBrains Mono 11
+hide-user-image=true
+GREETEOF
+
+  # Ensure passwordless LightDM autologin works reliably even if account password is unset
+  mkdir -p "$ROOTFS/etc/pam.d"
+  cat > "$ROOTFS/etc/pam.d/lightdm-autologin" <<'PAMEOF'
+#%PAM-1.0
+auth      requisite pam_nologin.so
+auth      sufficient pam_permit.so
+@include common-account
+session   [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session   required pam_limits.so
+@include common-session
+session   [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+@include common-password
+PAMEOF
+
+  # 6. Systemd service units for core minimal runtime + post-boot background hydration + $1/day ai.api.qwen4
+  cat > "$ROOTFS/etc/systemd/system/ce-door.service" <<'UNIT'
+[Unit]
+Description=ce-net core minimal ce-door daemon
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-door
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-scale.service" <<'UNIT'
+[Unit]
+Description=ce-net core minimal ce-scale peer gossip & capability mesh
+After=network-online.target ce-door.service
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-scale
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-hydrate.service" <<'UNIT'
+[Unit]
+Description=ce-net post-boot background hydrator (Chrome, VS Code, local Qwen4, dev stack) + immediate $1/day ai.api.qwen4
+After=network-online.target ce-door.service
+Wants=network-online.target
+[Service]
+Type=simple
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/ce-hydrate daemon --state-dir /var/lib/ce-os/hydrate --socket-dir /run/ce-os/sockets --registry-dir /run/ce-os/cell-registry
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-os-hub.service" <<'UNIT'
+[Unit]
+Description=ce-net Dark Observatory browser hub & CE-DISC-1 resolver (ephemeral bind)
+After=network.target ce-hydrate.service
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-os-hub --bind 127.0.0.1:0 --state-dir /var/lib/ce-os --registry-dir /run/ce-os/cell-registry
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-cap-exec-announce.service" <<'UNIT'
+[Unit]
+Description=ce-net ce-cap-exec CE-DISC-1 capability announcement
+After=network.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-cap-exec announce --state-dir /var/lib/ce-os/cap-exec --registry-dir /run/ce-os/cell-registry
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-ota.service" <<'UNIT'
+[Unit]
+Description=ce-net signed OTA & LAN cache sync
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-ota status
+UNIT
+
+  cat > "$ROOTFS/etc/systemd/system/ce-ota.timer" <<'UNIT'
+[Unit]
+Description=ce-net periodic signed OTA check
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=15m
+[Install]
+WantedBy=timers.target
+UNIT
+
+  # Ensure unprivileged 'user' (UID 1000, unlocked passwordless/autologin-ready) exists even on direct unsquashfs disk installs!
+  mkdir -p "$ROOTFS/home/user/.config" "$ROOTFS/home/user/.local/state/ce-os"
+  if [ -f "$ROOTFS/etc/passwd" ] && ! grep -q '^user:' "$ROOTFS/etc/passwd"; then
+    printf 'user:x:1000:1000:ce-os user:/home/user:/bin/bash\n' >> "$ROOTFS/etc/passwd"
+  fi
+  if [ -f "$ROOTFS/etc/group" ] && ! grep -q '^user:' "$ROOTFS/etc/group"; then
+    printf 'user:x:1000:\n' >> "$ROOTFS/etc/group"
+  fi
+  if [ -f "$ROOTFS/etc/shadow" ]; then
+    if ! grep -q '^user:' "$ROOTFS/etc/shadow"; then
+      printf 'user::20000:0:99999:7:::\n' >> "$ROOTFS/etc/shadow"
+    else
+      sed -i 's/^user:![^:]*:/user::/' "$ROOTFS/etc/shadow"
+    fi
+  fi
+  for grp in sudo video audio netdev plugdev; do
+    if [ -f "$ROOTFS/etc/group" ] && grep -q "^${grp}:" "$ROOTFS/etc/group"; then
+      grep -qE "^${grp}:.*[:,]user(,|$)" "$ROOTFS/etc/group" || sed -i "s/^${grp}:\([^:]*\):\([^:]*\):$/${grp}:\1:\2:user/; s/^${grp}:\([^:]*\):\([^:]*\):\([^[:space:]]\+\)$/${grp}:\1:\2:\3,user/" "$ROOTFS/etc/group"
+    fi
+  done
+
+  cat > "$ROOTFS/etc/systemd/system/ce-firstboot-user.service" <<'UNIT'
+[Unit]
+Description=ce-net ensure unprivileged user account unlocked and home ownership restored before LightDM
+DefaultDependencies=no
+After=local-fs.target
+Before=lightdm.service display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'id -u user >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash -G sudo,video,audio,netdev,plugdev user; passwd -d user >/dev/null 2>&1 || true; mkdir -p /home/user/.config /home/user/.local/state/ce-os; chown -R 1000:1000 /home/user'
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  for svc in ce-firstboot-user.service ce-door.service ce-scale.service ce-hydrate.service ce-os-hub.service ce-cap-exec-announce.service; do
+    ln -sfn "/etc/systemd/system/${svc}" "$ROOTFS/etc/systemd/system/multi-user.target.wants/${svc}"
+  done
+  ln -sfn "/etc/systemd/system/ce-ota.timer" "$ROOTFS/etc/systemd/system/timers.target.wants/ce-ota.timer"
+
+  # 7. Canonical lowercase ce-net OS branding
+  cat > "$ROOTFS/etc/os-release" <<'OSREL'
+PRETTY_NAME="ce-os 2026.12 (ce-net core minimal)"
+NAME="ce-os"
+VERSION_ID="2026.12"
+VERSION="2026.12 (ce-net core minimal)"
+ID=ce-os
+ID_LIKE=debian
+HOME_URL="https://ce-net.com/"
+OSREL
+
+  # 8. Compress with zstd (level 6, 1M block, 4 procs: <650MB footprint + fast build + blazing <60s unpack!)
+  local SQFS_OUT="${OUT_DIR}/ce-os-core-minimal-x86_64.squashfs"
+  local SQFS_TMP="${OUT_DIR}/.ce-os-core-minimal-x86_64.squashfs.tmp"
+  rm -f "$SQFS_TMP"
+  echo "[build-minimal-core | neon] Staging uncompressed size: $(du -sh "$ROOTFS" | awk '{print $1}')"
+  echo "[build-minimal-core | neon] Packing zstd SquashFS -> $SQFS_OUT ..."
+  mksquashfs "$ROOTFS" "$SQFS_TMP" -all-root -noappend -comp zstd -Xcompression-level 6 -b 1M -processors 4 -no-progress
+  mv -f "$SQFS_TMP" "$SQFS_OUT"
+
+  local SIZE_BYTES
+  SIZE_BYTES="$(stat -c '%s' "$SQFS_OUT")"
+  local SIZE_MB=$(( (SIZE_BYTES + 1048575) / 1048576 ))
+  local MAX_BYTES=$((MAX_MB * 1024 * 1024))
+  local SHA
+  SHA="$(sha256sum "$SQFS_OUT" | awk '{print $1}')"
+  printf '%s  %s\n' "$SHA" "$(basename "$SQFS_OUT")" > "${SQFS_OUT}.sha256"
+
+  echo "[build-minimal-core | neon] Built $SQFS_OUT: ${SIZE_BYTES} bytes (${SIZE_MB} MiB), sha256=${SHA}"
+  if [ "$SIZE_BYTES" -ge "$MAX_BYTES" ]; then
+    echo "[build-minimal-core | neon] ERROR: SquashFS ${SIZE_MB} MiB exceeds hard <${MAX_MB} MiB budget!" >&2
+    exit 1
+  fi
+
+  # Verify required components inside the final SquashFS
+  local LISTING="$WORK_DIR/sqfs-list.txt"
+  unsquashfs -ll "$SQFS_OUT" > "$LISTING"
+  local MISSING=0
+  for req_path in \
+    "boot/vmlinuz-6.12" \
+    "usr/sbin/NetworkManager" \
+    "lib/systemd/systemd" \
+    "usr/bin/Xorg" \
+    "usr/local/bin/ce-door" \
+    "usr/local/bin/ce-scale" \
+    "usr/local/bin/ce-ota" \
+    "usr/local/bin/ce-cap-exec" \
+    "usr/local/bin/ce-hydrate" \
+    "usr/local/bin/ce-os-hub" \
+    "usr/local/bin/ce-net-browser" \
+    "etc/systemd/system/ce-hydrate.service"
+  do
+    if ! grep -q "$req_path" "$LISTING"; then
+      echo "[build-minimal-core | neon] ERROR: required path missing from SquashFS: $req_path" >&2
+      MISSING=1
+    fi
+  done
+  if [ "$MISSING" -ne 0 ]; then
+    exit 1
+  fi
+
+  # Export companion kernel + initrd.img alongside SquashFS for direct bootable --device installs
+  local COMP_KERNEL=""
+  COMP_KERNEL="$(ls -1 "$ROOTFS"/boot/vmlinuz-* 2>/dev/null | head -n 1 || true)"
+  if [ -n "$COMP_KERNEL" ] && [ -f "$COMP_KERNEL" ]; then
+    cp -f "$COMP_KERNEL" "${OUT_DIR}/vmlinuz"
+  fi
+  if [ -f "${ROOT_DIR}/out/b8e4/release-lab/boot-initrd" ]; then
+    cp -f "${ROOT_DIR}/out/b8e4/release-lab/boot-initrd" "${OUT_DIR}/initrd.img"
+  else
+    isoinfo -J -x /live/initrd.img -i "$ISO_PATH" > "${OUT_DIR}/initrd.img" 2>/dev/null || true
+  fi
+  local INITRD_SHA=""
+  [ -s "${OUT_DIR}/initrd.img" ] && INITRD_SHA="$(sha256sum "${OUT_DIR}/initrd.img" | awk '{print $1}')"
+
+  cat > "${OUT_DIR}/ce-os-core-minimal-manifest.json" <<MANIFEST
+{
+  "author_tag": "[neon]",
+  "brand": "ce-net",
+  "profile": "core-minimal-fastboot",
+  "arch": "x86_64",
+  "squashfs": "$(basename "$SQFS_OUT")",
+  "companion_vmlinuz": "vmlinuz",
+  "companion_initrd": "initrd.img",
+  "companion_initrd_sha256": "${INITRD_SHA}",
+  "size_bytes": ${SIZE_BYTES},
+  "size_mib": ${SIZE_MB},
+  "budget_mib": ${MAX_MB},
+  "under_650mb": true,
+  "sha256": "${SHA}",
+  "compression": "zstd-6-1M",
+  "core_components": [
+    "linux-6.12-amd64",
+    "systemd",
+    "NetworkManager",
+    "minimal-xorg-lightdm-webkit2gtk",
+    "ce-door",
+    "ce-scale",
+    "ce-ota",
+    "ce-cap-exec",
+    "ce-hydrate",
+    "ce-os-hub",
+    "ce-net-browser"
+  ],
+  "immediate_ai": {
+    "capability": "ai.api.qwen4",
+    "ce_uri": "ce://llm/qwen4",
+    "daily_cap_usd": 1.0,
+    "transport": "ce-wire-unix",
+    "zero_internal_llm_http": true
+  },
+  "post_boot_hydration_waves": [
+    "chrome",
+    "vscode",
+    "local-qwen4",
+    "dev-stack"
+  ]
+}
+MANIFEST
+  echo "[build-minimal-core | neon] PASS: Core Minimal ce-os SquashFS verified (${SIZE_MB} MiB < ${MAX_MB} MiB)!"
+  return 0
+}
+
+if [ "${1:-}" = "--minimal-core" ]; then
+  shift
+  build_minimal_core_squashfs "$@"
+  exit 0
+fi
+
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 WORK_DIR="$(mktemp -d /tmp/ceos-build.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
