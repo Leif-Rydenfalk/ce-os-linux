@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Google Chrome
+GenericName=Web & CE-Net Browser
+Comment=GPU-accelerated Google Chrome / Chromium / CE-Net Browser
+Exec=/usr/local/bin/ce-launch-chrome %U
+Icon=ce-obs-chrome
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/ce;
+StartupNotify=true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=VS Code
+GenericName=Code & Mod Editor
+Comment=Open VS Code (or 1-click install via ce://market) to code & mod Emberwild and .cell apps
+Exec=/usr/local/bin/ce-launch-vscode %F
+Icon=ce-obs-vscode
+Terminal=false
+Categories=Development;IDE;TextEditor;
+StartupNotify=true

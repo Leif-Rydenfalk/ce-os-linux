@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Browser
+GenericName=CE-Net & Web Browser
+Comment=Browse ce://home, ce://market, and the web with hardware GPU acceleration
+Exec=/usr/local/bin/ce-launch-chrome %U
+Icon=ce-obs-browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true

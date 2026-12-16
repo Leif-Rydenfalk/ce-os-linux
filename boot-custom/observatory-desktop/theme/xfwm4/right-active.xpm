@@ -1,0 +1,13 @@
+/* XPM */
+static char * right_active[] = {
+"2 8 2 1",
+"T	c #f5a524",
+"B	c #0d0f0d",
+"BT",
+"BT",
+"BT",
+"BT",
+"BT",
+"BT",
+"BT",
+"BT"};

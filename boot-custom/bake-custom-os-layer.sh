@@ -1,0 +1,629 @@
+#!/usr/bin/env bash
+# [neon] author: neon
+# Deterministic, zero-XFCE, real bootable Custom ce-os Overlay Layer Builder.
+#
+# Builds:
+#   boot-custom/out/zzzzzz-ce-os-custom.squashfs         (zstd SquashFS overlay layer)
+#   boot-custom/out/zzzzzz-ce-os-custom.squashfs.sha256  (SHA-256 checksum)
+#   boot-custom/out/grub-bundle/                         (ready-to-drop GRUB theme + fonts + grub.cfg)
+#   boot-custom/out/ce-os-custom-layer-manifest.json     (layer metadata & binary arch inventory)
+#
+# Usage:
+#   ./bake-custom-os-layer.sh [--out-dir <dir>] [--bin-dir <dir>] [--skin <obsidian-glass>]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+OUT_DIR="${SCRIPT_DIR}/out"
+BIN_DIR="${SCRIPT_DIR}/bin/linux-x86_64"
+DEFAULT_SKIN="${CE_OS_DEFAULT_SKIN:-foreman-observatory}"
+LAYER_VERSION="${CE_OS_LAYER_VERSION:-2026.12.1}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --bin-dir) BIN_DIR="$2"; shift 2 ;;
+    --skin)    DEFAULT_SKIN="$2"; shift 2 ;;
+    --version) LAYER_VERSION="$2"; shift 2 ;;
+    -h|--help)
+      echo "Usage: $0 [--out-dir <dir>] [--bin-dir <dir>] [--skin <skin-id>] [--version <ver>]"
+      exit 0
+      ;;
+    *) echo "[bake-custom-os-layer | neon] unknown arg: $1" >&2; exit 1 ;;
+  esac
+done
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+if ! command -v mksquashfs >/dev/null 2>&1; then
+  echo "[bake-custom-os-layer | neon] ERROR: mksquashfs not found in PATH" >&2
+  exit 1
+fi
+
+# Verify all 5 native Linux binaries exist
+REQUIRED_BINS=(ce-wayland-shell ce-installer ce-ota ce-gpu-fabric ce-market)
+for b in "${REQUIRED_BINS[@]}"; do
+  if [ ! -x "${BIN_DIR}/${b}" ]; then
+    echo "[bake-custom-os-layer | neon] ERROR: missing executable Linux binary: ${BIN_DIR}/${b}" >&2
+    exit 1
+  fi
+done
+
+STAGE="${OUT_DIR}/rootfs-stage"
+GRUB_BUNDLE="${OUT_DIR}/grub-bundle"
+rm -rf "$STAGE" "$GRUB_BUNDLE"
+mkdir -p "$OUT_DIR" "$STAGE" "$GRUB_BUNDLE/boot/grub/themes/ce-os" "$GRUB_BUNDLE/boot/grub/fonts"
+
+echo "[bake-custom-os-layer | neon] Staging rootfs in ${STAGE} (default skin=${DEFAULT_SKIN}) ..."
+
+# Directory skeleton
+mkdir -p \
+  "${STAGE}/usr/local/bin" \
+  "${STAGE}/usr/local/share/ce-os/skins" \
+  "${STAGE}/usr/local/share/ce-os/tokens" \
+  "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/.cell" \
+  "${STAGE}/usr/local/share/ce-os/cells/ce-market/.cell" \
+  "${STAGE}/usr/share/plymouth/themes/ce-os" \
+  "${STAGE}/usr/share/wayland-sessions" \
+  "${STAGE}/usr/share/xsessions" \
+  "${STAGE}/usr/share/applications" \
+  "${STAGE}/usr/lib" \
+  "${STAGE}/boot/grub/themes/ce-os" \
+  "${STAGE}/boot/grub/fonts" \
+  "${STAGE}/etc/ce-os/skins" \
+  "${STAGE}/etc/ce-os/ota" \
+  "${STAGE}/etc/ce-os/identity" \
+  "${STAGE}/etc/greetd" \
+  "${STAGE}/etc/lightdm/lightdm.conf.d" \
+  "${STAGE}/etc/plymouth" \
+  "${STAGE}/etc/initramfs-tools/hooks" \
+  "${STAGE}/etc/default" \
+  "${STAGE}/etc/grub.d" \
+  "${STAGE}/etc/X11" \
+  "${STAGE}/etc/xdg/autostart" \
+  "${STAGE}/etc/calamares/modules" \
+  "${STAGE}/etc/NetworkManager/conf.d" \
+  "${STAGE}/etc/NetworkManager/system-connections" \
+  "${STAGE}/etc/systemd/system/multi-user.target.wants" \
+  "${STAGE}/etc/systemd/system/graphical.target.wants" \
+  "${STAGE}/etc/systemd/system/network-online.target.wants" \
+  "${STAGE}/etc/systemd/system/timers.target.wants" \
+  "${STAGE}/etc/systemd/user/ce-os-wayland.target.wants" \
+  "${STAGE}/etc/skel/.config/ce-os-shell" \
+  "${STAGE}/etc/skel/.config/niri" \
+  "${STAGE}/etc/skel/.config/cosmic/com.system76.CosmicTheme/v1" \
+  "${STAGE}/var/cache/ce-os/release-cache" \
+  "${STAGE}/var/lib/ce-os/market" \
+  "${STAGE}/var/lib/ce-os/ota" \
+  "${STAGE}/opt/ce-os/slots/a" \
+  "${STAGE}/opt/ce-os/slots/b" \
+  "${STAGE}/opt/ce-os/os-slots/a" \
+  "${STAGE}/opt/ce-os/os-slots/b"
+
+# 1. Install native Linux x86_64 binaries + compatibility symlink
+for b in "${REQUIRED_BINS[@]}"; do
+  install -m 0755 "${BIN_DIR}/${b}" "${STAGE}/usr/local/bin/${b}"
+done
+ln -sfn ce-wayland-shell "${STAGE}/usr/local/bin/ce-os-shell"
+
+# 2. Install session, zero-touch Wi-Fi, mesh auto-join, GPU fabric, & CE-Net Browser scripts
+install -m 0755 "${REPO_ROOT}/desktop/wayland-shell/session/ce-os-session.sh" "${STAGE}/usr/local/bin/ce-os-session"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-boot-dispatch.sh" "${STAGE}/usr/local/bin/ce-os-boot-dispatch"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-greeter-launch.sh" "${STAGE}/usr/local/bin/ce-os-greeter-launch"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-x11-kiosk.sh" "${STAGE}/usr/local/bin/ce-os-x11-kiosk"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.sh" "${STAGE}/usr/local/bin/ce-bwrap-check"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.sh" "${STAGE}/usr/local/bin/ce-wifi-autoconnect"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.sh" "${STAGE}/usr/local/bin/ce-mesh-autojoin"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-net-browser.sh" "${STAGE}/usr/local/bin/ce-net-browser"
+
+# 3. Install all 7 hot-switchable OS skins (foreman-observatory default) + canonical Dark Observatory tokens
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/skins/"*.toml "${STAGE}/usr/local/share/ce-os/skins/"
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/skins/"*.toml "${STAGE}/etc/ce-os/skins/"
+if [ -f "${REPO_ROOT}/desktop/wayland-shell/tokens/ce-os-observatory.json" ]; then
+  install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/tokens/ce-os-observatory.json" "${STAGE}/usr/local/share/ce-os/tokens/ce-os-observatory.json"
+  install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/tokens/observatory-hud.css" "${STAGE}/usr/local/share/ce-os/tokens/observatory-hud.css" 2>/dev/null || true
+  install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/tokens/observatory-hud.js" "${STAGE}/usr/local/share/ce-os/tokens/observatory-hud.js" 2>/dev/null || true
+fi
+cp -f "${REPO_ROOT}/desktop/wayland-shell/skins/${DEFAULT_SKIN}.toml" "${STAGE}/etc/ce-os/skin.toml"
+printf '%s\n' "${DEFAULT_SKIN}" > "${STAGE}/etc/ce-os/default-skin"
+
+# Dual-interop cell manifests (.cell/dna.json + cell.toml)
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/cell.toml" "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/cell.toml"
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/.cell/dna.json" "${STAGE}/usr/local/share/ce-os/cells/ce-os-shell/.cell/dna.json"
+cat > "${STAGE}/usr/local/share/ce-os/cells/ce-market/cell.toml" <<'EOF'
+# [neon] author: neon — CE-Net Marketplace & Capability Registry Cell
+[cell]
+id = "ce-market"
+name = "ce-market"
+version = "0.1.0"
+capabilities = ["market.catalog", "ui.market", "ui.home"]
+entrypoint = "/usr/local/bin/ce-market"
+github_url = "https://github.com/Leif-Rydenfalk/ce-os-linux/tree/main/boot-custom/market"
+EOF
+cat > "${STAGE}/usr/local/share/ce-os/cells/ce-market/.cell/dna.json" <<'EOF'
+{
+  "schema": "ce-dot/dna@1",
+  "id": "ce-market",
+  "capabilities": ["market.catalog", "ui.market", "ui.home"],
+  "entrypoint": "/usr/local/bin/ce-market",
+  "github_url": "https://github.com/Leif-Rydenfalk/ce-os-linux/tree/main/boot-custom/market",
+  "ephemeral_bind": true
+}
+EOF
+
+# Pre-render default skin configs into /etc/skel using host ce-os-shell if available
+HOST_SHELL_BIN="${REPO_ROOT}/desktop/wayland-shell/target/release/ce-os-shell"
+if [ -x "$HOST_SHELL_BIN" ]; then
+  XDG_CONFIG_HOME="${STAGE}/etc/skel/.config" "$HOST_SHELL_BIN" skin set "$DEFAULT_SKIN" >/dev/null 2>&1 || true
+fi
+cp -f "${STAGE}/etc/ce-os/skin.toml" "${STAGE}/etc/skel/.config/ce-os-shell/active-skin.toml"
+
+# 4. Preserve working base LightDM + Xorg graphical display server!
+# Never mask lightdm.service or xfce4-session.service when no native Wayland compositor
+# (greetd + niri/cosmic-comp/cage) is packaged in base filesystem.squashfs; doing so drops
+# real laptops straight to a text terminal on TTY1 with zero graphical UI!
+# greetd.service is installed with ConditionPathExists=/usr/sbin/greetd for future Wayland base images.
+cat > "${STAGE}/etc/greetd/config.toml" <<EOF
+# [neon] author: neon — ce-os Wayland Greeter config (active only when /usr/sbin/greetd exists)
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/ce-os-boot-dispatch"
+user = "root"
+EOF
+
+install -m 0644 "${SCRIPT_DIR}/zero-touch/greetd.service" "${STAGE}/etc/systemd/system/greetd.service"
+
+# Fullscreen Dark Observatory X11 kiosk session (optional fallback) + LightDM autologin into 100% Dark Observatory XFCE4 desktop
+cat > "${STAGE}/usr/share/xsessions/ce-os-observatory.desktop" <<'EOF'
+[Desktop Entry]
+Name=ce-os Dark Observatory Kiosk
+Comment=Fullscreen Dark Observatory CE-Net Shell Kiosk
+Exec=/usr/local/bin/ce-os-x11-kiosk
+Type=Application
+DesktopNames=ce-os
+EOF
+
+cat > "${STAGE}/etc/lightdm/lightdm.conf.d/99-ce-os-observatory.conf" <<'EOF'
+# [neon] author: neon — LightDM autologin into custom Dark Observatory XFCE4 desktop
+# (Full #070807 top bar & pinned dock, 1920x1080 planetary wallpaper, CE-Observatory GTK3+xfwm4,
+# 6 1-click desktop shortcuts, 1080p default resolution, hardware Mesa/Vulkan GPU acceleration)
+[Seat:*]
+autologin-user=user
+autologin-user-timeout=0
+autologin-session=xfce
+user-session=xfce
+greeter-session=lightdm-gtk-greeter
+EOF
+
+cat > "${STAGE}/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
+# [neon] author: neon — Dark Observatory LightDM greeter styling (#070807 ground + planetary wallpaper)
+[greeter]
+background=/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png
+theme-name=CE-Observatory
+icon-theme-name=Adwaita
+font-name=Noto Sans 10
+hide-user-image=true
+EOF
+
+# 4b. Install 100% custom Dark Observatory XFCE4 Desktop (GTK3+xfwm4, 9 SVG icons, planetary wallpaper,
+#     pinned dock, 6 1-click Desktop shortcuts, 1920x1080 xrandr setup, Mesa/Vulkan GPU offload)
+chmod +x "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" \
+         "${SCRIPT_DIR}/observatory-desktop/scripts/"*.sh
+"${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" --root "$STAGE"
+
+# Wave-1 RT-6: bubblewrap (bwrap) availability check hook
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" "${STAGE}/etc/systemd/system/ce-bwrap-check.service"
+ln -sfn /etc/systemd/system/ce-bwrap-check.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bwrap-check.service"
+
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-shell.service" "${STAGE}/etc/systemd/user/ce-os-shell.service"
+install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-wayland.target" "${STAGE}/etc/systemd/user/ce-os-wayland.target"
+ln -sfn ../ce-os-shell.service "${STAGE}/etc/systemd/user/ce-os-wayland.target.wants/ce-os-shell.service"
+
+# Zero-touch Wi-Fi auto-connect
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.service" "${STAGE}/etc/systemd/system/ce-wifi-autoconnect.service"
+ln -sfn /etc/systemd/system/ce-wifi-autoconnect.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-wifi-autoconnect.service"
+ln -sfn /etc/systemd/system/ce-wifi-autoconnect.service "${STAGE}/etc/systemd/system/network-online.target.wants/ce-wifi-autoconnect.service"
+
+# Instant Mesh Auto-Join & Live Compute Unit
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.service" "${STAGE}/etc/systemd/system/ce-mesh-autojoin.service"
+ln -sfn /etc/systemd/system/ce-mesh-autojoin.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-mesh-autojoin.service"
+ln -sfn /etc/systemd/system/ce-mesh-autojoin.service "${STAGE}/etc/systemd/system/graphical.target.wants/ce-mesh-autojoin.service"
+
+# Built-in Local + Mesh Marketplace & Capability Registry (zero hardcoded ports)
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-market.service" "${STAGE}/etc/systemd/system/ce-market.service"
+ln -sfn /etc/systemd/system/ce-market.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-market.service"
+ln -sfn /etc/systemd/system/ce-market.service "${STAGE}/etc/systemd/system/graphical.target.wants/ce-market.service"
+
+# GPU & Compute Fabric daemon (zero hardcoded ports)
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric.service" "${STAGE}/etc/systemd/system/ce-gpu-fabric.service"
+ln -sfn /etc/systemd/system/ce-gpu-fabric.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-gpu-fabric.service"
+
+# Remote OTA units (timer + 120s watchdog + LAN release-cache + Observatory desktop OTA sync)
+install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.service" "${STAGE}/etc/systemd/system/ce-ota.service"
+install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.timer" "${STAGE}/etc/systemd/system/ce-ota.timer"
+install -m 0644 "${SCRIPT_DIR}/ota/ce-ota-watchdog.service" "${STAGE}/etc/systemd/system/ce-ota-watchdog.service"
+install -m 0644 "${SCRIPT_DIR}/ota/ce-ota-cache.service" "${STAGE}/etc/systemd/system/ce-ota-cache.service"
+install -m 0644 "${SCRIPT_DIR}/ota/ce-observatory-ota-sync.service" "${STAGE}/etc/systemd/system/ce-observatory-ota-sync.service"
+ln -sfn /etc/systemd/system/ce-ota.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-ota.timer"
+ln -sfn /etc/systemd/system/ce-ota-watchdog.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-ota-watchdog.service"
+ln -sfn /etc/systemd/system/ce-ota-cache.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-ota-cache.service"
+ln -sfn /etc/systemd/system/ce-observatory-ota-sync.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-observatory-ota-sync.service"
+ln -sfn a "${STAGE}/opt/ce-os/slots/current"
+ln -sfn a "${STAGE}/opt/ce-os/os-slots/current"
+
+# NetworkManager autoconnect tuning + instant Ethernet DHCP
+cat > "${STAGE}/etc/NetworkManager/conf.d/10-ce-os-autoconnect.conf" <<'EOF'
+# [neon] author: neon — Zero-touch Wi-Fi & Ethernet autoconnect
+[main]
+plugins=keyfile
+
+[ifupdown]
+managed=true
+
+[device]
+wifi.scan-rand-mac-address=no
+EOF
+
+cat > "${STAGE}/etc/NetworkManager/system-connections/ce-eth-auto.nmconnection" <<'EOF'
+[connection]
+id=ce-eth-auto
+uuid=c3050000-0000-4000-8000-000000000001
+type=ethernet
+autoconnect=true
+autoconnect-priority=110
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+EOF
+chmod 0600 "${STAGE}/etc/NetworkManager/system-connections/ce-eth-auto.nmconnection"
+
+# 6. Neutralize noisy stock XFCE popups while PRESERVING ce-home.desktop (session.py -> Calamares GUI on ceinstall=1, ce-home GUI on live/installed desktop!)
+XFCE_AUTOSTARTS=(
+  xfce4-tips-autostart.desktop
+  xscreensaver.desktop
+  light-locker.desktop
+  calamares-desktop-icon.desktop
+)
+for desk in "${XFCE_AUTOSTARTS[@]}"; do
+  cat > "${STAGE}/etc/xdg/autostart/${desk}" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Disabled by ce-os (${desk})
+Hidden=true
+NoDisplay=true
+X-GNOME-Autostart-enabled=false
+EOF
+done
+
+# Ensure Calamares unpackfs (if invoked) ALSO unpacks our top custom OS layer onto the target SSD
+cat > "${STAGE}/etc/calamares/modules/unpackfs.conf" <<'EOF'
+---
+unpack:
+    - source: "/run/live/medium/live/filesystem.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zz-ce.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zzz-office.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zzzz-locations.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zzzzz-defab.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zzzzzz-compute.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+    - source: "/run/live/medium/live/zzzzzzz-ce-os-custom.squashfs"
+      sourcefs: "squashfs"
+      destination: ""
+EOF
+
+# Custom ce-os Wayland session, CE-Net Browser default handler, & native desktop launchers
+cat > "${STAGE}/usr/share/wayland-sessions/ce-os.desktop" <<'EOF'
+[Desktop Entry]
+Name=ce-os Sovereign Wayland Shell
+Comment=Native Rust Wayland Shell (obsidian-glass + 5 hot-switchable skins)
+Exec=/usr/local/bin/ce-os-session
+Type=Application
+DesktopNames=ce-os
+EOF
+
+cat > "${STAGE}/usr/share/applications/ce-net-browser.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=CE-Net Browser & Marketplace
+GenericName=Sovereign Mesh Browser
+Comment=Browse ce://home, ce://market, install .cell apps, share capabilities, and contribute on GitHub
+Exec=/usr/local/bin/ce-net-browser %u
+Terminal=false
+Categories=Network;WebBrowser;System;
+MimeType=x-scheme-handler/ce;x-scheme-handler/http;x-scheme-handler/https;text/html;
+StartupNotify=true
+EOF
+
+cat > "${STAGE}/usr/share/applications/ce-installer.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Install ce-os
+Comment=Native Rust 4-Step ce-os Installer & Skin Picker
+Exec=/usr/local/bin/ce-installer wizard
+Terminal=true
+Categories=System;
+EOF
+
+cat > "${STAGE}/usr/share/applications/ce-skin-switcher.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Switch ce-os Skin
+Comment=Zero-restart hot-switch between obsidian-glass, nairobi-solar, nordic-mono, defab-tactical, shop-host, school-studio
+Exec=/usr/local/bin/ce-wayland-shell skin cycle
+Terminal=false
+Categories=Settings;DesktopSettings;
+EOF
+
+cat > "${STAGE}/etc/xdg/mimeapps.list" <<'EOF'
+[Default Applications]
+x-scheme-handler/ce=ce-net-browser.desktop
+x-scheme-handler/http=ce-net-browser.desktop
+x-scheme-handler/https=ce-net-browser.desktop
+text/html=ce-net-browser.desktop
+EOF
+
+cat > "${STAGE}/etc/xdg/autostart/ce-net-browser-welcome.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=CE-Net Browser (Marketplace)
+Comment=Opens ce://market via emergent cell.registry resolution on live/installed desktop login (skipped during ceinstall=1 installer)
+Exec=/bin/sh -c 'grep -Eq "(^| )ceinstall=1( |$)" /proc/cmdline || /usr/local/bin/ce-net-browser ce://market'
+X-GNOME-Autostart-enabled=true
+EOF
+
+# 7. Custom Plymouth Boot Splash Theme (/usr/share/plymouth/themes/ce-os + plymouthd.conf)
+cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/ce-os.plymouth" "${STAGE}/usr/share/plymouth/themes/ce-os/"
+cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/ce-os.script" "${STAGE}/usr/share/plymouth/themes/ce-os/"
+cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/"*.png "${STAGE}/usr/share/plymouth/themes/ce-os/"
+install -m 0755 "${SCRIPT_DIR}/plymouth/ce-os-splash/initramfs-hook-ce-os-plymouth" "${STAGE}/etc/initramfs-tools/hooks/ce-os-plymouth"
+cat > "${STAGE}/etc/plymouth/plymouthd.conf" <<'EOF'
+# [neon] author: neon — ce-os Plymouth Orbital Boot Splash
+[Daemon]
+Theme=ce-os
+ShowDelay=0
+DeviceTimeout=5
+EOF
+
+# 8. Custom OS Branding (/etc/os-release, /usr/lib/os-release, /etc/motd, /etc/issue) — ZERO stock Debian!
+cat > "${STAGE}/etc/os-release" <<'EOF'
+NAME="ce-os"
+PRETTY_NAME="ce-os 2026.12 (Sovereign Mesh)"
+ID=ce-os
+ID_LIKE=debian
+VERSION_ID="2026.12"
+VERSION="2026.12 (Sovereign Mesh)"
+VERSION_CODENAME=sovereign
+HOME_URL="https://ce-net.com"
+SUPPORT_URL="https://github.com/Leif-Rydenfalk/ce-os-linux"
+BUG_REPORT_URL="https://github.com/Leif-Rydenfalk/ce-os-linux/issues"
+ANSI_COLOR="1;36"
+LOGO=ce-os
+EOF
+cp -f "${STAGE}/etc/os-release" "${STAGE}/usr/lib/os-release"
+
+cat > "${STAGE}/etc/motd" <<'EOF'
+
+  ██████╗███████╗       ██████╗ ███████╗
+ ██╔════╝██╔════╝      ██╔═══██╗██╔════╝
+ ██║     █████╗  █████╗██║   ██║███████╗
+ ██║     ██╔══╝  ╚════╝██║   ██║╚════██║
+ ╚██████╗███████╗      ╚██████╔╝███████║
+  ╚═════╝╚══════╝       ╚═════╝ ╚══════╝
+  ce-os 2026.12 (Sovereign Mesh) · Ed25519 Capability OS [neon]
+
+  Skins:   ce-wayland-shell skin list | set <obsidian-glass|nairobi-solar|nordic-mono|defab-tactical|shop-host|school-studio>
+  Browser: ce-net-browser ce://market  (emergent cell.registry discovery)
+  Install: ce-installer wizard
+  GPU:     ce-gpu-fabric probe
+  OTA:     ce-ota status --target-root /
+
+EOF
+printf 'ce-os 2026.12 (Sovereign Mesh) \\n \\l\n\n' > "${STAGE}/etc/issue"
+printf 'ce-os 2026.12 (Sovereign Mesh)\n' > "${STAGE}/etc/issue.net"
+
+# Install /etc/default/grub & /etc/grub.d/09_ce_os_custom for installed systems FIRST
+"${SCRIPT_DIR}/grub/ce-os-theme/install-grub-theme.sh" --root "$STAGE" --no-update >/dev/null
+cp -f "${SCRIPT_DIR}/grub/ce-os-theme/menu_c.png" "${STAGE}/boot/grub/themes/ce-os/terminal_box_c.png"
+
+# Synthesize custom 1280x720 GRUB background.png combining the top UEFI bootloader chrome from
+# boot-custom/previews/01-grub-boot.png (y=0..84) over the clean obsidian radial glow (y=84..720)
+# so GRUB renders the exact custom header without overlapping menu text!
+PREVIEW_PNG="${SCRIPT_DIR}/previews/01-grub-boot.png"
+BASE_BG="${SCRIPT_DIR}/grub/ce-os-theme/background.png"
+DEST_BG="${STAGE}/boot/grub/themes/ce-os/background.png"
+if [ -f "$PREVIEW_PNG" ] && [ -f "$BASE_BG" ] && command -v python3 >/dev/null 2>&1; then
+  python3 - "$PREVIEW_PNG" "$BASE_BG" "$DEST_BG" <<'PY' || cp -f "$BASE_BG" "$DEST_BG"
+import struct, sys, zlib
+
+def read_png(path):
+    raw = open(path, "rb").read()
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, w, h, idat = 8, 0, 0, bytearray()
+    while pos < len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos:pos+8])
+        data = raw[pos+8:pos+8+length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", data[:10])
+            assert bd == 8 and ct == 6, f"expected 8-bit RGBA, got bd={bd} ct={ct}"
+        elif ctype == b"IDAT":
+            idat.extend(data)
+        elif ctype == b"IEND":
+            break
+    decomp = zlib.decompress(bytes(idat))
+    stride = w * 4
+    rows = []
+    i = 0
+    for _ in range(h):
+        ftype = decomp[i]
+        row = bytearray(decomp[i+1:i+1+stride])
+        i += 1 + stride
+        if ftype == 1:
+            for x in range(4, stride):
+                row[x] = (row[x] + row[x-4]) & 0xFF
+        elif ftype == 2 and rows:
+            prev = rows[-1]
+            for x in range(stride):
+                row[x] = (row[x] + prev[x]) & 0xFF
+        elif ftype == 3:
+            prev = rows[-1] if rows else bytes(stride)
+            for x in range(stride):
+                a = row[x-4] if x >= 4 else 0
+                row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xFF
+        elif ftype == 4:
+            prev = rows[-1] if rows else bytes(stride)
+            for x in range(stride):
+                a = row[x-4] if x >= 4 else 0
+                b = prev[x]
+                c = prev[x-4] if x >= 4 else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[x] = (row[x] + pr) & 0xFF
+        rows.append(bytes(row))
+    return w, h, rows
+
+def write_png(path, w, h, rows):
+    def chunk(ct, data):
+        return struct.pack(">I", len(data)) + ct + data + struct.pack(">I", zlib.crc32(ct + data) & 0xFFFFFFFF)
+    raw_scan = bytearray()
+    for r in rows:
+        raw_scan.append(0)
+        raw_scan.extend(r)
+    out = bytearray(b"\x89PNG\r\n\x1a\n")
+    out.extend(chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)))
+    out.extend(chunk(b"IDAT", zlib.compress(bytes(raw_scan), 6)))
+    out.extend(chunk(b"IEND", b""))
+    open(path, "wb").write(out)
+
+pw, ph, prows = read_png(sys.argv[1])
+bw, bh, brows = read_png(sys.argv[2])
+assert (pw, ph) == (bw, bh) == (1280, 720)
+combined = prows[:84] + brows[84:]
+write_png(sys.argv[3], bw, bh, combined)
+PY
+fi
+
+if [ -f "${SCRIPT_DIR}/grub/ce-os-theme/unicode.pf2" ]; then
+  cp -f "${SCRIPT_DIR}/grub/ce-os-theme/unicode.pf2" "${STAGE}/boot/grub/fonts/unicode.pf2"
+fi
+
+# Preserve our Entry #0 = ceinstall=1 themed grub.cfg
+cp -f "${SCRIPT_DIR}/grub/ce-os-theme/grub-stick-ce-os.cfg" "${STAGE}/boot/grub/grub.cfg"
+
+# Populate standalone GRUB bundle for direct copy to /Volumes/CEBOOT
+cp -f "${STAGE}/boot/grub/themes/ce-os/"* "${GRUB_BUNDLE}/boot/grub/themes/ce-os/"
+if [ -f "${STAGE}/boot/grub/fonts/unicode.pf2" ]; then
+  cp -f "${STAGE}/boot/grub/fonts/unicode.pf2" "${GRUB_BUNDLE}/boot/grub/fonts/unicode.pf2"
+fi
+cp -f "${STAGE}/boot/grub/grub.cfg" "${GRUB_BUNDLE}/boot/grub/grub.cfg"
+
+# SAFETY GUARD: NEVER mask lightdm.service or hijack display-manager.service to missing greetd!
+if [ -L "${STAGE}/etc/systemd/system/lightdm.service" ] || [ -L "${STAGE}/etc/systemd/system/display-manager.service" ]; then
+  echo "[bake-custom-os-layer | neon] FATAL: lightdm/display-manager override detected without verified Wayland compositor!" >&2
+  exit 1
+fi
+
+# 10. Build deterministic zstd-compressed SquashFS layer
+# Named zzzzzzz-ce-os-custom.squashfs (7 z's) so Debian live-boot stacks it lexically AFTER zzzzzz-compute.squashfs!
+SQUASHFS_OUT="${OUT_DIR}/zzzzzzz-ce-os-custom.squashfs"
+echo "[bake-custom-os-layer | neon] Building ${SQUASHFS_OUT} with mksquashfs (zstd, deterministic) ..."
+rm -f "$SQUASHFS_OUT" "${SQUASHFS_OUT}.sha256" "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs" "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs.sha256"
+mksquashfs "$STAGE" "$SQUASHFS_OUT" \
+  -noappend -all-root -comp zstd -Xcompression-level 15 -no-progress -processors 2 >/dev/null
+
+SHA256="$(hash_file "$SQUASHFS_OUT")"
+SIZE_BYTES="$(wc -c < "$SQUASHFS_OUT" | tr -d ' ')"
+printf '%s  zzzzzzz-ce-os-custom.squashfs\n' "$SHA256" > "${SQUASHFS_OUT}.sha256"
+# Backwards-compatible alias in out/
+ln -sfn zzzzzzz-ce-os-custom.squashfs "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs"
+printf '%s  zzzzzz-ce-os-custom.squashfs\n' "$SHA256" > "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs.sha256"
+
+# Also package standalone OTA Dark Observatory desktop bundle for already-installed laptops
+OTA_DESKTOP_DIR="${OUT_DIR}/ota-channel"
+mkdir -p "$OTA_DESKTOP_DIR"
+OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
+tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
+  observatory-desktop/install-observatory-desktop-ota.sh \
+  observatory-desktop/wallpaper \
+  observatory-desktop/icons \
+  observatory-desktop/theme \
+  observatory-desktop/xfce4 \
+  observatory-desktop/applications \
+  observatory-desktop/scripts \
+  zero-touch/ce-net-browser.sh \
+  ota/ce-observatory-ota-sync.service
+OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
+printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
+
+# Write layer metadata manifest
+cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
+{
+  "author": "neon",
+  "layer": "zzzzzzz-ce-os-custom.squashfs",
+  "version": "${LAYER_VERSION}",
+  "arch": "x86_64-unknown-linux-musl (static-pie)",
+  "default_skin": "${DEFAULT_SKIN}",
+  "size_bytes": ${SIZE_BYTES},
+  "sha256": "${SHA256}",
+  "ota_desktop_bundle": "ota-channel/ce-os-observatory-desktop.tar.gz",
+  "ota_desktop_sha256": "${OTA_DESKTOP_SHA}",
+  "binaries": [
+    "/usr/local/bin/ce-wayland-shell",
+    "/usr/local/bin/ce-installer",
+    "/usr/local/bin/ce-ota",
+    "/usr/local/bin/ce-gpu-fabric",
+    "/usr/local/bin/ce-market"
+  ],
+  "masked_units": [],
+  "display_manager": "lightdm.service -> 100% custom Dark Observatory XFCE4 desktop (CE-Observatory GTK3+xfwm4, top bar, pinned dock, 6 1-click desktop shortcuts, 1920x1080 default, Mesa/Vulkan GPU offload)",
+  "xsession": "/usr/share/xsessions/ce-os-observatory.desktop",
+  "tokens": "/usr/local/share/ce-os/tokens/ce-os-observatory.json",
+  "bwrap_hook": "/usr/local/bin/ce-bwrap-check",
+  "enabled_units": [
+    "ce-bwrap-check.service",
+    "ce-wifi-autoconnect.service",
+    "ce-mesh-autojoin.service",
+    "ce-market.service",
+    "ce-gpu-fabric.service",
+    "ce-ota.timer",
+    "ce-ota-watchdog.service",
+    "ce-ota-cache.service",
+    "ce-observatory-ota-sync.service"
+  ],
+  "grub_theme": "/boot/grub/themes/ce-os/theme.txt",
+  "plymouth_theme": "ce-os",
+  "os_pretty_name": "ce-os 2026.12 (Sovereign Mesh)"
+}
+EOF
+
+# Remove uncompressed staging tree so disk stays spotless
+rm -rf "$STAGE"
+
+echo "[bake-custom-os-layer | neon] DONE!"
+echo "  SquashFS: ${SQUASHFS_OUT} (${SIZE_BYTES} bytes)"
+echo "  SHA-256:  ${SHA256}"
+echo "  GRUB dir: ${GRUB_BUNDLE}"

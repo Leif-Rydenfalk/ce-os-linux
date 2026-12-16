@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ce.comms
+GenericName=Sovereign Mesh Communications
+Comment=Encrypted messages, calls, and channels via ce://comms
+Exec=/usr/local/bin/ce-launch-comms
+Icon=ce-obs-comms
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupNotify=true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Market
+GenericName=ce://market App & Capability Hub
+Comment=Emergent ce://market browser, 1-click .cell installs, and live telemetry HUD
+Exec=/usr/local/bin/ce-net-browser ce://market
+Icon=ce-obs-market
+Terminal=false
+Categories=System;Network;
+StartupNotify=true

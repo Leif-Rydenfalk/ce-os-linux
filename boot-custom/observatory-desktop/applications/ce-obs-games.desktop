@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Emberwild & Games
+GenericName=ce-net Open-Source Games Launcher
+Comment=Play, mod, and run Emberwild & open-source games over ce-net with Mesa/Vulkan GPU acceleration
+Exec=/usr/local/bin/ce-launch-games
+Icon=ce-obs-games
+Terminal=false
+Categories=Game;
+StartupNotify=true

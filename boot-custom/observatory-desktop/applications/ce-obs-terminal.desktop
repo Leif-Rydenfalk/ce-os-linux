@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Terminal
+GenericName=Dark Observatory Terminal
+Comment=ce-os Dark Observatory Terminal (#070807 / #f5a524)
+Exec=/usr/local/bin/ce-launch-terminal
+Icon=ce-obs-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true

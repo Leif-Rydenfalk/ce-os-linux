@@ -1,0 +1,372 @@
+/* [neon] author: neon — CE-Observatory GTK3 Theme
+ * Canonical tokens: https://design.ce-net.com/v1/tokens.css
+ * Ground #070807 | Surface #0d0f0d | Well #141614 | Raise #1c1f1c
+ * Accent #f5a524 (Twinton Amber) | Live #9bd16b | Danger #ef4444 | Radius 3px/2px
+ */
+
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+
+@define-color theme_bg_color #070807;
+@define-color theme_fg_color #f2f3ef;
+@define-color theme_base_color #0d0f0d;
+@define-color theme_text_color #f2f3ef;
+@define-color theme_selected_bg_color #f5a524;
+@define-color theme_selected_fg_color #070807;
+@define-color insensitive_bg_color #0d0f0d;
+@define-color insensitive_fg_color #626760;
+@define-color insensitive_base_color #070807;
+@define-color theme_unfocused_bg_color #070807;
+@define-color theme_unfocused_fg_color #8a8f87;
+@define-color theme_unfocused_base_color #0d0f0d;
+@define-color theme_unfocused_text_color #c4c7c0;
+@define-color theme_unfocused_selected_bg_color #3d2c10;
+@define-color theme_unfocused_selected_fg_color #f5a524;
+@define-color borders rgba(255, 255, 255, 0.11);
+@define-color unfocused_borders rgba(255, 255, 255, 0.07);
+@define-color warning_color #f5a524;
+@define-color error_color #ef4444;
+@define-color success_color #9bd16b;
+@define-color wm_title #f2f3ef;
+@define-color wm_unfocused_title #8a8f87;
+@define-color wm_bg #0d0f0d;
+@define-color wm_border rgba(245, 165, 36, 0.55);
+
+/* ── Global surfaces & crisp 3px technical geometry ───────────────────── */
+* {
+  -GtkDialog-action-area-border: 6;
+  outline-color: rgba(245, 165, 36, 0.65);
+  outline-style: solid;
+  outline-offset: -2px;
+  outline-width: 1px;
+}
+
+window,
+.background {
+  background-color: #070807;
+  color: #f2f3ef;
+}
+
+headerbar,
+.titlebar {
+  background-image: none;
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+  border-radius: 3px 3px 0 0;
+  min-height: 36px;
+}
+
+headerbar:backdrop,
+.titlebar:backdrop {
+  background-color: #070807;
+  color: #8a8f87;
+}
+
+menubar,
+.menubar,
+toolbar,
+.toolbar {
+  background-image: none;
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+
+menu,
+.menu,
+.context-menu,
+popover,
+popover.background {
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+  padding: 4px;
+}
+
+menu menuitem,
+.menu menuitem {
+  border-radius: 2px;
+  padding: 6px 10px;
+  color: #f2f3ef;
+}
+
+menu menuitem:hover,
+.menu menuitem:hover {
+  background-color: #1c1f1c;
+  color: #f5a524;
+}
+
+button {
+  background-image: none;
+  background-color: #141614;
+  color: #f2f3ef;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 2px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+button:hover {
+  background-color: #1c1f1c;
+  border-color: rgba(245, 165, 36, 0.65);
+  color: #f2f3ef;
+}
+
+button:active,
+button:checked {
+  background-color: #241d11;
+  border-color: #f5a524;
+  color: #f5a524;
+}
+
+button.suggested-action {
+  background-color: #f5a524;
+  border-color: #f5a524;
+  color: #070807;
+  font-weight: 700;
+}
+
+button.suggested-action:hover {
+  background-color: #ffb845;
+}
+
+button.destructive-action {
+  background-color: #ef4444;
+  border-color: #ef4444;
+  color: #070807;
+}
+
+entry,
+textview,
+textview text,
+treeview.view,
+iconview.view,
+list,
+.view {
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border-radius: 2px;
+}
+
+entry {
+  background-color: #141614;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 5px 8px;
+}
+
+entry:focus {
+  border-color: #f5a524;
+  box-shadow: 0 0 0 1px rgba(245, 165, 36, 0.28);
+}
+
+selection,
+*:selected,
+treeview.view:selected,
+list row:selected {
+  background-color: #f5a524;
+  color: #070807;
+}
+
+notebook > header {
+  background-color: #070807;
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+notebook > header tab {
+  background-color: #0d0f0d;
+  color: #8a8f87;
+  border-radius: 2px 2px 0 0;
+  padding: 6px 12px;
+}
+
+notebook > header tab:checked {
+  background-color: #141614;
+  color: #f2f3ef;
+  box-shadow: inset 0 -2px 0 #f5a524;
+}
+
+scrollbar slider {
+  background-color: #262a26;
+  border-radius: 2px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+scrollbar slider:hover {
+  background-color: #f5a524;
+}
+
+switch {
+  background-color: #141614;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+}
+
+switch:checked {
+  background-color: #9bd16b;
+  border-color: #9bd16b;
+}
+
+switch slider {
+  background-color: #f2f3ef;
+  border-radius: 2px;
+}
+
+progressbar trough,
+scale trough {
+  background-color: #141614;
+  border-radius: 2px;
+}
+
+progressbar progress,
+scale highlight {
+  background-color: #f5a524;
+  border-radius: 2px;
+}
+
+tooltip,
+tooltip.background {
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border: 1px solid rgba(245, 165, 36, 0.55);
+  border-radius: 3px;
+}
+
+/* ── XFCE4 Panel: Top Bar & Bottom Floating Dark Observatory Dock ─────── */
+.xfce4-panel,
+.xfce4-panel.background {
+  background-color: rgba(7, 8, 7, 0.96);
+  color: #f2f3ef;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  font-weight: 500;
+}
+
+.xfce4-panel button,
+.xfce4-panel .button {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #d7dad2;
+  padding: 2px 6px;
+  margin: 2px;
+  box-shadow: none;
+}
+
+.xfce4-panel button:hover,
+.xfce4-panel .button:hover {
+  background-color: #141614;
+  border-color: rgba(245, 165, 36, 0.55);
+  color: #f5a524;
+}
+
+.xfce4-panel button:checked,
+.xfce4-panel button:active,
+.xfce4-panel .tasklist button:checked {
+  background-color: #141614;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 -2px 0 #f5a524;
+  color: #f2f3ef;
+}
+
+/* Bottom Dock Panel (panel-2) */
+#XfcePanelWindow.panel-2,
+.xfce4-panel.panel-2 {
+  background-color: rgba(13, 15, 13, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 1px solid rgba(245, 165, 36, 0.45);
+  border-radius: 3px;
+  padding: 3px 8px;
+}
+
+#XfcePanelWindow.panel-2 button,
+.xfce4-panel.panel-2 button {
+  padding: 4px 6px;
+  margin: 2px 4px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+}
+
+#XfcePanelWindow.panel-2 button:hover,
+.xfce4-panel.panel-2 button:hover {
+  background-color: #1c1f1c;
+  border-color: #f5a524;
+  box-shadow: inset 0 -2px 0 #9bd16b;
+}
+
+/* Workspace Switcher */
+.xfce4-panel wnck-pager:selected {
+  background-color: rgba(245, 165, 36, 0.25);
+  border: 1px solid #f5a524;
+}
+
+/* Whisker Menu */
+#whiskermenu-window,
+#whiskermenu-window box,
+#whiskermenu-window frame {
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border-color: rgba(245, 165, 36, 0.35);
+  border-radius: 3px;
+}
+
+#whiskermenu-window entry {
+  background-color: #141614;
+  border: 1px solid rgba(245, 165, 36, 0.45);
+  color: #f2f3ef;
+  border-radius: 2px;
+}
+
+#whiskermenu-window treeview:selected,
+#whiskermenu-window button:checked {
+  background-color: #f5a524;
+  color: #070807;
+}
+
+/* ── XFDesktop 1-Click Observatory Shortcuts (Clean, Zero Grey Box) ───── */
+XfdesktopIconView.view {
+  background: transparent;
+  color: #f2f3ef;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  -XfdesktopIconView-label-alpha: 72;
+  -XfdesktopIconView-selected-label-alpha: 100;
+  -XfdesktopIconView-cell-spacing: 12;
+  -XfdesktopIconView-cell-padding: 8;
+  -XfdesktopIconView-cell-text-width-proportion: 1.9;
+}
+
+XfdesktopIconView.view .label {
+  background-color: rgba(7, 8, 7, 0.72);
+  color: #f2f3ef;
+  border-radius: 3px;
+  padding: 2px 6px;
+}
+
+XfdesktopIconView.view:active,
+XfdesktopIconView.view:selected {
+  background-color: rgba(245, 165, 36, 0.22);
+  border: 1px solid #f5a524;
+  border-radius: 3px;
+  color: #f5a524;
+}
+
+/* ── Notifications (xfce4-notifyd) ────────────────────────────────────── */
+#XfceNotifyWindow {
+  background-color: #0d0f0d;
+  color: #f2f3ef;
+  border: 1px solid #f5a524;
+  border-radius: 3px;
+}
+
+#XfceNotifyWindow label#summary {
+  color: #f5a524;
+  font-weight: 700;
+}
+
+#XfceNotifyWindow progressbar progress {
+  background-color: #9bd16b;
+}

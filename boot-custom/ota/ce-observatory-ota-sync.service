@@ -1,0 +1,15 @@
+# [neon] author: neon — Post-OTA & Boot Dark Observatory Desktop Sync Service
+# Ensures already-installed laptops receive Dark Observatory XFCE4 theme, planetary wallpaper,
+# pinned dock, 6 1-click desktop shortcuts, 1920x1080 defaults, and Mesa/Vulkan GPU config.
+[Unit]
+Description=ce-os Dark Observatory Desktop OTA Sync
+After=local-fs.target
+ConditionPathExists=/usr/local/bin/ce-apply-observatory-desktop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-apply-observatory-desktop --all-users --quiet
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
