@@ -302,15 +302,48 @@ Type=Scalable
     for name, content in app_icons.items():
         (apps_dir / f"{name}.svg").write_text(content.strip() + "\n", encoding="utf-8")
 
-    # Map standard freedesktop app names to Observatory SVGs
-    (apps_dir / "utilities-terminal.svg").write_text(app_icons["ce-obs-terminal"].strip() + "\n", encoding="utf-8")
-    (apps_dir / "org.xfce.terminal.svg").write_text(app_icons["ce-obs-terminal"].strip() + "\n", encoding="utf-8")
-    (apps_dir / "web-browser.svg").write_text(app_icons["ce-obs-browser"].strip() + "\n", encoding="utf-8")
-    (apps_dir / "system-file-manager.svg").write_text(
-        folder_svg('<rect x="23" y="31" width="18" height="10" fill="none" stroke="#f2f3ef" stroke-width="1.8"/><line x1="27" y1="36" x2="37" y2="36" stroke="#9bd16b" stroke-width="2"/>'),
+    # Map standard freedesktop & XFCE menu app names to Observatory SVGs (zero stock blue/yellow menu icons!)
+    for alias, src_key in [
+        ("utilities-terminal", "ce-obs-terminal"),
+        ("org.xfce.terminal", "ce-obs-terminal"),
+        ("org.xfce.terminalemulator", "ce-obs-terminal"),
+        ("web-browser", "ce-obs-browser"),
+        ("org.xfce.webbrowser", "ce-obs-browser"),
+        ("org.xfce.mailreader", "ce-obs-comms"),
+        ("internet-mail", "ce-obs-comms"),
+        ("applications-games", "ce-obs-games"),
+        ("applications-internet", "ce-obs-browser"),
+        ("applications-development", "ce-obs-vscode"),
+        ("applications-system", "ce-obs-market"),
+        ("org.xfce.appfinder", "ce-obs-menu"),
+        ("system-run", "ce-obs-menu"),
+    ]:
+        (apps_dir / f"{alias}.svg").write_text(app_icons[src_key].strip() + "\n", encoding="utf-8")
+
+    file_mgr_svg = folder_svg(
+        '<rect x="23" y="31" width="18" height="10" fill="none" stroke="#f2f3ef" stroke-width="1.8"/>'
+        '<line x1="27" y1="36" x2="37" y2="36" stroke="#9bd16b" stroke-width="2"/>'
+    )
+    for fm_alias in ("system-file-manager", "org.xfce.thunar", "org.xfce.filemanager"):
+        (apps_dir / f"{fm_alias}.svg").write_text(file_mgr_svg, encoding="utf-8")
+
+    # Clean Dark Observatory system action icons (logout/restart/shutdown/settings)
+    (apps_dir / "system-shutdown.svg").write_text(
+        svg_wrap('<path d="M23 22 A13 13 0 1 0 41 22" fill="none" stroke="#f5a524" stroke-width="3.2" stroke-linecap="square"/><line x1="32" y1="15" x2="32" y2="31" stroke="#f2f3ef" stroke-width="3.2" stroke-linecap="square"/>', tick=False),
         encoding="utf-8",
     )
-    (apps_dir / "org.xfce.thunar.svg").write_text((apps_dir / "system-file-manager.svg").read_text(), encoding="utf-8")
+    (apps_dir / "system-reboot.svg").write_text(
+        svg_wrap('<path d="M44 32 A12 12 0 1 1 39 22" fill="none" stroke="#9bd16b" stroke-width="3.2" stroke-linecap="square"/><polyline points="36,16 42,22 35,25" fill="none" stroke="#9bd16b" stroke-width="2.6"/>', tick=False),
+        encoding="utf-8",
+    )
+    (apps_dir / "system-log-out.svg").write_text(
+        svg_wrap('<path d="M29 18 H18 V46 H29" fill="none" stroke="#8a8f87" stroke-width="3"/><line x1="26" y1="32" x2="46" y2="32" stroke="#f5a524" stroke-width="3"/><polyline points="39,25 46,32 39,39" fill="none" stroke="#f5a524" stroke-width="3"/>', tick=False),
+        encoding="utf-8",
+    )
+    (apps_dir / "preferences-system.svg").write_text(
+        svg_wrap('<circle cx="32" cy="32" r="10" fill="none" stroke="#f5a524" stroke-width="3"/><circle cx="32" cy="32" r="3.5" fill="#9bd16b"/><line x1="32" y1="14" x2="32" y2="20" stroke="#f2f3ef" stroke-width="3"/><line x1="32" y1="44" x2="32" y2="50" stroke="#f2f3ef" stroke-width="3"/><line x1="14" y1="32" x2="20" y2="32" stroke="#f2f3ef" stroke-width="3"/><line x1="44" y1="32" x2="50" y2="32" stroke="#f2f3ef" stroke-width="3"/>', tick=False),
+        encoding="utf-8",
+    )
 
     # Places (replaces bright blue Adwaita folders!)
     plain_folder = folder_svg()

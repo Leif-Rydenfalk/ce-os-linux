@@ -41,9 +41,16 @@
 }
 
 window,
-.background {
+.background,
+window:backdrop,
+.background:backdrop {
   background-color: #070807;
   color: #f2f3ef;
+}
+
+window:backdrop,
+.background:backdrop {
+  color: #8a8f87;
 }
 
 headerbar,
@@ -61,6 +68,7 @@ headerbar:backdrop,
 .titlebar:backdrop {
   background-color: #070807;
   color: #8a8f87;
+  border-bottom-color: rgba(255, 255, 255, 0.06);
 }
 
 menubar,
@@ -74,6 +82,17 @@ toolbar,
   box-shadow: none;
 }
 
+menubar:backdrop,
+.menubar:backdrop,
+toolbar:backdrop,
+.toolbar:backdrop,
+statusbar:backdrop {
+  background-image: none;
+  background-color: #090b09;
+  color: #8a8f87;
+  border-bottom-color: rgba(255, 255, 255, 0.05);
+}
+
 menu,
 .menu,
 .context-menu,
@@ -81,10 +100,17 @@ popover,
 popover.background {
   background-color: #0d0f0d;
   color: #f2f3ef;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(245, 165, 36, 0.36);
   border-radius: 3px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.78);
   padding: 4px;
+}
+
+menu separator,
+.menu separator {
+  background-color: rgba(255, 255, 255, 0.09);
+  min-height: 1px;
+  margin: 4px 6px;
 }
 
 menu menuitem,
@@ -152,10 +178,30 @@ list,
   border-radius: 2px;
 }
 
+entry:backdrop,
+textview:backdrop,
+textview text:backdrop,
+treeview.view:backdrop,
+iconview.view:backdrop,
+list:backdrop,
+.view:backdrop,
+scrolledwindow:backdrop,
+paned:backdrop,
+notebook:backdrop,
+notebook > stack:backdrop {
+  background-color: #0a0c0a;
+  color: #a6aba3;
+}
+
 entry {
   background-color: #141614;
   border: 1px solid rgba(255, 255, 255, 0.12);
   padding: 5px 8px;
+}
+
+entry:backdrop {
+  background-color: #0f110f;
+  border-color: rgba(255, 255, 255, 0.07);
 }
 
 entry:focus {
@@ -346,17 +392,36 @@ tooltip.background {
   box-shadow: inset 0 -2px 0 #9bd16b;
 }
 
-/* Thunar dark polish */
+/* Thunar dark polish (active + backdrop obsidian consistency) */
 .thunar toolbar,
 .thunar .location-bar {
   background-color: #0d0f0d;
   border-bottom: 1px solid #1c1f1c;
 }
 
+.thunar toolbar:backdrop,
+.thunar .location-bar:backdrop {
+  background-color: #090b09;
+  border-bottom: 1px solid #141614;
+}
+
 .thunar .sidebar,
 .thunar .shortcuts-pane {
   background-color: #090b09;
   border-right: 1px solid #1c1f1c;
+}
+
+.thunar .sidebar:backdrop,
+.thunar .shortcuts-pane:backdrop {
+  background-color: #070807;
+  border-right: 1px solid #141614;
+}
+
+.thunar treeview.view:selected:backdrop,
+treeview.view:selected:backdrop,
+list row:selected:backdrop {
+  background-color: #2b200d;
+  color: #f5a524;
 }
 
 /* Workspace Switcher */

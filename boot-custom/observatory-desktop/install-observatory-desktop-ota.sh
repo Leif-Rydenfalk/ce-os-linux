@@ -29,6 +29,7 @@ mkdir -p \
   "${R}/usr/local/share/ce-os/observatory-desktop/applications" \
   "${R}/usr/share/backgrounds/ce-os" \
   "${R}/usr/share/themes/CE-Observatory/gtk-3.0" \
+  "${R}/usr/share/themes/CE-Observatory/xfce-notify-4.0" \
   "${R}/usr/share/themes/CE-Observatory/xfwm4" \
   "${R}/usr/share/icons/CE-Observatory/scalable/apps" \
   "${R}/usr/share/icons/CE-Observatory/scalable/places" \
@@ -56,6 +57,9 @@ install -m 0644 "${SCRIPT_DIR}/wallpaper/ce-os-observatory-planetary.png" \
 rm -f "${R}/usr/share/themes/CE-Observatory/gtk-3.0/settings.ini"
 install -m 0644 "${SCRIPT_DIR}/theme/index.theme" "${R}/usr/share/themes/CE-Observatory/index.theme"
 install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/gtk.css" "${R}/usr/share/themes/CE-Observatory/gtk-3.0/gtk.css"
+if [ -r "${SCRIPT_DIR}/theme/xfce-notify-4.0/gtk.css" ]; then
+  install -m 0644 "${SCRIPT_DIR}/theme/xfce-notify-4.0/gtk.css" "${R}/usr/share/themes/CE-Observatory/xfce-notify-4.0/gtk.css"
+fi
 install -m 0644 "${SCRIPT_DIR}/theme/xfwm4/themerc" "${R}/usr/share/themes/CE-Observatory/xfwm4/themerc"
 cp -f "${SCRIPT_DIR}/theme/xfwm4/"*.xpm "${R}/usr/share/themes/CE-Observatory/xfwm4/"
 chmod 0644 "${R}/usr/share/themes/CE-Observatory/xfwm4/"*.xpm
@@ -68,9 +72,16 @@ fi
 cp -f "${SCRIPT_DIR}/icons/"*.svg "${R}/usr/share/icons/hicolor/scalable/apps/"
 chmod 0644 "${R}/usr/share/icons/hicolor/scalable/apps/ce-obs-"*.svg
 
-# 4. System-wide .desktop launchers + assets mirror for idempotent user/OTA sync
+# 4. System-wide .desktop launchers + hide stock "About Xfce" entry + assets mirror
 cp -f "${SCRIPT_DIR}/applications/"*.desktop "${R}/usr/share/applications/"
 chmod 0644 "${R}/usr/share/applications/ce-obs-"*.desktop
+cat > "${R}/usr/share/applications/xfce4-about.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=About Xfce
+Hidden=true
+NoDisplay=true
+EOF
 cp -f "${SCRIPT_DIR}/applications/"*.desktop "${R}/usr/local/share/ce-os/observatory-desktop/applications/"
 install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/settings.ini" "${R}/usr/local/share/ce-os/observatory-desktop/theme/gtk-3.0/settings.ini"
 cp -f "${SCRIPT_DIR}/xfce4/xfconf/"*.xml "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/xfconf/"

@@ -51,7 +51,7 @@
       <property name="button-icon" type="string" value="ce-obs-menu"/>
       <property name="button-title" type="string" value=" ce-os"/>
       <property name="show-button-title" type="bool" value="true"/>
-      <property name="show-tooltips" type="bool" value="true"/>
+      <property name="show-tooltips" type="bool" value="false"/>
       <property name="show-menu-icons" type="bool" value="true"/>
       <property name="show-generic-names" type="bool" value="false"/>
     </property>

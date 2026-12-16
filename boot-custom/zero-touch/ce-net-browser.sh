@@ -15,6 +15,7 @@ case "$RAW_TARGET" in
 esac
 
 SYS_REGISTRY_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+USR_CELL_REG_DIR="${HOME:-/tmp}/.local/state/cell-registry"
 USR_REGISTRY_DIR="${HOME:-/tmp}/.local/state/ce-os/cell-registry"
 USR_DATA_DIR="${HOME:-/tmp}/.local/share/ce-os/market"
 
@@ -50,8 +51,8 @@ resolve_cap_endpoint() {
     ep="$(ce-scale resolve "$cap" 2>/dev/null || true)"
     [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
   fi
-  # 2. Local sovereign cell.registry announcements (system then user-scoped fallback)
-  for reg_dir in "$SYS_REGISTRY_DIR" "$USR_REGISTRY_DIR"; do
+  # 2. Local sovereign cell.registry announcements (user ce.comms/qwen4 dir, system dir, then user fallback)
+  for reg_dir in "$USR_CELL_REG_DIR" "$SYS_REGISTRY_DIR" "$USR_REGISTRY_DIR"; do
     if [ -x /usr/local/bin/ce-market ]; then
       ep="$(/usr/local/bin/ce-market --resolve "$cap" --registry-dir "$reg_dir" 2>/dev/null || true)"
       [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
@@ -160,7 +161,7 @@ resolve_uri() {
   case "$cap" in
     ui.home)        append_query "${ep}/?view=home" "$URI_QUERY" ;;
     llm.qwen4)      append_query "${ep}/?view=qwen4" "$URI_QUERY" ;;
-    ce.comms)       append_query "${ep}/?view=comms" "$URI_QUERY" ;;
+    ce.comms)       append_query "${ep}/" "$URI_QUERY" ;;
     games.launcher) append_query "${ep}/?view=games" "$URI_QUERY" ;;
     *)              append_query "${ep}/" "$URI_QUERY" ;;
   esac

@@ -15,7 +15,7 @@ set -uo pipefail
 ASSET_ROOT="${CE_OBSERVATORY_ASSETS:-/usr/local/share/ce-os/observatory-desktop}"
 WALLPAPER="/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
 APP_DIR="/usr/share/applications"
-STAMP_VERSION="observatory-desktop-v3-2026.12.16"
+STAMP_VERSION="observatory-desktop-v4-2026.12.16"
 
 ALL_USERS=0
 TARGET_USER=""
@@ -98,7 +98,17 @@ apply_for_home() {
     "${cfg}/xfce4/xfconf/xfce-perchannel-xml" \
     "${cfg}/xfce4/panel" \
     "${cfg}/xfce4/terminal" \
+    "${home_dir}/.local/share/applications" \
     "${home_dir}/Desktop"
+
+  # Hide stock "About Xfce" from the ce-os Applications Menu
+  cat > "${home_dir}/.local/share/applications/xfce4-about.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=About Xfce
+Hidden=true
+NoDisplay=true
+EOF
 
   # 1. GTK3 Dark Observatory settings.ini (do NOT double-import gtk.css here; gtk-theme-name already loads it!)
   if [ -r "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" ]; then

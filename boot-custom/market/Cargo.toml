@@ -1,0 +1,25 @@
+# [neon] author: neon — ce-market: Offline-First Local + Mesh ce-net Hub & Marketplace
+[package]
+name = "ce-market"
+version = "0.1.0"
+edition = "2021"
+authors = ["neon"]
+description = "Zero-hardcoded-port local + mesh ce-net Marketplace, Observatory Hub, Qwen 4 (ce://llm/qwen4-local & ce://llm/qwen4-api), ce.comms (ce://comms/hub) & Emberwild Games Launcher"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
