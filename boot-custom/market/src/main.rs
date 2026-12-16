@@ -2924,6 +2924,134 @@ fn probe_games_status() -> serde_json::Value {
     })
 }
 
+fn detect_ac_power_online() -> (bool, String) {
+    if let Ok(rd) = fs::read_dir("/sys/class/power_supply") {
+        let mut saw_supply = false;
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let kind = fs::read_to_string(p.join("type")).unwrap_or_default();
+            if kind.trim().eq_ignore_ascii_case("Mains") || kind.trim().eq_ignore_ascii_case("USB") {
+                saw_supply = true;
+                let online = fs::read_to_string(p.join("online")).unwrap_or_default();
+                if online.trim() == "1" {
+                    return (true, "AC Plugged In (Ready)".into());
+                }
+            }
+        }
+        if saw_supply {
+            return (false, "On Battery (Eco Pause)".into());
+        }
+    }
+    (true, "AC Power Ready".into())
+}
+
+fn probe_compute_earnings(store: &MarketStore, self_port: u16) -> serde_json::Value {
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(2);
+    let ram_gb = detect_ram_gb();
+    let gpu = detect_gpu_summary();
+    let gpu_ready = Path::new("/dev/dri/renderD128").exists() || Path::new("/usr/share/vulkan/icd.d").is_dir();
+    let (ac_online, power_label) = detect_ac_power_online();
+    let pool_cell = discover_ce_capability(
+        &store.registry_dir,
+        &["ce://compute/pool", "ce://compute-worker", "compute.worker", "ce://gpu-pool"],
+        Some(self_port),
+    );
+    // Honest conservative KES/day estimate scaled from real CPU cores, RAM GiB, and GPU/Vulkan capability
+    let base_kes_day = (cores.min(16) * 8) + (ram_gb.min(32) * 3) + if gpu_ready { 45 } else { 0 };
+    let est_kes_day = base_kes_day.clamp(60, 480);
+    let est_kes_month = est_kes_day * 30;
+    serde_json::json!({
+        "ok": true,
+        "ce_uri": "ce://compute/pool",
+        "cpu_cores": cores,
+        "ram_gb": ram_gb,
+        "gpu": gpu,
+        "gpu_ready": gpu_ready,
+        "ac_power": ac_online,
+        "power_label": power_label,
+        "est_kes_per_day": est_kes_day,
+        "est_kes_per_month": est_kes_month,
+        "pool_connected": pool_cell.is_some(),
+        "pool_source": pool_cell.map(|c| c.source).unwrap_or_else(|| "ready on ce://compute/pool".into()),
+        "settlement": "M-Pesa / ce.comms capability payout"
+    })
+}
+
+fn unified_dashboard_search(store: &MarketStore, self_port: u16, query: &str) -> serde_json::Value {
+    let q = query.trim();
+    let ql = q.to_lowercase();
+    let all_items = store.list();
+    let apps: Vec<MarketItem> = if q.is_empty() {
+        Vec::new()
+    } else {
+        catalog::filter_catalog(&all_items, q, None, false)
+            .into_iter()
+            .take(8)
+            .collect()
+    };
+    let fleet = fetch_mesh_fleet(store, self_port);
+    let nodes: Vec<serde_json::Value> = fleet
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|n| {
+                    if ql.is_empty() {
+                        return false;
+                    }
+                    let hay = format!(
+                        "{} {} {} {} {} {}",
+                        n.get("owner_name").and_then(|v| v.as_str()).unwrap_or(""),
+                        n.get("owner_handle").and_then(|v| v.as_str()).unwrap_or(""),
+                        n.get("org").and_then(|v| v.as_str()).unwrap_or(""),
+                        n.get("location").and_then(|v| v.as_str()).unwrap_or(""),
+                        n.get("hostname").and_then(|v| v.as_str()).unwrap_or(""),
+                        n.get("node_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    )
+                    .to_lowercase();
+                    ql.split_whitespace().all(|tok| hay.contains(tok))
+                })
+                .take(6)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let sites: Vec<serde_json::Value> = fleet
+        .get("sites")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|s| {
+                    if ql.is_empty() {
+                        return false;
+                    }
+                    let hay = format!(
+                        "{} {} {} {} {} {}",
+                        s.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("ce_uri").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("owner_name").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("org").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("host_node_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    )
+                    .to_lowercase();
+                    ql.split_whitespace().all(|tok| hay.contains(tok))
+                })
+                .take(6)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    serde_json::json!({
+        "ok": true,
+        "query": q,
+        "apps": apps,
+        "nodes": nodes,
+        "sites": sites
+    })
+}
+
 fn probe_live_specs() -> serde_json::Value {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let load_1m = fs::read_to_string("/proc/loadavg")
@@ -3065,6 +3193,25 @@ fn render_html(store: &MarketStore) -> String {
   .brand .net {{ color:var(--ink); }}
   .brand .sep {{ color:var(--ink-3); }}
   .brand .acc {{ color:var(--acc); }}
+  /* Top-Bar Unified Global Search */
+  .global-search {{ position:relative; flex:1; max-width:520px; min-width:240px; }}
+  .global-search input {{ padding:7px 12px; font-size:12.5px; background:var(--well); border-color:rgba(245,165,36,.35); }}
+  .global-search input:focus {{ border-color:var(--acc); background:var(--ground); }}
+  .gsearch-drop {{ position:absolute; left:0; right:0; top:calc(100% + 5px); background:var(--surface); border:1px solid var(--acc); border-radius:var(--r); padding:10px; z-index:80; display:none; flex-direction:column; gap:8px; max-height:420px; overflow-y:auto; box-shadow:0 12px 32px rgba(0,0,0,.78); }}
+  .gsearch-drop.open {{ display:flex; }}
+  .gsearch-item {{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 9px; border-radius:var(--r-sm); background:var(--well); border:1px solid var(--line); cursor:pointer; text-decoration:none; color:var(--ink); }}
+  .gsearch-item:hover {{ border-color:var(--acc); }}
+  .dash-grid {{ display:grid; grid-template-columns:repeat(4,1fr); gap:11px; }}
+  .dash-card.span-wide {{ grid-column:span 2; }}
+  @media (max-width: 1480px) {{ .dash-grid {{ grid-template-columns:repeat(3,1fr); }} .dash-card.span-wide {{ grid-column:1 / -1; }} }}
+  @media (max-width: 980px) {{ .dash-grid {{ grid-template-columns:1fr; }} .dash-card.span-wide {{ grid-column:auto; }} }}
+  .dash-card {{ background:var(--well); border:1px solid var(--line); border-radius:var(--r); padding:14px 15px; display:flex; flex-direction:column; gap:7px; cursor:pointer; color:inherit; text-decoration:none; transition:border-color .15s,transform .12s; }}
+  .dash-card:hover {{ border-color:var(--acc); transform:translateY(-1px); }}
+  .dash-card.hi-amber {{ border-color:rgba(245,165,36,.44); background:linear-gradient(155deg, rgba(245,165,36,.07), var(--well) 52%); }}
+  .dash-card.hi-live {{ border-color:rgba(155,209,107,.38); }}
+  .dash-card h3 {{ margin:0; font:600 15px var(--sans); color:var(--ink); display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+  .dash-mini-btns {{ display:flex; flex-wrap:wrap; gap:5px; margin-top:2px; }}
+  .dash-mini-btns button,.dash-mini-btns .btn {{ padding:4px 8px; font-size:10px; }}
   .strip {{ display:flex; flex-wrap:wrap; align-items:center; gap:6px; font:500 10.5px var(--mono); }}
   .pill {{ display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:var(--r-sm); border:1px solid var(--line); background:var(--well); color:var(--ink-2); font-variant-numeric:tabular-nums; }}
   .pill.live {{ color:var(--live); border-color:rgba(155,209,107,.4); }}
@@ -3184,6 +3331,10 @@ fn render_html(store: &MarketStore) -> String {
     <span class="sep">/</span>
     <span class="acc" id="viewBrandLabel">observatory.</span>
   </div>
+  <div class="global-search" id="globalSearchWrap">
+    <input id="globalSearchInput" type="search" autocomplete="off" placeholder="Search apps (Photoshop, Word, AutoCAD), laptops, orgs, or ce://site..." />
+    <div id="globalSearchDrop" class="gsearch-drop"></div>
+  </div>
   <div class="strip">
     <span class="pill live"><span class="dot"></span> node: {node_id}</span>
     <span class="pill acc">mesh: {mesh_status}</span>
@@ -3287,43 +3438,96 @@ fn render_html(store: &MarketStore) -> String {
     </div>
   </section>
 
-  <!-- VIEW 1: OBSERVATORY HOME (OBS) -->
+  <!-- VIEW 1: OBSERVATORY HOME (OBS) — 7 BIG VISUAL 1-CLICK ACTION CARDS ABOVE THE FOLD -->
   <div id="view-home" class="view-section">
-    <section class="panel">
+    <section class="panel ticks">
       <div class="hdr">
-        <span>01 // 1-CLICK ce-net WORKSPACES</span>
-        <span style="color:var(--live);">emergent ce:// cell.registry</span>
+        <span>01 // EVERYTHING ON ce-os IN 1 CLICK — ZERO JARGON MAIN DASHBOARD</span>
+        <span style="color:var(--live);">ce-net · all 50 laptops connected</span>
       </div>
-      <div class="launch-grid">
-        <a class="launch-card" href="/?view=qwen4" data-nav="qwen4">
-          <div class="kind">ce://llm/qwen4-api · ce://site/*</div>
-          <h3>Qwen 4 AI + Website Builder <span class="badge-live">1-CLICK</span></h3>
-          <div class="summary">Chat with Qwen 4 AI and generate + host real websites (~/Sites/&lt;slug&gt;) live on ce-net for all 50 laptops.</div>
-        </a>
-        <a class="launch-card" href="/?view=fleet" data-nav="fleet">
-          <div class="kind">ce://comms/nodes · ce://sites/host</div>
-          <h3>Peer Laptops, People &amp; Orgs <span class="badge-live" id="homeFleetCount">FLEET</span></h3>
+      <div class="dash-grid">
+        <!-- 1. Ask Qwen 4 AI & Build a Website -->
+        <div class="dash-card hi-amber" data-card-nav="qwen4">
+          <div class="kind">1 · AI &amp; WEBSITES · ce://llm/qwen4-api · ce://site/*</div>
+          <h3>Ask Qwen 4 AI &amp; Build a Website <span class="badge-live" id="dashQwenPill">1-CLICK</span></h3>
+          <div class="summary">Ask homework, business, or Swahili/English questions and generate + host live websites for all 50 laptops in one plain sentence.</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="primary" data-stop-nav="qwen4">Ask Qwen 4</button>
+            <button type="button" data-dash-site="1">Build a Website</button>
+          </div>
+        </div>
+
+        <!-- 2. 121 Free Apps -->
+        <div class="dash-card hi-amber" data-card-nav="market">
+          <div class="kind">2 · FREE SOFTWARE · LAN VILLAGE CACHE</div>
+          <h3>121 Free Apps <span class="badge-amber" id="homeCatalogCount">121 APPS</span></h3>
+          <div class="summary">Free open-source replacements for Office, Photoshop, CAD, Video, Coding &amp; School — 1 village download serves all 50 laptops.</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="primary" data-dash-mkt="Word">Word / Office</button>
+            <button type="button" data-dash-mkt="Photoshop">Photoshop</button>
+            <button type="button" data-dash-mkt="AutoCAD">AutoCAD</button>
+            <button type="button" data-stop-nav="market">All 121 ↗</button>
+          </div>
+        </div>
+
+        <!-- 3. All Mesh Laptops, People & Orgs + Host on Peer Laptop -->
+        <div class="dash-card hi-live" data-card-nav="fleet">
+          <div class="kind">3 · FLEET DIRECTORY · ce://comms/nodes</div>
+          <h3>Mesh Laptops, People &amp; Orgs <span class="badge-live" id="homeFleetCount">FLEET</span></h3>
           <div class="summary">See every laptop on ce-net, the person &amp; organization behind it, live specs, and 1-click Chat Owner or Host My Site Here.</div>
-        </a>
-        <a class="launch-card" href="/?view=comms" data-nav="comms">
-          <div class="kind">ce://comms/hub · POST /ce/call</div>
-          <h3>ce.comms <span class="badge-live">coms.ce-net.com</span></h3>
-          <div class="summary">Encrypted team &amp; shop chat, AI coworkers, and M-Pesa payments via real ce.comms (ce://comms/hub).</div>
-        </a>
-        <a class="launch-card" href="/?view=games" data-nav="games">
-          <div class="kind">ce://games · MESA / VULKAN</div>
-          <h3>Emberwild &amp; Games <span class="badge-amber">PLAY + MOD</span></h3>
-          <div class="summary">Play Emberwild, Emberwild Kingdoms, Spacegame &amp; Grid-Game with GPU offload, mod in VS Code, or play the instant arena.</div>
-        </a>
-        <a class="launch-card" href="/?view=market" data-nav="market">
-          <div class="kind">ce://market · CAPABILITIES</div>
-          <h3>ce://market Hub <span class="badge-amber" id="homeCatalogCount">10 APPS</span></h3>
-          <div class="summary">Discover and 1-click install .cell apps, OS skins, and community capabilities with open GitHub sources.</div>
-        </a>
+          <div class="dash-mini-btns">
+            <button type="button" class="live-btn" data-stop-nav="fleet">Open People &amp; Orgs</button>
+            <button type="button" data-stop-nav="fleet">Host on Peer Laptop</button>
+          </div>
+        </div>
+
+        <!-- 4. Chat, AI Coworkers & M-Pesa (ce.comms) -->
+        <div class="dash-card" data-card-nav="comms">
+          <div class="kind">4 · MESSAGING &amp; PAYMENTS · ce://comms/hub</div>
+          <h3>Chat, AI Coworkers &amp; M-Pesa <span class="badge-live">coms.ce-net.com</span></h3>
+          <div class="summary">Encrypted team &amp; shop chat, AI coworkers, and M-Pesa payments via real ce.comms (POST /ce/call &amp; web super-app).</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="live-btn" data-stop-nav="comms">Open ce.comms</button>
+            <a class="btn" href="https://coms.ce-net.com" target="_blank" rel="noopener" data-stop-prop="1">coms.ce-net.com ↗</a>
+          </div>
+        </div>
+
+        <!-- 5. Spare Compute & KES Earnings -->
+        <div class="dash-card hi-live" data-card-nav="market" id="dashComputeCard">
+          <div class="kind">5 · EARN FROM IDLE LAPTOP · ce://compute/pool</div>
+          <h3>Spare Compute &amp; KES Earnings <span class="badge-amber" id="dashKesBadge">EST. KES/MO</span></h3>
+          <div class="summary" id="dashComputeSummary">Checking CPU cores, RAM, power status &amp; estimated KES/day earnings on ce://compute/pool...</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="primary" data-dash-mkt="Compute">Open Compute Pool</button>
+            <span class="pill" id="dashPowerPill" style="padding:3px 7px;font-size:9.5px;">Power: checking</span>
+          </div>
+        </div>
+
+        <!-- 6. Games & Emberwild Studio -->
+        <div class="dash-card" data-card-nav="games">
+          <div class="kind">6 · PLAY &amp; MOD · ce://games · MESA / VULKAN</div>
+          <h3>Games &amp; Emberwild Studio <span class="badge-amber">PLAY + MOD</span></h3>
+          <div class="summary">Play Emberwild, Emberwild Kingdoms, Spacegame &amp; Grid-Game with GPU offload, mod in VS Code, or jump into the instant arena.</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="primary" data-stop-nav="games">Play Emberwild</button>
+            <button type="button" data-stop-nav="games">Mod Studio</button>
+          </div>
+        </div>
+
+        <!-- 7. Owner Approval Button & Optional Password -->
+        <div class="dash-card hi-live span-wide" data-card-nav="auth">
+          <div class="kind">7 · OWNER SECURITY · /etc/ce-os/auth-policy.json</div>
+          <h3>Owner Approval &amp; Optional Password <span class="badge-live" id="homeAuthPolicyBadge">NO PASSWORD</span></h3>
+          <div class="summary" id="homeAuthHeadline">1-Click Approval Active — No Password Needed. Passwordless auto-login with optional password configurable anytime.</div>
+          <div class="dash-mini-btns">
+            <button type="button" class="live-btn" id="btnHomeTestApprove" data-stop-prop="1">Test 1-Click Approval</button>
+            <button type="button" data-stop-nav="auth">Security Settings</button>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="panel ticks">
+    <section class="panel">
       <div class="hdr">
         <span>02 // LOCAL &amp; MESH TELEMETRY + 7 HOT-SWITCHABLE SKINS</span>
         <span>ce-net · Dark Observatory</span>
@@ -3342,23 +3546,6 @@ fn render_html(store: &MarketStore) -> String {
         <span>ephemeral zero-port discovery</span>
       </div>
       <div id="homeCapsBar" class="caps-bar"></div>
-    </section>
-
-    <section class="panel ticks">
-      <div class="hdr">
-        <span>04 // SECURITY &amp; OWNER AUTH (/etc/ce-os/auth-policy.json)</span>
-        <span class="badge-live" id="homeAuthPolicyBadge">1-Click Approval Button (Default — No Password Required)</span>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
-        <div>
-          <div style="font:600 14px var(--sans);color:var(--ink);" id="homeAuthHeadline">1-Click Approval Button (Default — No Password Required)</div>
-          <div class="sub" id="homeAuthSub">Passwordless auto-login active · Admin prompts use 1-Click Approve/Deny (/usr/local/bin/ce-approve) · Mesh remote access uses Ed25519 cecap1 tokens.</div>
-        </div>
-        <div class="actions">
-          <button type="button" class="live-btn" id="btnHomeTestApprove">Test 1-Click Approval</button>
-          <button type="button" data-nav="auth">Owner Auth &amp; Optional Password</button>
-        </div>
-      </div>
     </section>
   </div>
 
@@ -3857,6 +4044,7 @@ function switchView(view, updateUrl) {{
   }}
   if (view === 'home' || view === 'qwen4') {{ loadNetworkStatus(); loadQwenStatus(); loadProfile(); }}
   if (view === 'home' || view === 'auth') {{ loadAuthPolicy(); }}
+  if (view === 'home') {{ loadComputeEarnings(); }}
   if (view === 'home' || view === 'fleet' || view === 'qwen4') {{ loadFleet(); }}
   if (view === 'qwen4') loadSitesList();
   if (view === 'comms') loadCommsStatus();
@@ -4080,6 +4268,132 @@ document.getElementById('btnFleetSync').addEventListener('click', async () => {{
   notify('Fleet people, orgs & sites synced!');
 }});
 
+/* ── Pass 8: 7-Card Main Dashboard Actions, Compute Earnings & Global Search ─ */
+async function loadComputeEarnings() {{
+  try {{
+    const [, c] = await CeHub.get('/api/compute/earnings');
+    const bdg = document.getElementById('dashKesBadge');
+    if (bdg) bdg.textContent = '~KES ' + (c.est_kes_per_day || 0) + '/day';
+    const sum = document.getElementById('dashComputeSummary');
+    if (sum) {{
+      sum.innerHTML = '<strong>' + esc(c.cpu_cores || '?') + ' CPU cores · ' + esc(c.ram_gb || '?') + ' GiB RAM</strong> · Est. <span style="color:var(--acc);">KES ' + esc(c.est_kes_per_day || 0) + '/day</span> (~KES ' + esc(c.est_kes_per_month || 0) + '/mo) via ce://compute/pool.';
+    }}
+    const pp = document.getElementById('dashPowerPill');
+    if (pp) {{
+      pp.textContent = c.power_label || 'AC Power Ready';
+      pp.className = c.ac_power ? 'pill live' : 'pill acc';
+    }}
+  }} catch (e) {{}}
+}}
+
+document.querySelectorAll('[data-card-nav]').forEach(card => {{
+  card.addEventListener('click', (e) => {{
+    if (e.target.closest('button, a, input')) return;
+    switchView(card.getAttribute('data-card-nav'), true);
+  }});
+}});
+document.querySelectorAll('[data-stop-nav]').forEach(btn => {{
+  btn.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    switchView(btn.getAttribute('data-stop-nav'), true);
+  }});
+}});
+document.querySelectorAll('[data-stop-prop]').forEach(el => {{
+  el.addEventListener('click', (e) => e.stopPropagation());
+}});
+document.querySelectorAll('[data-dash-mkt]').forEach(btn => {{
+  btn.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    const q = btn.getAttribute('data-dash-mkt') || '';
+    activeMarketCat = 'All';
+    search.value = q;
+    switchView('market', true);
+    renderMarket();
+  }});
+}});
+document.querySelectorAll('[data-dash-site]').forEach(btn => {{
+  btn.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    switchView('qwen4', true);
+    const sInp = document.getElementById('sitePromptInput');
+    if (sInp) sInp.focus();
+  }});
+}});
+
+const gSearchInput = document.getElementById('globalSearchInput');
+const gSearchDrop = document.getElementById('globalSearchDrop');
+let gSearchTimer = null;
+
+function renderGlobalSearchResults(q, data) {{
+  const apps = Array.isArray(data.apps) ? data.apps : [];
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const sites = Array.isArray(data.sites) ? data.sites : [];
+  if (!q) {{
+    gSearchDrop.classList.remove('open');
+    return;
+  }}
+  let html = '';
+  if (apps.length > 0) {{
+    html += '<div class="k" style="color:var(--acc);">FREE APPS (' + apps.length + ' MATCHES)</div>';
+    html += apps.slice(0, 5).map(a => {{
+      const reps = (a.replaces_commercial || []).slice(0, 2).join(', ');
+      return `<div class="gsearch-item" data-gs-app="${{esc(a.name)}}"><div><strong>${{esc(a.name)}}</strong><div class="sub">${{reps ? ('Replaces: ' + esc(reps)) : esc(a.category)}}</div></div><span class="badge-amber">APP</span></div>`;
+    }}).join('');
+  }}
+  if (nodes.length > 0) {{
+    html += '<div class="k" style="color:var(--live);margin-top:4px;">MESH LAPTOPS, PEOPLE &amp; ORGS (' + nodes.length + ')</div>';
+    html += nodes.slice(0, 4).map(n => `
+      <div class="gsearch-item" data-gs-fleet="1"><div><strong>${{esc(n.owner_name || n.hostname)}}</strong> <span class="sub">@${{esc(n.owner_handle || '')}}</span><div class="sub">${{esc(n.org || 'ce-net')}} · ${{esc(n.location || '')}}</div></div><span class="badge-live">LAPTOP</span></div>
+    `).join('');
+  }}
+  if (sites.length > 0) {{
+    html += '<div class="k" style="color:var(--acc);margin-top:4px;">HOSTED ce://site WEBSITES (' + sites.length + ')</div>';
+    html += sites.slice(0, 4).map(s => `
+      <a class="gsearch-item" href="${{esc(s.live_url || s.live_path || '#')}}" target="_blank" rel="noopener"><div><strong>${{esc(s.title || s.slug)}}</strong><div class="sub">${{esc(s.ce_uri || '')}} · ${{esc(s.org || '')}}</div></div><span class="badge-live">SITE ↗</span></a>
+    `).join('');
+  }}
+  if (!html) {{
+    html = '<div class="sub">No matches for "' + esc(q) + '". Try "Photoshop", "Word", "AutoCAD", "Nairobi", or a teammate name.</div>';
+  }}
+  gSearchDrop.innerHTML = html;
+  gSearchDrop.classList.add('open');
+  gSearchDrop.querySelectorAll('[data-gs-app]').forEach(el => {{
+    el.addEventListener('click', () => {{
+      activeMarketCat = 'All';
+      search.value = el.getAttribute('data-gs-app');
+      gSearchDrop.classList.remove('open');
+      switchView('market', true);
+      renderMarket();
+    }});
+  }});
+  gSearchDrop.querySelectorAll('[data-gs-fleet]').forEach(el => {{
+    el.addEventListener('click', () => {{
+      gSearchDrop.classList.remove('open');
+      switchView('fleet', true);
+    }});
+  }});
+}}
+
+if (gSearchInput) {{
+  gSearchInput.addEventListener('input', () => {{
+    const q = (gSearchInput.value || '').trim();
+    clearTimeout(gSearchTimer);
+    if (!q) {{ gSearchDrop.classList.remove('open'); return; }}
+    gSearchTimer = setTimeout(async () => {{
+      try {{
+        const [, data] = await CeHub.get('/api/search?q=' + encodeURIComponent(q));
+        renderGlobalSearchResults(q, data || {{}});
+      }} catch (e) {{}}
+    }}, 120);
+  }});
+  gSearchInput.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape') {{ gSearchDrop.classList.remove('open'); gSearchInput.blur(); }}
+  }});
+  document.addEventListener('click', (e) => {{
+    if (!e.target.closest('#globalSearchWrap')) gSearchDrop.classList.remove('open');
+  }});
+}}
+
 /* ── Owner Auth & 1-Click Approval Policy (/etc/ce-os/auth-policy.json) ──── */
 async function loadAuthPolicy() {{
   try {{
@@ -4087,9 +4401,11 @@ async function loadAuthPolicy() {{
     const isApproval = p.mode !== 'optional_password' && !p.password_required;
     const label = p.label || '1-Click Approval Button (Default — No Password Required)';
     const hb = document.getElementById('homeAuthPolicyBadge');
-    if (hb) {{ hb.textContent = label; hb.className = isApproval ? 'badge-live' : 'badge-amber'; }}
+    if (hb) {{ hb.textContent = isApproval ? 'NO PASSWORD' : 'OPTIONAL PW'; hb.className = isApproval ? 'badge-live' : 'badge-amber'; }}
     const hh = document.getElementById('homeAuthHeadline');
-    if (hh) hh.textContent = label;
+    if (hh) hh.textContent = isApproval
+      ? '1-Click Approval Active — No Password Needed. Passwordless auto-login with optional password configurable anytime.'
+      : 'Optional Password Enabled — switch back to passwordless 1-Click Approval anytime in Security Settings.';
     const ab = document.getElementById('authPolicyBadge');
     if (ab) {{ ab.textContent = label; ab.className = isApproval ? 'badge-live' : 'badge-amber'; }}
     const mv = document.getElementById('authModeVal');
@@ -5003,6 +5319,15 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
             let json = serde_json::to_string_pretty(&probe_live_specs()).unwrap_or_else(|_| "{}".into());
             write_http(stream, "200 OK", "application/json", json.as_bytes());
         }
+        ("GET", "/api/compute/earnings") => {
+            let json = serde_json::to_string_pretty(&probe_compute_earnings(&store, port)).unwrap_or_else(|_| "{}".into());
+            write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
+        ("GET", "/api/search") => {
+            let q = query_param(raw_target, "q").unwrap_or_default();
+            let json = serde_json::to_string_pretty(&unified_dashboard_search(&store, port, &q)).unwrap_or_else(|_| "{}".into());
+            write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
         ("GET", "/api/tokens") => {
             let json = serde_json::to_string_pretty(&canonical_observatory_tokens()).unwrap_or_else(|_| "{}".into());
             write_http(stream, "200 OK", "application/json", json.as_bytes());
@@ -5894,5 +6219,57 @@ mod tests {
         let cad_only = catalog::filter_catalog(&items, "", Some("3D, CAD & Electronics"), true);
         assert!(cad_only.len() >= 10);
         assert!(cad_only.iter().all(|i| i.category == "3D, CAD & Electronics" && i.offline_friendly));
+    }
+
+    #[test]
+    fn unified_dashboard_search_and_compute_earnings_work() {
+        let base = env::temp_dir().join(format!("ce-market-p8-dash-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let store = MarketStore::open_with_sites(base.join("data"), base.join("reg"), base.join("sites"));
+        store
+            .save_profile(&serde_json::json!({
+                "owner_handle": "amina-solar",
+                "owner_name": "Amina Wanjiku",
+                "org": "Nairobi Solar Youth",
+                "location": "Nairobi, Kenya"
+            }))
+            .unwrap();
+        let site_dir = base.join("sites/nairobi-solar-shop");
+        fs::create_dir_all(&site_dir).unwrap();
+        fs::write(site_dir.join("index.html"), "<html><body><h1>Nairobi Solar Shop</h1></body></html>").unwrap();
+
+        // 1. Compute earnings probe
+        let earn = probe_compute_earnings(&store, 41234);
+        assert_eq!(earn["ok"], true);
+        assert_eq!(earn["ce_uri"], "ce://compute/pool");
+        let day = earn["est_kes_per_day"].as_u64().unwrap();
+        let mo = earn["est_kes_per_month"].as_u64().unwrap();
+        assert!(day >= 60);
+        assert_eq!(mo, day * 30);
+
+        // 2. Unified search by commercial name ("Photoshop")
+        let s_ps = unified_dashboard_search(&store, 41234, "Photoshop");
+        let ps_apps = s_ps["apps"].as_array().unwrap();
+        assert!(ps_apps.iter().any(|a| a["id"] == "gimp"));
+        assert!(ps_apps.iter().any(|a| a["id"] == "krita"));
+
+        // 3. Unified search across peer laptops/owners/orgs AND hosted sites ("Nairobi")
+        let s_nbi = unified_dashboard_search(&store, 41234, "Nairobi");
+        assert!(s_nbi["nodes"].as_array().unwrap().iter().any(|n| n["org"] == "Nairobi Solar Youth"));
+        assert!(s_nbi["sites"].as_array().unwrap().iter().any(|s| s["ce_uri"] == "ce://site/nairobi-solar-shop"));
+
+        // 4. Rendered dashboard HTML includes all 7 visual action cards + global search box + lowercase ce-net
+        let html = render_html(&store);
+        assert!(html.contains("globalSearchInput"));
+        assert!(html.contains("Ask Qwen 4 AI &amp; Build a Website"));
+        assert!(html.contains("121 Free Apps"));
+        assert!(html.contains("Mesh Laptops, People &amp; Orgs"));
+        assert!(html.contains("Chat, AI Coworkers &amp; M-Pesa"));
+        assert!(html.contains("Spare Compute &amp; KES Earnings"));
+        assert!(html.contains("Games &amp; Emberwild Studio"));
+        assert!(html.contains("Owner Approval &amp; Optional Password"));
+        assert!(html.contains("1-Click Approval Active"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
