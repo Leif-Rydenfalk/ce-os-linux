@@ -1362,6 +1362,7 @@ impl MarketStore {
             ("market.catalog", "ce://market"),
             ("ui.market", "ce://market"),
             ("ui.home", "ce://home"),
+            ("ui.qwen4", "ce://qwen4"),
             ("games.launcher", "ce://games"),
         ];
         for (cap, uri) in specs {
@@ -2419,6 +2420,51 @@ fn build_and_host_site(
     Ok((meta, t0.elapsed().as_millis() as u64))
 }
 
+fn build_site_comms_payload(
+    store: &MarketStore,
+    meta: &BuiltSiteMeta,
+    host_node_id: &str,
+    live_url: &str,
+) -> serde_json::Value {
+    let prof = store.load_profile();
+    let owner_handle = if meta.owner_handle.is_empty() {
+        prof.owner_handle.clone()
+    } else {
+        meta.owner_handle.clone()
+    };
+    let owner_name = if meta.owner_name.is_empty() {
+        prof.owner_name.clone()
+    } else {
+        meta.owner_name.clone()
+    };
+    let org = if meta.org.is_empty() {
+        prof.org.clone()
+    } else {
+        meta.org.clone()
+    };
+    serde_json::json!({
+        "cap": "ce://comms/sites.register",
+        "slug": meta.slug,
+        "title": meta.title,
+        "ce_uri": meta.ce_uri,
+        "access_url": live_url,
+        "live_url": live_url,
+        "lan_url": live_url,
+        "sha256": meta.sha256,
+        "host_node_id": host_node_id,
+        "source_node_id": store.node_id,
+        "builder_handle": owner_handle,
+        "builder_org": org,
+        "host_owner_handle": owner_handle,
+        "host_org": org,
+        "owner_handle": owner_handle,
+        "owner_name": owner_name,
+        "org": org,
+        "price_kes": prof.host_price_kes,
+        "updated_unix": now_unix()
+    })
+}
+
 fn announce_site_to_comms(
     store: &MarketStore,
     self_port: u16,
@@ -2426,22 +2472,7 @@ fn announce_site_to_comms(
     host_node_id: &str,
     live_url: &str,
 ) -> bool {
-    let prof = store.load_profile();
-    let payload = serde_json::json!({
-        "cap": "ce://comms/sites.register",
-        "slug": meta.slug,
-        "title": meta.title,
-        "ce_uri": meta.ce_uri,
-        "live_url": live_url,
-        "lan_url": live_url,
-        "sha256": meta.sha256,
-        "host_node_id": host_node_id,
-        "source_node_id": store.node_id,
-        "owner_handle": if meta.owner_handle.is_empty() { prof.owner_handle.clone() } else { meta.owner_handle.clone() },
-        "owner_name": if meta.owner_name.is_empty() { prof.owner_name.clone() } else { meta.owner_name.clone() },
-        "org": if meta.org.is_empty() { prof.org.clone() } else { meta.org.clone() },
-        "updated_unix": now_unix()
-    });
+    let payload = build_site_comms_payload(store, meta, host_node_id, live_url);
     let (code, resp) = forward_comms_ce_call(store, self_port, &payload);
     code < 300 && resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(true)
 }
@@ -2504,6 +2535,7 @@ fn build_node_beacon_payload(store: &MarketStore, self_port: u16) -> serde_json:
         "ram_gb": ram_gb,
         "gpu": gpu,
         "capabilities": caps,
+        "mesh_ip": lan_ip,
         "host_price_kes": prof.host_price_kes,
         "host_endpoint": format!("http://{lan_ip}:{self_port}"),
         "online": true,
@@ -2814,7 +2846,12 @@ fn deploy_site_remote(
         .unwrap_or_else(|| title_case_slug(slug));
     let prompt = local_meta.as_ref().map(|m| m.prompt.clone()).unwrap_or_default();
 
-    let token_override = payload.get("token").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let token_override = payload
+        .get("token")
+        .or_else(|| payload.get("mesh_token"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     let eff_token = if !token_override.is_empty() {
         token_override.to_string()
     } else {
@@ -6775,6 +6812,63 @@ mod tests {
         let mut r2 = String::new();
         let _ = c2.read_to_string(&mut r2);
         assert!(r2.starts_with("HTTP/1.1 413"), "expected 413, got: {r2}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ce_comms_v032_schema_and_qwen4_capability_announced() {
+        let base = env::temp_dir().join(format!("ce-market-e2e-schema-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let reg_dir = base.join("reg");
+        let store = MarketStore::open_with_sites(base.join("data"), reg_dir.clone(), base.join("sites"));
+        let _ = store.save_profile(&serde_json::json!({
+            "owner_handle": "kofi",
+            "owner_name": "Kofi Dev",
+            "org": "Nairobi Youth Mesh",
+            "location": "Nairobi, Kenya",
+            "host_price_kes": 75
+        }));
+        store.announce_capabilities(44123);
+
+        // 1. ui.qwen4.cell.json MUST be announced so ce-launch-qwen4 -> ce-net-browser ce://qwen4 resolves!
+        let qwen_ann: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(reg_dir.join("ui.qwen4.cell.json")).expect("ui.qwen4.cell.json written"),
+        )
+        .unwrap();
+        assert_eq!(qwen_ann["cell_uri"], "ce://qwen4");
+        assert_eq!(qwen_ann["endpoint"], "http://127.0.0.1:44123");
+
+        // 2. Node beacon MUST include non-empty mesh_ip
+        let beacon = build_node_beacon_payload(&store, 44123);
+        assert!(
+            !beacon["mesh_ip"].as_str().unwrap_or("").is_empty(),
+            "mesh_ip must be populated in ce://comms/nodes.register beacon"
+        );
+
+        // 3. Site registration payload MUST populate canonical ce.comms v0.3.2 fields
+        let meta = BuiltSiteMeta {
+            slug: "solar-lab".into(),
+            title: "Solar Lab".into(),
+            prompt: "test".into(),
+            ce_uri: "ce://site/solar-lab".into(),
+            live_path: "/sites/solar-lab/".into(),
+            lan_url: "http://192.168.88.10:44123/sites/solar-lab/".into(),
+            disk_path: "/tmp/index.html".into(),
+            generator: "test".into(),
+            created_unix: 1,
+            sha256: "abc123".into(),
+            owner_handle: "kofi".into(),
+            owner_name: "Kofi Dev".into(),
+            org: "Nairobi Youth Mesh".into(),
+        };
+        let sp = build_site_comms_payload(&store, &meta, "node-b", &meta.lan_url);
+        assert_eq!(sp["access_url"], "http://192.168.88.10:44123/sites/solar-lab/");
+        assert_eq!(sp["builder_handle"], "kofi");
+        assert_eq!(sp["builder_org"], "Nairobi Youth Mesh");
+        assert_eq!(sp["host_owner_handle"], "kofi");
+        assert_eq!(sp["host_org"], "Nairobi Youth Mesh");
+        assert_eq!(sp["price_kes"], 75);
 
         let _ = fs::remove_dir_all(&base);
     }

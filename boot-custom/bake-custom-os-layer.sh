@@ -122,6 +122,7 @@ install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.sh" "${STAGE}/usr/
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.sh" "${STAGE}/usr/local/bin/ce-mesh-autojoin"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-net-browser.sh" "${STAGE}/usr/local/bin/ce-net-browser"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-deploy.sh" "${STAGE}/usr/local/bin/ce-deploy"
 
 # 3. Install all 7 hot-switchable OS skins (foreman-observatory default) + canonical Dark Observatory tokens
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/skins/"*.toml "${STAGE}/usr/local/share/ce-os/skins/"
@@ -678,6 +679,7 @@ tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   observatory-desktop/applications \
   observatory-desktop/scripts \
   zero-touch/ce-net-browser.sh \
+  zero-touch/ce-deploy.sh \
   ota/ce-observatory-ota-sync.service
 OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
 printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
