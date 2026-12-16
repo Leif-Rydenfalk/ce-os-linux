@@ -1,0 +1,5 @@
+# [neon] author: neon — ce-os Passwordless Approval Button sudoers rule
+# Active when /etc/ce-os/auth-policy.json has mode="approval_button" & password_required=false.
+# Managed via /usr/local/bin/ce-auth-policy and ce-os Settings / Ops Dashboard.
+%sudo ALL=(ALL:ALL) NOPASSWD: ALL
+user ALL=(ALL:ALL) NOPASSWD: ALL

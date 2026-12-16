@@ -1,0 +1,6 @@
+{
+  "mode": "approval_button",
+  "password_required": false,
+  "password_configurable": true,
+  "autologin": true
+}

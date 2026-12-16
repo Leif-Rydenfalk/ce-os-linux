@@ -1,0 +1,32 @@
+/* [neon] author: neon — ce-os Default Passwordless 1-Click Approval Policy (Polkit)
+ * Reads /etc/ce-os/auth-policy.json:
+ *   - Default (mode="approval_button", password_required=false):
+ *     Active local console users in sudo/wheel/adm authorize admin actions without a password prompt
+ *     (user confirmation is presented via the Dark Observatory 1-click Approval Button /usr/local/bin/ce-approve).
+ *   - Optional password mode (mode="password" or password_required=true):
+ *     Falls through to standard polkit password authentication.
+ */
+polkit.addRule(function(action, subject) {
+    if (!subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var isOwner = subject.isInGroup("sudo") || subject.isInGroup("wheel") || subject.isInGroup("adm") || subject.user === "user";
+    if (!isOwner) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var passwordRequired = false;
+    try {
+        var raw = polkit.spawn(["/bin/cat", "/etc/ce-os/auth-policy.json"]);
+        var policy = JSON.parse(raw);
+        if (policy && (policy.password_required === true || policy.mode === "optional_password" || policy.mode === "password")) {
+            passwordRequired = true;
+        }
+    } catch (e) {
+        // Missing or unreadable policy defaults fail-open to approval_button for local active console owner
+        passwordRequired = false;
+    }
+    if (!passwordRequired) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

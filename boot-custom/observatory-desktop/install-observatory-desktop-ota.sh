@@ -38,6 +38,9 @@ mkdir -p \
   "${R}/usr/share/applications" \
   "${R}/etc/xdg/xfce4/xfconf/xfce-perchannel-xml" \
   "${R}/etc/xdg/autostart" \
+  "${R}/etc/ce-os" \
+  "${R}/etc/polkit-1/rules.d" \
+  "${R}/etc/sudoers.d" \
   "${R}/etc/profile.d" \
   "${R}/etc/environment.d" \
   "${R}/etc/skel/.config/gtk-3.0" \
@@ -106,6 +109,22 @@ install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-chrome.sh" "${R}/usr/local/bin/
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-vscode.sh" "${R}/usr/local/bin/ce-launch-vscode"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-terminal.sh" "${R}/usr/local/bin/ce-launch-terminal"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" "${R}/usr/local/bin/ce-apply-observatory-desktop"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-approve.sh" "${R}/usr/local/bin/ce-approve"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-auth-policy.sh" "${R}/usr/local/bin/ce-auth-policy"
+
+# 7b. Passwordless auto-login + 1-Click Approval Button Auth Policy (strictly optional password)
+if [ ! -f "${R}/etc/ce-os/auth-policy.json" ] && [ -r "${SCRIPT_DIR}/auth/auth-policy.json" ]; then
+  install -m 0644 "${SCRIPT_DIR}/auth/auth-policy.json" "${R}/etc/ce-os/auth-policy.json"
+fi
+if [ -r "${SCRIPT_DIR}/auth/49-ce-os-approval.rules" ]; then
+  install -m 0644 "${SCRIPT_DIR}/auth/49-ce-os-approval.rules" "${R}/etc/polkit-1/rules.d/49-ce-os-approval.rules"
+fi
+if [ -r "${SCRIPT_DIR}/auth/90-ce-os-approval.sudoers" ]; then
+  # Only install passwordless sudoers when policy is not explicitly set to password_required=true
+  if ! grep -q '"password_required"[[:space:]]*:[[:space:]]*true' "${R}/etc/ce-os/auth-policy.json" 2>/dev/null; then
+    install -m 0440 "${SCRIPT_DIR}/auth/90-ce-os-approval.sudoers" "${R}/etc/sudoers.d/90-ce-os-approval"
+  fi
+fi
 
 # 8. XDG Autostart (transforms startxfce4 automatically on first login & sets 1920x1080 every login)
 cat > "${R}/etc/xdg/autostart/ce-observatory-desktop.desktop" <<'EOF'
