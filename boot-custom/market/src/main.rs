@@ -13,6 +13,8 @@
 //! - Persistent `ureq::Agent` HTTP/TLS client.
 //! - Strictly lowercase `ce-net` and canonical `ce://` everywhere.
 
+mod catalog;
+
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -43,6 +45,16 @@ pub struct MarketItem {
     pub install_cmd: String,
     pub tags: Vec<String>,
     pub updated_unix: u64,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub replaces_commercial: Vec<String>,
+    #[serde(default)]
+    pub size_mb: u32,
+    #[serde(default)]
+    pub offline_friendly: bool,
+    #[serde(default)]
+    pub lan_cache_hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,7 +643,8 @@ fn discover_running_local_llm_process() -> Option<DiscoveredCell> {
 
 pub fn default_catalog() -> Vec<MarketItem> {
     let ts = 1797398400;
-    vec![
+    let lan_hint = "LAN peer cache: 1 village download caches locally & serves all 50 laptops without burning mobile data.";
+    let mut items = vec![
         MarketItem {
             id: "ce-os-wayland-shell".into(),
             name: "ce-os Dark Observatory & 7 Skins".into(),
@@ -644,6 +657,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-wayland-shell skin list".into(),
             tags: vec!["observatory".into(), "shell".into(), "skins".into(), "rust".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Windows Shell".into(), "macOS Desktop".into()],
+            size_mb: 12,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "qwen4-ai-chat".into(),
@@ -657,6 +675,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-launch-qwen4".into(),
             tags: vec!["qwen4".into(), "ai".into(), "websites".into(), "llm".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["ChatGPT Plus".into(), "Wix".into(), "Squarespace".into()],
+            size_mb: 18,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-comms".into(),
@@ -670,6 +693,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-launch-comms".into(),
             tags: vec!["comms".into(), "chat".into(), "mesh".into(), "encrypted".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Slack".into(), "Microsoft Teams".into(), "WhatsApp Business".into()],
+            size_mb: 14,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "emberwild-games".into(),
@@ -683,6 +711,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-launch-games".into(),
             tags: vec!["emberwild".into(), "games".into(), "vulkan".into(), "modding".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Steam Storefront".into(), "Xbox Game Pass".into()],
+            size_mb: 65,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-gpu-fabric".into(),
@@ -696,6 +729,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-gpu-fabric probe --json".into(),
             tags: vec!["gpu".into(), "compute".into(), "capability".into(), "ce-cap".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["AWS EC2 GPU".into(), "RunPod".into()],
+            size_mb: 8,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-builder-kit".into(),
@@ -709,6 +747,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce app install ce-builder-kit".into(),
             tags: vec!["builder".into(), "ai".into(), "publish".into(), "school".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Vercel".into(), "Heroku".into(), "Netlify".into()],
+            size_mb: 16,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-compute-market".into(),
@@ -722,6 +765,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce app install ce-compute-market".into(),
             tags: vec!["market".into(), "compute".into(), "mpesa".into(), "mesh".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["AWS Cloud".into(), "Google Cloud".into()],
+            size_mb: 10,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-school-studio".into(),
@@ -735,6 +783,11 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-wayland-shell skin set school-studio".into(),
             tags: vec!["school".into(), "stem".into(), "offline".into(), "ai".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Google Classroom".into(), "Coursera".into()],
+            size_mb: 24,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "ce-ota-engine".into(),
@@ -748,10 +801,15 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce-ota status --target-root /".into(),
             tags: vec!["ota".into(), "security".into(), "ed25519".into(), "lan-cache".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Microsoft Intune".into(), "Jamf Pro".into()],
+            size_mb: 6,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
         MarketItem {
             id: "vscode".into(),
-            name: "Visual Studio Code / VSCodium".into(),
+            name: "Visual Studio Code / VSCodium Launcher".into(),
             kind: "cell-app".into(),
             capability: "dev.editor".into(),
             summary: "1-click install Visual Studio Code / VSCodium to code, edit your ce://site websites, mod Emberwild, and publish .cell apps.".into(),
@@ -761,8 +819,15 @@ pub fn default_catalog() -> Vec<MarketItem> {
             install_cmd: "ce app install vscode".into(),
             tags: vec!["vscode".into(), "editor".into(), "ide".into(), "modding".into()],
             updated_unix: ts,
+            category: "ce-net Core".into(),
+            replaces_commercial: vec!["Visual Studio".into(), "Cursor Pro".into()],
+            size_mb: 140,
+            offline_friendly: true,
+            lan_cache_hint: lan_hint.into(),
         },
-    ]
+    ];
+    items.extend(catalog::curated_replacement_items(ts));
+    items
 }
 
 impl MarketStore {
@@ -1393,6 +1458,11 @@ impl MarketStore {
             install_cmd: format!("ce app install {id}"),
             tags: payload.tags.unwrap_or_else(|| vec!["community".into(), "mesh".into()]),
             updated_unix: ts,
+            category: "Community Mesh".into(),
+            replaces_commercial: Vec::new(),
+            size_mb: 10,
+            offline_friendly: true,
+            lan_cache_hint: "Shared directly from peer laptop on ce-net.".into(),
         };
 
         let community_path = self.data_dir.join("community.jsonl");
@@ -3665,13 +3735,35 @@ fn render_html(store: &MarketStore) -> String {
     </section>
   </div>
 
-  <!-- VIEW 5: CE://MARKET CATALOG -->
+  <!-- VIEW 5: CE://MARKET CATALOG (121+ OPEN-SOURCE REPLACEMENTS) -->
   <div id="view-market" class="view-section">
     <section class="panel ticks">
       <div class="hdr">
-        <span>ce://market — INSTALLED APPS, CAPABILITIES &amp; OPEN SOURCES</span>
-        <input id="search" placeholder="Filter ce:// apps, capabilities, skins..." style="width:340px;max-width:100%;" />
+        <span id="marketHdrCount">ce://market — 120+ FREE OPEN-SOURCE REPLACEMENTS FOR EXPENSIVE SOFTWARE</span>
+        <span class="badge-live">LAN PEER CACHE · 1 VILLAGE DOWNLOAD = ALL 50 LAPTOPS</span>
       </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+        <input id="search" placeholder="Type any commercial app (Photoshop, Word, Excel, AutoCAD, Premiere, QuickBooks, MATLAB, Unity) or open-source name..." style="flex:1;min-width:280px;" />
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font:600 10.5px var(--mono);color:var(--live);padding:7px 10px;border:1px solid rgba(155,209,107,.35);border-radius:var(--r-sm);background:var(--well);white-space:nowrap;">
+          <input id="chkOfflineOnly" type="checkbox" style="width:14px;height:14px;margin:0;accent-color:var(--live);" />
+          <span>OFFLINE-FRIENDLY ONLY</span>
+        </label>
+      </div>
+      <div class="chip-row" style="margin-bottom:10px;" id="commercialQuickChips">
+        <span class="sub" style="align-self:center;margin-right:2px;">Try commercial names:</span>
+        <button type="button" class="prompt-chip" data-mkt-q="Photoshop">Photoshop</button>
+        <button type="button" class="prompt-chip" data-mkt-q="Word">Word</button>
+        <button type="button" class="prompt-chip" data-mkt-q="Excel">Excel</button>
+        <button type="button" class="prompt-chip" data-mkt-q="AutoCAD">AutoCAD</button>
+        <button type="button" class="prompt-chip" data-mkt-q="SolidWorks">SolidWorks</button>
+        <button type="button" class="prompt-chip" data-mkt-q="Premiere">Premiere</button>
+        <button type="button" class="prompt-chip" data-mkt-q="Altium">Altium</button>
+        <button type="button" class="prompt-chip" data-mkt-q="QuickBooks">QuickBooks</button>
+        <button type="button" class="prompt-chip" data-mkt-q="MATLAB">MATLAB</button>
+        <button type="button" class="prompt-chip" data-mkt-q="Unity">Unity</button>
+        <button type="button" class="prompt-chip" data-mkt-q="">Show All</button>
+      </div>
+      <div class="skins-bar" id="marketCatBar" style="margin-bottom:10px;"></div>
       <div id="capsBar" class="caps-bar"></div>
       <div id="grid" class="grid"></div>
     </section>
@@ -4454,29 +4546,94 @@ document.getElementById('btnCloseArena').addEventListener('click', () => {{
 }});
 
 /* ── Market, Specs, & Skins ──────────────────────────────────────────────── */
+let activeMarketCat = 'All';
+const chkOfflineOnly = document.getElementById('chkOfflineOnly');
+const marketCatBar = document.getElementById('marketCatBar');
+
+function renderMarketCategories() {{
+  if (!marketCatBar) return;
+  const counts = {{ All: allItems.length }};
+  for (const it of allItems) {{
+    const c = it.category || 'Other';
+    counts[c] = (counts[c] || 0) + 1;
+  }}
+  const order = [
+    'All', 'Office & Docs', 'Design & Photo', '3D, CAD & Electronics',
+    'Video & Audio', 'Dev & Game Craft', 'Business & Finance',
+    'Education & Science', 'Comms & Utilities', 'ce-net Core'
+  ];
+  const cats = order.filter(c => counts[c]).concat(Object.keys(counts).filter(c => !order.includes(c)));
+  marketCatBar.innerHTML = cats.map(c =>
+    `<button type="button" class="seg ${{c === activeMarketCat ? 'active' : ''}}" data-mkt-cat="${{esc(c)}}">${{esc(c)}} (${{counts[c]}})</button>`
+  ).join('');
+  marketCatBar.querySelectorAll('[data-mkt-cat]').forEach(btn => {{
+    btn.addEventListener('click', () => {{
+      activeMarketCat = btn.getAttribute('data-mkt-cat');
+      renderMarket();
+    }});
+  }});
+}}
+
 function renderMarket() {{
-  const q = (search.value || '').toLowerCase();
-  const filtered = allItems.filter(i =>
-    (i.name + ' ' + i.capability + ' ' + i.summary + ' ' + i.kind + ' ' + (i.tags || []).join(' ')).toLowerCase().includes(q)
-  );
+  renderMarketCategories();
+  const q = (search.value || '').trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const offOnly = !!(chkOfflineOnly && chkOfflineOnly.checked);
+  const filtered = allItems.filter(i => {{
+    if (offOnly && !i.offline_friendly) return false;
+    if (activeMarketCat !== 'All' && (i.category || '') !== activeMarketCat) return false;
+    if (tokens.length === 0) return true;
+    const hay = (
+      (i.name || '') + ' ' + (i.id || '') + ' ' + (i.category || '') + ' ' +
+      (i.capability || '') + ' ' + (i.summary || '') + ' ' +
+      (i.replaces_commercial || []).join(' ') + ' ' + (i.tags || []).join(' ')
+    ).toLowerCase();
+    return tokens.every(t => hay.includes(t));
+  }});
   const cnt = document.getElementById('homeCatalogCount');
   if (cnt) cnt.textContent = allItems.length + ' APPS';
-  grid.innerHTML = filtered.map(i => `
-    <article class="card">
-      <div class="kind">${{esc(i.kind)}} · ${{esc(i.capability)}} · ${{esc(i.cell_uri)}}</div>
-      <h3>${{esc(i.name)}}</h3>
-      <div class="summary">${{esc(i.summary)}}</div>
-      <div class="meta"><span>By ${{esc(i.author)}}</span><span>${{esc((i.tags||[]).join(', '))}}</span></div>
-      <div class="actions">
-        <button class="primary" type="button" data-install="${{esc(i.id)}}">Install .cell</button>
-        <a class="btn" href="${{esc(i.github_url)}}" target="_blank" rel="noopener">Source ↗</a>
-      </div>
-    </article>
-  `).join('');
+  const hdr = document.getElementById('marketHdrCount');
+  if (hdr) hdr.textContent = 'ce://market — ' + filtered.length + ' OF ' + allItems.length + ' FREE OPEN-SOURCE APPS';
+
+  if (filtered.length === 0) {{
+    grid.innerHTML = '<div class="well"><div class="sub">No matching apps for "' + esc(search.value) + '". Try "Photoshop", "Word", "Excel", "AutoCAD", "Premiere", or click "Show All".</div></div>';
+    return;
+  }}
+  grid.innerHTML = filtered.map(i => {{
+    const reps = Array.isArray(i.replaces_commercial) && i.replaces_commercial.length > 0
+      ? i.replaces_commercial.slice(0, 3).join(' · ')
+      : '';
+    return `
+      <article class="card">
+        <div class="site-item-top">
+          <div class="kind">${{esc(i.category || i.kind)}} · ~${{esc(i.size_mb || 20)}} MB</div>
+          ${{i.offline_friendly ? '<span class="badge-live">OFFLINE READY</span>' : '<span class="badge-amber">ONLINE</span>'}}
+        </div>
+        <h3>${{esc(i.name)}}</h3>
+        ${{reps ? `<div style="margin-top:-2px;"><span class="badge-amber" style="white-space:normal;">Replaces: ${{esc(reps)}}</span></div>` : ''}}
+        <div class="summary">${{esc(i.summary)}}</div>
+        <div class="sub" style="color:var(--live);">${{esc(i.lan_cache_hint || 'LAN peer cache enabled')}}</div>
+        <div class="meta"><span>${{esc(i.install_cmd)}}</span><span>${{esc(i.cell_uri)}}</span></div>
+        <div class="actions">
+          <button class="primary" type="button" data-install="${{esc(i.id)}}">1-Click Install</button>
+          <a class="btn" href="${{esc(i.github_url)}}" target="_blank" rel="noopener">Source ↗</a>
+        </div>
+      </article>
+    `;
+  }}).join('');
   grid.querySelectorAll('[data-install]').forEach(btn => {{
     btn.addEventListener('click', () => installItem(btn.getAttribute('data-install')));
   }});
 }}
+
+if (chkOfflineOnly) chkOfflineOnly.addEventListener('change', renderMarket);
+document.querySelectorAll('#commercialQuickChips [data-mkt-q]').forEach(btn => {{
+  btn.addEventListener('click', () => {{
+    activeMarketCat = 'All';
+    search.value = btn.getAttribute('data-mkt-q') || '';
+    renderMarket();
+  }});
+}});
 
 async function setSkin(skinId) {{
   activeSkin = skinId;
@@ -4589,6 +4746,44 @@ fn write_http(mut stream: TcpStream, status: &str, content_type: &str, body: &[u
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
+}
+
+fn url_decode_simple(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(raw_target: &str, key: &str) -> Option<String> {
+    let qs = raw_target.split_once('?')?.1;
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(url_decode_simple(v));
+            }
+        }
+    }
+    None
 }
 
 fn status_line(code: u16) -> &'static str {
@@ -4790,7 +4985,18 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
             write_http(stream, "200 OK", "application/json", json.as_bytes());
         }
         ("GET", "/api/catalog") => {
-            let json = serde_json::to_string_pretty(&store.list()).unwrap_or_else(|_| "[]".into());
+            let all = store.list();
+            let q = query_param(raw_target, "q").unwrap_or_default();
+            let cat = query_param(raw_target, "category");
+            let off = query_param(raw_target, "offline")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            let out = if q.is_empty() && cat.is_none() && !off {
+                all
+            } else {
+                catalog::filter_catalog(&all, &q, cat.as_deref(), off)
+            };
+            let json = serde_json::to_string_pretty(&out).unwrap_or_else(|_| "[]".into());
             write_http(stream, "200 OK", "application/json", json.as_bytes());
         }
         ("GET", "/api/specs") => {
@@ -5637,5 +5843,56 @@ mod tests {
         assert_eq!(restored["autologin"], true);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn catalog_has_100_plus_curated_replacements_and_commercial_search_works() {
+        let items = default_catalog();
+        assert!(
+            items.len() >= 110,
+            "expected >= 110 curated apps (105+ open-source replacements + core), got {}",
+            items.len()
+        );
+
+        // Zero duplicate IDs & every app has complete metadata
+        let mut seen = std::collections::HashSet::new();
+        for it in &items {
+            assert!(seen.insert(it.id.clone()), "duplicate catalog id: {}", it.id);
+            assert!(!it.category.is_empty(), "missing category for {}", it.id);
+            assert!(!it.replaces_commercial.is_empty(), "missing replaces_commercial for {}", it.id);
+            assert!(it.size_mb > 0, "missing size_mb for {}", it.id);
+            assert!(!it.install_cmd.is_empty(), "missing install_cmd for {}", it.id);
+            assert!(!it.lan_cache_hint.is_empty(), "missing lan_cache_hint for {}", it.id);
+        }
+
+        // Commercial-name searches: Photoshop -> GIMP + Krita
+        let ps = catalog::filter_catalog(&items, "Photoshop", None, false);
+        assert!(ps.iter().any(|i| i.id == "gimp"), "Photoshop search must show GIMP");
+        assert!(ps.iter().any(|i| i.id == "krita"), "Photoshop search must show Krita");
+
+        // Word & Excel -> LibreOffice
+        let word = catalog::filter_catalog(&items, "Word", None, false);
+        assert!(word.iter().any(|i| i.id == "libreoffice"), "Word search must show LibreOffice");
+        let excel = catalog::filter_catalog(&items, "Excel", None, false);
+        assert!(excel.iter().any(|i| i.id == "libreoffice"), "Excel search must show LibreOffice");
+
+        // AutoCAD -> FreeCAD + LibreCAD
+        let acad = catalog::filter_catalog(&items, "AutoCAD", None, false);
+        assert!(acad.iter().any(|i| i.id == "freecad"), "AutoCAD search must show FreeCAD");
+        assert!(acad.iter().any(|i| i.id == "librecad"), "AutoCAD search must show LibreCAD");
+
+        // Additional commercial checks (Premiere, SolidWorks, Altium, QuickBooks, ArcGIS, MATLAB, Unity)
+        assert!(catalog::filter_catalog(&items, "Premiere", None, false).iter().any(|i| i.id == "kdenlive"));
+        assert!(catalog::filter_catalog(&items, "SolidWorks", None, false).iter().any(|i| i.id == "freecad"));
+        assert!(catalog::filter_catalog(&items, "Altium", None, false).iter().any(|i| i.id == "kicad"));
+        assert!(catalog::filter_catalog(&items, "QuickBooks", None, false).iter().any(|i| i.id == "gnucash"));
+        assert!(catalog::filter_catalog(&items, "ArcGIS", None, false).iter().any(|i| i.id == "qgis"));
+        assert!(catalog::filter_catalog(&items, "MATLAB", None, false).iter().any(|i| i.id == "octave"));
+        assert!(catalog::filter_catalog(&items, "Unity", None, false).iter().any(|i| i.id == "godot"));
+
+        // Category filter + offline filter
+        let cad_only = catalog::filter_catalog(&items, "", Some("3D, CAD & Electronics"), true);
+        assert!(cad_only.len() >= 10);
+        assert!(cad_only.iter().all(|i| i.category == "3D, CAD & Electronics" && i.offline_friendly));
     }
 }
