@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ce-datacenter-cell"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
