@@ -186,7 +186,7 @@ install -m 0644 "${SCRIPT_DIR}/zero-touch/greetd.service" "${STAGE}/etc/systemd/
 cat > "${STAGE}/usr/share/xsessions/ce-os-observatory.desktop" <<'EOF'
 [Desktop Entry]
 Name=ce-os Dark Observatory Kiosk
-Comment=Fullscreen Dark Observatory CE-Net Shell Kiosk
+Comment=Fullscreen Dark Observatory ce-net Shell Kiosk
 Exec=/usr/local/bin/ce-os-x11-kiosk
 Type=Application
 DesktopNames=ce-os
@@ -223,6 +223,18 @@ EOF
 chmod +x "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" \
          "${SCRIPT_DIR}/observatory-desktop/scripts/"*.sh
 "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" --root "$STAGE"
+
+# Default passwordless auth policy (Leif directive: zero password prompts on install/daily use; 1-Click Approval Button default)
+mkdir -p "${STAGE}/etc/ce-os"
+cat > "${STAGE}/etc/ce-os/auth-policy.json" <<'EOF'
+{
+  "mode": "approval_button",
+  "password_required": false,
+  "password_configurable": true,
+  "autologin": true
+}
+EOF
+chmod 0644 "${STAGE}/etc/ce-os/auth-policy.json"
 
 # Wave-1 RT-6: bubblewrap (bwrap) availability check hook
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" "${STAGE}/etc/systemd/system/ce-bwrap-check.service"
@@ -336,6 +348,38 @@ unpack:
     - source: "/run/live/medium/live/zzzzzzz-ce-os-custom.squashfs"
       sourcefs: "squashfs"
       destination: ""
+EOF
+
+# Passwordless install & auto-login by default in Calamares (password strictly optional, configurable later in Settings)
+cat > "${STAGE}/etc/calamares/modules/users.conf" <<'EOF'
+---
+# [neon] author: neon — ce-os Default Passwordless Auto-Login + 1-Click Approval Button Policy
+# Laptop owner NEVER has to choose a password on install or daily use.
+defaultGroups:
+    - name: users
+      must_exist: true
+      system: true
+    - cdrom
+    - floppy
+    - sudo
+    - audio
+    - dip
+    - video
+    - plugdev
+    - netdev
+    - render
+autologinGroup: autologin
+doAutologin: true
+sudoersGroup: sudo
+sudoersConfigureWithGroup: true
+setRootPassword: false
+doReusePassword: false
+allowWeakPasswords: true
+allowWeakPasswordsDefault: true
+passwordRequirements:
+    nonEmpty: false
+    minLength: 0
+userShell: /bin/bash
 EOF
 
 # Custom ce-os Wayland session, CE-Net Browser default handler, & native desktop launchers
@@ -572,6 +616,7 @@ mkdir -p "$OTA_DESKTOP_DIR"
 OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
 tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   observatory-desktop/install-observatory-desktop-ota.sh \
+  observatory-desktop/auth \
   observatory-desktop/wallpaper \
   observatory-desktop/icons \
   observatory-desktop/icon-theme \
@@ -607,6 +652,7 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
   "display_manager": "lightdm.service -> 100% custom Dark Observatory XFCE4 desktop (CE-Observatory GTK3+xfwm4, top bar, pinned dock, 6 1-click desktop shortcuts, 1920x1080 default, Mesa/Vulkan GPU offload)",
   "xsession": "/usr/share/xsessions/ce-os-observatory.desktop",
   "tokens": "/usr/local/share/ce-os/tokens/ce-os-observatory.json",
+  "auth_policy": "/etc/ce-os/auth-policy.json (mode=approval_button, password_required=false, autologin=true)",
   "bwrap_hook": "/usr/local/bin/ce-bwrap-check",
   "enabled_units": [
     "ce-bwrap-check.service",

@@ -139,16 +139,46 @@ pub struct BeaconState {
     pub last_endpoint: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthPolicy {
+    pub mode: String, // "approval_button" (default) | "optional_password"
+    pub password_required: bool,
+    pub password_configurable: bool,
+    pub autologin: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password_salt: String,
+    #[serde(default)]
+    pub updated_unix: u64,
+}
+
+impl Default for AuthPolicy {
+    fn default() -> Self {
+        Self {
+            mode: "approval_button".into(),
+            password_required: false,
+            password_configurable: true,
+            autologin: true,
+            password_hash: String::new(),
+            password_salt: String::new(),
+            updated_unix: 0,
+        }
+    }
+}
+
 pub struct MarketStore {
     pub data_dir: PathBuf,
     pub registry_dir: PathBuf,
     pub sites_dir: PathBuf,
+    pub auth_policy_path: PathBuf,
     pub node_id: String,
     pub items: Mutex<Vec<MarketItem>>,
     pub qwen_lock: Mutex<()>,
     pub comms_lock: Mutex<()>,
     pub sites_lock: Mutex<()>,
     pub profile_lock: Mutex<()>,
+    pub auth_lock: Mutex<()>,
     pub beacon_state: Mutex<BeaconState>,
 }
 
@@ -769,16 +799,25 @@ impl MarketStore {
             }
         }
 
+        let auth_policy_path = env::var("CE_AUTH_POLICY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/etc/ce-os/auth-policy.json"));
+
         Self {
             data_dir,
             registry_dir,
             sites_dir,
+            auth_policy_path,
             node_id,
             items: Mutex::new(items),
             qwen_lock: Mutex::new(()),
             comms_lock: Mutex::new(()),
             sites_lock: Mutex::new(()),
             profile_lock: Mutex::new(()),
+            auth_lock: Mutex::new(()),
             beacon_state: Mutex::new(BeaconState::default()),
         }
     }
@@ -1032,6 +1071,115 @@ impl MarketStore {
             }
         }
         String::new()
+    }
+
+    pub fn load_auth_policy(&self) -> (AuthPolicy, String) {
+        let _g = self.auth_lock.lock().unwrap();
+        let local_override = self.data_dir.join("auth-policy.json");
+        let candidates = [&local_override, &self.auth_policy_path];
+        for path in candidates {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Ok(mut pol) = serde_json::from_str::<AuthPolicy>(&raw) {
+                    if pol.mode.is_empty() {
+                        pol.mode = "approval_button".into();
+                    }
+                    return (pol, path.display().to_string());
+                }
+            }
+        }
+        (AuthPolicy::default(), self.auth_policy_path.display().to_string())
+    }
+
+    pub fn auth_policy_json(&self) -> serde_json::Value {
+        let (pol, active_path) = self.load_auth_policy();
+        let is_approval = pol.mode != "optional_password" || !pol.password_required;
+        let label = if is_approval {
+            "1-Click Approval Button (Default — No Password Required)"
+        } else {
+            "Optional Password Enabled (Can Switch Back to 1-Click Approval Anytime)"
+        };
+        serde_json::json!({
+            "ok": true,
+            "mode": if is_approval { "approval_button" } else { "optional_password" },
+            "password_required": !is_approval,
+            "password_configurable": pol.password_configurable,
+            "autologin": pol.autologin,
+            "optional_password_enabled": !is_approval,
+            "label": label,
+            "canonical_path": "/etc/ce-os/auth-policy.json",
+            "active_path": active_path,
+            "approval_binary": "/usr/local/bin/ce-approve",
+            "mesh_auth": "Ed25519 cecap1 capability tokens (never password-based)",
+            "updated_unix": pol.updated_unix
+        })
+    }
+
+    pub fn save_auth_policy(&self, incoming: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let (mut pol, _) = self.load_auth_policy();
+        let requested_mode = incoming
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("approval_button")
+            .trim();
+        let want_pw = requested_mode == "optional_password"
+            || incoming.get("password_required").and_then(|v| v.as_bool()) == Some(true);
+
+        if want_pw {
+            let pw = incoming.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            let confirm = incoming.get("confirm_password").and_then(|v| v.as_str()).unwrap_or(pw);
+            if pw.len() < 6 {
+                return Err("Optional password must be at least 6 characters (or leave passwordless 1-Click Approval Button enabled).".into());
+            }
+            if pw != confirm {
+                return Err("Password confirmation does not match.".into());
+            }
+            let salt = format!("ceos-{}-{}", std::process::id(), now_unix());
+            let digest = sha256_hex(format!("{salt}:{pw}").as_bytes());
+            pol.mode = "optional_password".into();
+            pol.password_required = true;
+            pol.password_configurable = true;
+            pol.autologin = incoming.get("autologin").and_then(|v| v.as_bool()).unwrap_or(false);
+            pol.password_salt = salt;
+            pol.password_hash = digest;
+        } else {
+            pol.mode = "approval_button".into();
+            pol.password_required = false;
+            pol.password_configurable = true;
+            pol.autologin = true;
+            pol.password_salt.clear();
+            pol.password_hash.clear();
+        }
+        pol.updated_unix = now_unix();
+
+        let _g = self.auth_lock.lock().unwrap();
+        // Public policy JSON written to /etc/ce-os/auth-policy.json (exact canonical fields, zero hash secrets!)
+        let canonical_public = serde_json::json!({
+            "mode": pol.mode,
+            "password_required": pol.password_required,
+            "password_configurable": pol.password_configurable,
+            "autologin": pol.autologin
+        });
+        let public_raw = serde_json::to_string_pretty(&canonical_public).unwrap_or_default();
+        if let Some(parent) = self.auth_policy_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let wrote_canonical = fs::write(&self.auth_policy_path, &public_raw).is_ok();
+
+        // Full local state (with optional salted hash if enabled, strict 0600 permissions)
+        let local_path = self.data_dir.join("auth-policy.json");
+        let full_raw = serde_json::to_string_pretty(&pol).map_err(|e| e.to_string())?;
+        fs::write(&local_path, &full_raw).map_err(|e| format!("failed to persist auth policy: {e}"))?;
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&local_path, fs::Permissions::from_mode(0o600));
+        }
+        drop(_g);
+
+        let mut out = self.auth_policy_json();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("wrote_canonical".into(), serde_json::Value::Bool(wrote_canonical));
+        }
+        Ok(out)
     }
 
     pub fn announce_capabilities(&self, port: u16) {
@@ -2224,8 +2372,8 @@ fn send_mesh_beacon(store: &MarketStore, self_port: u16) -> BeaconState {
 
 fn spawn_mesh_beacon_thread(store: Arc<MarketStore>, self_port: u16) {
     thread::spawn(move || {
-        // Brief settle then immediate startup registration + 60s heartbeat
-        thread::sleep(Duration::from_millis(300));
+        // Brief 1s settle (CES-1 compliant) then immediate startup registration + 60s heartbeat
+        thread::sleep(Duration::from_secs(1));
         loop {
             let _ = send_mesh_beacon(&store, self_port);
             thread::sleep(Duration::from_secs(60));
@@ -2953,6 +3101,7 @@ fn render_html(store: &MarketStore) -> String {
   <a class="rail-btn" data-nav="comms" href="/?view=comms">COMMS</a>
   <a class="rail-btn" data-nav="games" href="/?view=games">GAMES</a>
   <a class="rail-btn" data-nav="market" href="/?view=market">MKT</a>
+  <a class="rail-btn" data-nav="auth" href="/?view=auth">AUTH</a>
   <div class="rail-spacer"></div>
   <a class="rail-btn" data-nav="install" href="/?mode=install">INS</a>
 </aside>
@@ -2982,7 +3131,7 @@ fn render_html(store: &MarketStore) -> String {
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
       <div>
         <div class="v acc">Install ce-os to this laptop</div>
-        <div class="sub">Installs Dark Observatory desktop, Ed25519 sovereign identity, zero-touch mesh auto-join, Qwen 4 + Website Builder, ce.comms, and Emberwild.</div>
+        <div class="sub">Passwordless auto-login + 1-Click Approval Button (no password required). Installs Dark Observatory desktop, Ed25519 sovereign identity, zero-touch mesh auto-join, Qwen 4 + Website Builder, ce.comms, and Emberwild.</div>
       </div>
       <div class="actions">
         <button class="primary" id="btnLaunchInstaller" type="button">Launch Disk Installer</button>
@@ -3123,6 +3272,110 @@ fn render_html(store: &MarketStore) -> String {
         <span>ephemeral zero-port discovery</span>
       </div>
       <div id="homeCapsBar" class="caps-bar"></div>
+    </section>
+
+    <section class="panel ticks">
+      <div class="hdr">
+        <span>04 // SECURITY &amp; OWNER AUTH (/etc/ce-os/auth-policy.json)</span>
+        <span class="badge-live" id="homeAuthPolicyBadge">1-Click Approval Button (Default — No Password Required)</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <div style="font:600 14px var(--sans);color:var(--ink);" id="homeAuthHeadline">1-Click Approval Button (Default — No Password Required)</div>
+          <div class="sub" id="homeAuthSub">Passwordless auto-login active · Admin prompts use 1-Click Approve/Deny (/usr/local/bin/ce-approve) · Mesh remote access uses Ed25519 cecap1 tokens.</div>
+        </div>
+        <div class="actions">
+          <button type="button" class="live-btn" id="btnHomeTestApprove">Test 1-Click Approval</button>
+          <button type="button" data-nav="auth">Owner Auth &amp; Optional Password</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- VIEW 6: DARK OBSERVATORY SETTINGS — OWNER AUTH & 1-CLICK APPROVAL -->
+  <div id="view-auth" class="view-section">
+    <section class="panel ticks">
+      <div class="hdr">
+        <span>SETTINGS // OWNER AUTH &amp; APPROVAL (/etc/ce-os/auth-policy.json)</span>
+        <span class="badge-live" id="authPolicyBadge">1-Click Approval Button (Default — No Password Required)</span>
+      </div>
+
+      <div class="specs-grid" style="margin-bottom:14px;">
+        <div class="well">
+          <div class="k">ACTIVE OWNER AUTH MODE</div>
+          <div class="v live" id="authModeVal">1-Click Approval Button</div>
+          <div class="sub">Default — No Password Required</div>
+        </div>
+        <div class="well">
+          <div class="k">PASSWORD REQUIRED</div>
+          <div class="v acc" id="authPwReqVal">NO (password_required: false)</div>
+          <div class="sub">Zero password prompts on install or daily use</div>
+        </div>
+        <div class="well">
+          <div class="k">LOGIN &amp; POLICY FILE</div>
+          <div class="v" id="authAutologinVal">Passwordless Auto-Login</div>
+          <div class="sub" id="authPolicyPathVal">/etc/ce-os/auth-policy.json</div>
+        </div>
+        <div class="well">
+          <div class="k">NETWORK / MESH SECURITY</div>
+          <div class="v live">Ed25519 cecap1 Tokens</div>
+          <div class="sub">Remote access never uses passwords</div>
+        </div>
+      </div>
+
+      <div class="well" style="border-color:rgba(155,209,107,.40);margin-bottom:12px;">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <div class="k" style="color:var(--live);">DEFAULT EXPERIENCE · ZERO PASSWORD FRICTION</div>
+            <h3 style="margin:4px 0 4px;font-size:15px;">1-Click Approval Button (Default — No Password Required)</h3>
+            <div class="sub" style="color:var(--ink-2);">When an app needs system permission, ce-os shows a clean Approve / Deny button prompt instead of asking for a password.</div>
+          </div>
+          <div class="actions">
+            <button type="button" class="live-btn" id="btnAuthTestApprove">Test 1-Click Approval Prompt</button>
+            <button type="button" class="primary" id="btnAuthUseApproval" style="display:none;">Switch Back to 1-Click Approval Button (No Password)</button>
+          </div>
+        </div>
+        <div id="approvalDemoBox" class="config-drawer" style="margin-top:10px;border-color:rgba(155,209,107,.48);">
+          <div class="k" style="color:var(--live);">ce-approve · 1-CLICK OWNER APPROVAL PROMPT PREVIEW</div>
+          <div style="font-size:13.5px;color:var(--ink);">Allow <strong>ce-os Dark Observatory</strong> to run an administrative action on this laptop? <em>(No password needed)</em></div>
+          <div class="actions">
+            <button type="button" class="primary" id="btnDemoApproveYes">✓ Approve Action (1 Click)</button>
+            <button type="button" id="btnDemoApproveNo">Deny</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="well" style="border-color:var(--line-2);">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+          <div>
+            <div class="k" style="color:var(--ink-2);">EXPLICITLY OPTIONAL · OFF BY DEFAULT</div>
+            <h3 style="margin:4px 0 4px;font-size:15px;">Add Optional Password</h3>
+            <div class="sub" style="color:var(--ink-2);">You do NOT need a password to install or use ce-os. Only enable this if you personally choose to add a login password later.</div>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font:600 11px var(--mono);color:var(--ink);">
+            <input id="toggleOptionalPassword" type="checkbox" style="width:16px;height:16px;margin:0;accent-color:var(--acc);" />
+            <span>ENABLE OPTIONAL PASSWORD</span>
+          </label>
+        </div>
+
+        <form id="optionalPasswordForm" class="config-drawer" style="margin-top:10px;">
+          <div class="k" style="color:var(--acc);">CONFIGURE OPTIONAL PASSWORD (MIN 6 CHARS · CAN BE DISABLED ANYTIME)</div>
+          <div class="form-row">
+            <div>
+              <div class="sub" style="margin-bottom:4px;">Optional New Password</div>
+              <input id="optPw1" type="password" placeholder="Choose optional password (min 6 chars)" minlength="6" />
+            </div>
+            <div>
+              <div class="sub" style="margin-bottom:4px;">Confirm Optional Password</div>
+              <input id="optPw2" type="password" placeholder="Confirm optional password" minlength="6" />
+            </div>
+          </div>
+          <div class="actions" style="margin-top:6px;">
+            <button type="submit" class="primary">Save Optional Password</button>
+            <button type="button" id="btnCancelOptPw">Keep Passwordless 1-Click Approval</button>
+          </div>
+        </form>
+      </div>
     </section>
   </div>
 
@@ -3486,7 +3739,8 @@ const VIEW_LABELS = {{
   fleet: 'fleet · people & orgs.',
   comms: 'ce.comms.',
   games: 'emberwild.',
-  market: 'ce://market.'
+  market: 'ce://market.',
+  auth: 'owner auth & approval.'
 }};
 let lastFleetNodes = [];
 let lastLocalSites = [];
@@ -3510,6 +3764,7 @@ function switchView(view, updateUrl) {{
     history.replaceState(null, '', '/?view=' + encodeURIComponent(view));
   }}
   if (view === 'home' || view === 'qwen4') {{ loadNetworkStatus(); loadQwenStatus(); loadProfile(); }}
+  if (view === 'home' || view === 'auth') {{ loadAuthPolicy(); }}
   if (view === 'home' || view === 'fleet' || view === 'qwen4') {{ loadFleet(); }}
   if (view === 'qwen4') loadSitesList();
   if (view === 'comms') loadCommsStatus();
@@ -3731,6 +3986,97 @@ document.getElementById('btnFleetSync').addEventListener('click', async () => {{
   await CeHub.post('/api/mesh/beacon', {{}});
   await loadFleet();
   notify('Fleet people, orgs & sites synced!');
+}});
+
+/* ── Owner Auth & 1-Click Approval Policy (/etc/ce-os/auth-policy.json) ──── */
+async function loadAuthPolicy() {{
+  try {{
+    const [, p] = await CeHub.get('/api/auth-policy');
+    const isApproval = p.mode !== 'optional_password' && !p.password_required;
+    const label = p.label || '1-Click Approval Button (Default — No Password Required)';
+    const hb = document.getElementById('homeAuthPolicyBadge');
+    if (hb) {{ hb.textContent = label; hb.className = isApproval ? 'badge-live' : 'badge-amber'; }}
+    const hh = document.getElementById('homeAuthHeadline');
+    if (hh) hh.textContent = label;
+    const ab = document.getElementById('authPolicyBadge');
+    if (ab) {{ ab.textContent = label; ab.className = isApproval ? 'badge-live' : 'badge-amber'; }}
+    const mv = document.getElementById('authModeVal');
+    if (mv) mv.textContent = isApproval ? '1-Click Approval Button' : 'Optional Password';
+    const pv = document.getElementById('authPwReqVal');
+    if (pv) pv.textContent = isApproval ? 'NO (password_required: false)' : 'YES (optional password enabled)';
+    const av = document.getElementById('authAutologinVal');
+    if (av) av.textContent = p.autologin !== false ? 'Passwordless Auto-Login' : 'Login Prompt (Optional)';
+    const pp = document.getElementById('authPolicyPathVal');
+    if (pp) pp.textContent = p.canonical_path || '/etc/ce-os/auth-policy.json';
+    const tog = document.getElementById('toggleOptionalPassword');
+    if (tog) tog.checked = !isApproval;
+    const btnBack = document.getElementById('btnAuthUseApproval');
+    if (btnBack) btnBack.style.display = isApproval ? 'none' : 'inline-flex';
+  }} catch (e) {{}}
+}}
+
+const approvalDemoBox = document.getElementById('approvalDemoBox');
+const optPwForm = document.getElementById('optionalPasswordForm');
+document.getElementById('btnHomeTestApprove').addEventListener('click', () => {{
+  switchView('auth', true);
+  approvalDemoBox.classList.add('open');
+}});
+document.getElementById('btnAuthTestApprove').addEventListener('click', () => {{
+  approvalDemoBox.classList.toggle('open');
+}});
+document.getElementById('btnDemoApproveYes').addEventListener('click', async () => {{
+  approvalDemoBox.classList.remove('open');
+  await CeHub.post('/api/auth-policy/test-approval', {{ decision: 'approve' }});
+  notify('Approved in 1 click — zero password required!');
+}});
+document.getElementById('btnDemoApproveNo').addEventListener('click', () => {{
+  approvalDemoBox.classList.remove('open');
+  notify('Action denied cleanly.');
+}});
+document.getElementById('toggleOptionalPassword').addEventListener('change', async (e) => {{
+  if (e.target.checked) {{
+    optPwForm.classList.add('open');
+    document.getElementById('optPw1').focus();
+  }} else {{
+    optPwForm.classList.remove('open');
+    const [st] = await CeHub.post('/api/auth-policy', {{ mode: 'approval_button', password_required: false, autologin: true }});
+    if (st < 300) {{
+      notify('Switched back to 1-Click Approval Button (No Password Required)');
+      loadAuthPolicy();
+    }}
+  }}
+}});
+document.getElementById('btnCancelOptPw').addEventListener('click', () => {{
+  optPwForm.classList.remove('open');
+  document.getElementById('toggleOptionalPassword').checked = false;
+}});
+document.getElementById('btnAuthUseApproval').addEventListener('click', async () => {{
+  const [st] = await CeHub.post('/api/auth-policy', {{ mode: 'approval_button', password_required: false, autologin: true }});
+  if (st < 300) {{
+    optPwForm.classList.remove('open');
+    notify('Restored 1-Click Approval Button (Default — No Password Required)');
+    loadAuthPolicy();
+  }}
+}});
+optPwForm.addEventListener('submit', async (e) => {{
+  e.preventDefault();
+  const pw1 = document.getElementById('optPw1').value;
+  const pw2 = document.getElementById('optPw2').value;
+  const [st, d] = await CeHub.post('/api/auth-policy', {{
+    mode: 'optional_password',
+    password_required: true,
+    password: pw1,
+    confirm_password: pw2
+  }});
+  if (st < 300 && d.ok) {{
+    document.getElementById('optPw1').value = '';
+    document.getElementById('optPw2').value = '';
+    optPwForm.classList.remove('open');
+    notify('Optional password saved (you can switch back to 1-Click Approval anytime)');
+    loadAuthPolicy();
+  }} else {{
+    notify(d.error || 'Could not save optional password');
+  }}
 }});
 
 document.getElementById('btnTutCheckNet').addEventListener('click', async () => {{
@@ -4411,6 +4757,32 @@ fn handle_client(stream: TcpStream, store: Arc<MarketStore>, port: u16) {
         ("POST", "/api/mesh/beacon") => {
             let st = send_mesh_beacon(&store, port);
             let resp = serde_json::json!({ "ok": true, "beacon": st });
+            write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes());
+        }
+        ("GET", "/api/auth-policy") => {
+            let json = serde_json::to_string_pretty(&store.auth_policy_json()).unwrap_or_else(|_| "{}".into());
+            write_http(stream, "200 OK", "application/json", json.as_bytes());
+        }
+        ("POST", "/api/auth-policy") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            match store.save_auth_policy(&v) {
+                Ok(resp) => write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes()),
+                Err(e) => {
+                    let err = serde_json::json!({"ok": false, "error": e}).to_string();
+                    write_http(stream, "400 Bad Request", "application/json", err.as_bytes());
+                }
+            }
+        }
+        ("POST", "/api/auth-policy/test-approval") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let decision = v.get("decision").and_then(|s| s.as_str()).unwrap_or("approve");
+            let resp = serde_json::json!({
+                "ok": true,
+                "mode": "approval_button",
+                "password_required": false,
+                "decision": decision,
+                "timestamp": now_unix()
+            });
             write_http(stream, "200 OK", "application/json", resp.to_string().as_bytes());
         }
         ("GET", "/api/registry") => {
@@ -5200,6 +5572,69 @@ mod tests {
         assert!(nodes.iter().any(|n| n["owner_name"] == "David Ochieng" && n["org"] == "Mombasa Tech Hub" && n["host_price_kes"] == 50));
         let sites = fleet["sites"].as_array().unwrap();
         assert!(sites.iter().any(|s| s["ce_uri"] == "ce://site/nairobi-solar-shop" && s["host_node_id"] == "nodekey:laptop-b-mombasa" && s["sha256"] == expected_sha));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn auth_policy_defaults_passwordless_approval_button_and_optional_password_toggle() {
+        let base = env::temp_dir().join(format!("ce-market-auth-policy-{}", now_unix()));
+        let _ = fs::remove_dir_all(&base);
+        let policy_file = base.join("etc-ce-os/auth-policy.json");
+        fs::create_dir_all(policy_file.parent().unwrap()).unwrap();
+        fs::write(
+            &policy_file,
+            r#"{"mode":"approval_button","password_required":false,"password_configurable":true,"autologin":true}"#,
+        )
+        .unwrap();
+
+        let mut store = MarketStore::open_with_sites(base.join("data"), base.join("reg"), base.join("sites"));
+        store.auth_policy_path = policy_file.clone();
+
+        // 1. Default policy must be passwordless 1-Click Approval Button
+        let def = store.auth_policy_json();
+        assert_eq!(def["mode"], "approval_button");
+        assert_eq!(def["password_required"], false);
+        assert_eq!(def["password_configurable"], true);
+        assert_eq!(def["autologin"], true);
+        assert_eq!(def["label"], "1-Click Approval Button (Default — No Password Required)");
+
+        // 2. Optional password toggle: reject too-short password
+        assert!(store
+            .save_auth_policy(&serde_json::json!({
+                "mode": "optional_password",
+                "password_required": true,
+                "password": "123",
+                "confirm_password": "123"
+            }))
+            .is_err());
+
+        // 3. Explicitly opt in to optional password -> policy updates, canonical file has NO plaintext password
+        let updated = store
+            .save_auth_policy(&serde_json::json!({
+                "mode": "optional_password",
+                "password_required": true,
+                "password": "nairobi-optional-pass",
+                "confirm_password": "nairobi-optional-pass"
+            }))
+            .expect("optional password save should succeed");
+        assert_eq!(updated["mode"], "optional_password");
+        assert_eq!(updated["password_required"], true);
+        let canonical_raw = fs::read_to_string(&policy_file).unwrap();
+        assert!(!canonical_raw.contains("nairobi-optional-pass"));
+        assert!(canonical_raw.contains("\"password_required\": true"));
+
+        // 4. Switch back to 1-Click Approval Button -> restores password_required=false & autologin=true
+        let restored = store
+            .save_auth_policy(&serde_json::json!({
+                "mode": "approval_button",
+                "password_required": false,
+                "autologin": true
+            }))
+            .expect("restore approval_button should succeed");
+        assert_eq!(restored["mode"], "approval_button");
+        assert_eq!(restored["password_required"], false);
+        assert_eq!(restored["autologin"], true);
 
         let _ = fs::remove_dir_all(&base);
     }
