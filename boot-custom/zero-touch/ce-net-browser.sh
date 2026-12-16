@@ -46,12 +46,21 @@ resolve_from_registry_json() {
 import glob, json, os, sys, urllib.request
 
 reg_dir, target = sys.argv[1], sys.argv[2].strip()
+query_str = ""
+if "?" in target:
+    target, query_str = target.split("?", 1)
 norm = target.rstrip("/")
 body = norm[len("ce://"):] if norm.startswith("ce://") else norm
 parts = body.split("/")
 head = parts[0] if parts else ""
 slug = parts[1] if len(parts) > 1 else ""
 tail = "/".join(parts[2:]) if len(parts) > 2 else ""
+
+def attach_query(url, extra_q):
+    if not extra_q:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{extra_q}"
 
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def is_live(url):
@@ -64,6 +73,7 @@ def is_live(url):
 
 # Map well-known ce:// URIs to canonical capability names
 aliases = {norm, body}
+default_view_q = ""
 if head == "site" and slug:
     aliases.add(f"site.{slug}")
     aliases.add(f"ce://site/{slug}")
@@ -71,13 +81,20 @@ elif head == "comms":
     aliases.update({"ce.comms", "ce://comms/hub", "comms.hub"})
 elif head == "home":
     aliases.update({"ui.home", "ce://home"})
+    default_view_q = "view=home"
 elif head == "market":
     aliases.update({"ui.market", "market.catalog", "ce://market"})
+elif head == "qwen4":
+    aliases.update({"ui.market", "market.catalog", "ce://market"})
+    default_view_q = "view=qwen4"
 elif head == "games":
     aliases.update({"games.launcher", "ce://games"})
+    default_view_q = "view=games"
 else:
     aliases.add(head)
     aliases.add(body.replace("/", "."))
+
+effective_q = query_str if query_str else default_view_q
 
 candidates = []
 market_ep = None
@@ -121,19 +138,17 @@ for cand in candidates:
     if tail and head == "site" and not url.rstrip("/").endswith(tail.rstrip("/")):
         url = url.rstrip("/") + "/" + tail
     if is_live(url):
-        print(url)
+        final_url = attach_query(url.rstrip("/") + "/" if url.count("/") < 3 else url, effective_q)
+        print(final_url)
         sys.exit(0)
 
-# Second pass: for ce://home or ce://market add view query cleanly if alive
-if head == "home" and market_ep and is_live(market_ep + "/"):
-    print(market_ep + "/?view=home")
-    sys.exit(0)
-if head == "market" and market_ep and is_live(market_ep + "/"):
-    print(market_ep + "/")
+# Second pass: for ce://home, ce://market, ce://qwen4, ce://games add view/query cleanly if alive
+if head in ("home", "market", "qwen4", "games") and market_ep and is_live(market_ep + "/"):
+    print(attach_query(market_ep + "/", effective_q))
     sys.exit(0)
 if head == "comms":
     # Fall back to global ce.comms hub if local daemon is down
-    print("https://coms.ce-net.com/")
+    print("https://comms.ce-net.com/")
     sys.exit(0)
 
 sys.exit(1)
