@@ -1,10 +1,18 @@
 {
+  "schema": "ce.dotcell/dna/1",
   "api": "economy.ledger",
-  "version": "1.1.0",
-  "runtime": "python-http-reference-service",
-  "entrypoint": "economy-cell/server.py",
+  "version": "1.2.0",
+  "runtime": "rust-native-cell",
+  "binary": "ce-economy-cell",
+  "crate": "economy-cell/Cargo.toml",
+  "python_reference": "economy-cell/server.py",
+  "emergent_discovery": true,
+  "ce_uris": [
+    "ce://economy",
+    "ce://economy/ledger"
+  ],
   "auth": "ce-iam-ed25519+ce-pop-v1",
-  "standards": ["CES-1", "CES-4", "CES-5", "CES-6"],
+  "standards": ["CES-1", "CES-4", "CES-5", "CES-6", "CE-DISC-1"],
   "ops": [
     {"name": "HealthOp", "http": "GET /health", "right": "economy.ledger:health"},
     {"name": "RegisterWorker", "http": "POST /ops/worker/register", "right": "economy.admin:register"},
@@ -25,5 +33,9 @@
     "commons_share_bps": 1500,
     "credit_usd_micros": 100,
     "kes_per_usd": 129
-  }
+  },
+  "resource_dna": {
+    "zero_hardcoded_endpoints": true
+  },
+  "produced_by": "[neon]"
 }

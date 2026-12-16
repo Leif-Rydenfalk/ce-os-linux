@@ -1,0 +1,20 @@
+[package]
+name = "ce-economy-cell"
+version = "1.2.0"
+edition = "2021"
+description = "[neon] Pure-Rust fail-closed Ed25519-signed .cell Compute Economy Ledger with 1:1 parity to economy-cell/ledger.py"
+license = "MIT"
+
+[dependencies]
+ed25519-dalek = "2.2"
+hex = "0.4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

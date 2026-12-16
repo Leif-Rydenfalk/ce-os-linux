@@ -1,0 +1,34 @@
+{
+  "schema": "ce.dotcell/dna/1",
+  "api": "datacenter.llm",
+  "version": "1.1.0",
+  "runtime": "rust-native-cell",
+  "binary": "ce-datacenter-cell",
+  "crate": "datacenter/Cargo.toml",
+  "python_reference": "datacenter/foreman_llm_bridge.py",
+  "emergent_discovery": true,
+  "ce_disc_1": {
+    "multicast": "239.77.67.69:47769",
+    "envelope": "ce.disc.1/shard-node-capability",
+    "signature": "ed25519"
+  },
+  "ce_uris": [
+    "ce://llm/auto",
+    "ce://datacenter"
+  ],
+  "capabilities": {
+    "provides": [
+      "ai.llm.infer@1",
+      "compute.llm.shard",
+      "datacenter.planner@1"
+    ],
+    "requires": [
+      "cell.registry@2",
+      "org.registry@3"
+    ]
+  },
+  "resource_dna": {
+    "zero_hardcoded_endpoints": true
+  },
+  "produced_by": "[neon]"
+}

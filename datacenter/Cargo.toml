@@ -1,0 +1,19 @@
+[package]
+name = "ce-datacenter-cell"
+version = "1.1.0"
+edition = "2021"
+description = "[neon] Pure-Rust multi-laptop Qwen4/MoE datacenter planner, anti-SSRF worker validator, failover router & CE-DISC-1 signed beacon codec"
+license = "MIT"
+
+[dependencies]
+ed25519-dalek = "2.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

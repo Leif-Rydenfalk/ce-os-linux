@@ -177,7 +177,12 @@ def validate_worker_base_url(
                 ip_obj = ipaddress.ip_address(host_lower)
             except ValueError as exc:
                 raise ValueError(f"Unallowlisted worker hostname: {hostname}") from exc
-            if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            if (
+                ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_unspecified
+                or str(ip_obj) == "100.100.100.200"
+            ):
                 raise ValueError(f"Disallowed IP address for worker: {hostname}")
             host_allowed = any(ip_obj in net for net in DEFAULT_ALLOWED_WORKER_NETS)
     if not host_allowed:
