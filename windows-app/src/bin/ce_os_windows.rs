@@ -42,7 +42,7 @@ use ce_os_windows::theme::{
     badge_style, card_style, ce_net_home, home_dir, island_style, load_theme, save_theme,
     subtle_card_style, FluentColors, ThemeMode,
 };
-use ce_os_windows::win32_tray::{apply_win11_dwm_theme, ensure_tray_icon};
+use ce_os_windows::win32_tray::{apply_win11_dwm_theme, ensure_tray_icon, remove_tray_icon};
 
 use iced::widget::{
     button, canvas, column, container, horizontal_space, row, scrollable, slider, text, text_input,
@@ -102,29 +102,39 @@ enum Message {
     SelectRoutingPolicy(RoutingPolicy),
     AiPromptChanged(String),
     SendAiPrompt,
+    AiPromptCompleted(Result<ce_os_windows::ai_router::AiCompletion, String>),
     MpesaPhoneChanged(String),
     MpesaAmountChanged(String),
     SelectMpesaPreset(u64),
     GenerateMpesaQr,
+    MpesaQrReady(Result<MpesaInvoice, String>),
     TriggerMpesaStk,
+    MpesaStkReady(Result<String, String>),
     RefreshMpesaStatus,
+    MpesaStatusReady(MpesaCreditStatus),
 
     // Comms (Kindly)
     CommsDraftChanged(String),
     SendComms,
+    CommsSent(Result<(CommsMessage, String), String>),
     RunCommsAction(CommsAction),
 
     // Mesh
     RefreshMesh,
+    MeshScanned(Vec<MeshPeer>),
     RegisterDeviceNow,
+    DeviceRegistered(Result<String, String>),
 
     // App Store
     RefreshWinget,
+    WingetRefreshed((bool, Vec<WindowsAppEntry>)),
     InstallApp(String),
+    AppInstallFinished((String, Result<String, String>)),
 }
 
 struct CeOsWindowsApp {
     theme_mode: ThemeMode,
+    dwm_synced: bool,
     active_tab: Tab,
     corner_island_only: bool,
     island_expanded: bool,
@@ -167,16 +177,47 @@ struct CeOsWindowsApp {
     status_banner: String,
 }
 
+impl Drop for CeOsWindowsApp {
+    fn drop(&mut self) {
+        remove_tray_icon();
+    }
+}
+
 impl CeOsWindowsApp {
     fn boot(initial_tab: Tab, corner_island_only: bool) -> (Self, Task<Message>) {
         let ce_home = ce_net_home();
-        let identity = NodeIdentity::ensure_in(&ce_home).unwrap_or_else(|_| {
-            let tmp = std::env::temp_dir().join("ce-os-win-fallback");
-            NodeIdentity::ensure_in(&tmp).expect("fallback Ed25519 identity")
-        });
+        let (identity, mut boot_banner) = match NodeIdentity::ensure_in(&ce_home) {
+            Ok(id) => (
+                id,
+                "ce-os for Windows ready · Win11 Fluent Light-Theme · Zero OS wipe".to_string(),
+            ),
+            Err(first_err) => match NodeIdentity::recover_corrupt_key(&ce_home) {
+                Ok((id, backup)) => {
+                    let note = match backup {
+                        Some(p) => format!(
+                            "Quarantined corrupt key to {} and created fresh Ed25519 identity ({})",
+                            p.display(),
+                            id.node_id
+                        ),
+                        None => format!("Recovered Ed25519 identity ({})", id.node_id),
+                    };
+                    (id, note)
+                }
+                Err(rec_err) => {
+                    let tmp = std::env::temp_dir().join("ce-os-win-fallback");
+                    let id = NodeIdentity::ensure_in(&tmp).expect("fallback Ed25519 identity");
+                    (
+                        id,
+                        format!("Identity warning ({first_err}; recovery: {rec_err}) — using temporary session key"),
+                    )
+                }
+            },
+        };
+        if boot_banner.is_empty() {
+            boot_banner = "ce-os for Windows ready".into();
+        }
 
         let theme_mode = load_theme();
-        apply_win11_dwm_theme(theme_mode.is_dark());
 
         let sandbox_caps = probe_capabilities();
         let telemetry = LiveTelemetry::sample(&ce_home, 50);
@@ -202,6 +243,7 @@ impl CeOsWindowsApp {
 
         let app = Self {
             theme_mode,
+            dwm_synced: false,
             active_tab: initial_tab,
             corner_island_only,
             island_expanded: corner_island_only,
@@ -235,7 +277,7 @@ impl CeOsWindowsApp {
             app_catalog,
             winget_available: false,
             app_banner: "Curated open-source Windows apps installed cleanly via winget.".into(),
-            status_banner: "ce-os for Windows ready · Win11 Fluent Light-Theme · Zero OS wipe".into(),
+            status_banner: boot_banner,
         };
 
         (app, Task::none())
@@ -289,6 +331,10 @@ impl CeOsWindowsApp {
         let ce_home = ce_net_home();
         match msg {
             Message::Tick => {
+                if !self.dwm_synced {
+                    apply_win11_dwm_theme(self.theme_mode.is_dark());
+                    self.dwm_synced = true;
+                }
                 self.telemetry = LiveTelemetry::sample(&ce_home, self.sandbox_policy.throttle.pct());
                 let tip = format!(
                     "ce-os · {:.2} KES/hr · {}",
@@ -376,23 +422,31 @@ impl CeOsWindowsApp {
             Message::AiPromptChanged(s) => self.ai_prompt = s,
             Message::SendAiPrompt => {
                 let prompt = self.ai_prompt.clone();
-                match send_prompt_with_fallback(
-                    &prompt,
-                    self.routing_policy,
-                    &self.mesh_peers,
-                    &self.identity,
-                ) {
-                    Ok(res) => {
-                        self.ai_reply = res.reply;
-                        self.ai_route_note = res.route_note;
-                        self.ai_prompt.clear();
-                    }
-                    Err(e) => {
-                        self.ai_reply = e;
-                        self.ai_route_note = "Fallback exhausted — check Local Ollama, Mesh peers, or M-Pesa Cloud credit".into();
-                    }
+                if prompt.trim().is_empty() {
+                    self.ai_reply = "Enter a prompt first.".into();
+                    return Task::none();
                 }
+                let policy = self.routing_policy;
+                let peers = self.mesh_peers.clone();
+                let ident = self.identity.clone();
+                self.ai_route_note = "Routing prompt across Local -> Mesh -> Cloud...".into();
+                self.ai_prompt.clear();
+                return Task::perform(
+                    async move { send_prompt_with_fallback(&prompt, policy, &peers, &ident) },
+                    Message::AiPromptCompleted,
+                );
             }
+            Message::AiPromptCompleted(result) => match result {
+                Ok(res) => {
+                    self.ai_reply = res.reply;
+                    self.ai_route_note = res.route_note;
+                }
+                Err(e) => {
+                    self.ai_reply = e;
+                    self.ai_route_note =
+                        "Fallback exhausted — check Local Ollama, Mesh peers, or M-Pesa Cloud credit".into();
+                }
+            },
             Message::MpesaPhoneChanged(s) => self.mpesa_phone = s,
             Message::MpesaAmountChanged(s) => self.mpesa_amount = s,
             Message::SelectMpesaPreset(amt) => {
@@ -403,82 +457,115 @@ impl CeOsWindowsApp {
                 let phone_opt = if self.mpesa_phone.trim().is_empty() {
                     None
                 } else {
-                    Some(self.mpesa_phone.as_str())
+                    Some(self.mpesa_phone.clone())
                 };
-                match create_qr_invoice(&self.identity.node_id, phone_opt, amt) {
-                    Ok(inv) => {
-                        self.mpesa_qr = QrMatrix::encode(&inv.qr_payload).ok().map(QrCanvas::new);
-                        self.mpesa_banner = format!(
-                            "Live pay.mpesa invoice {} created (KES {} = {} frontier tokens)",
-                            inv.reference,
-                            inv.amount_kes,
-                            inv.amount_kes.saturating_mul(FRONTIER_TOKENS_PER_KES)
-                        );
-                        self.mpesa_invoice = Some(inv);
-                    }
-                    Err(e) => {
-                        self.mpesa_banner = format!("pay.mpesa: {e}");
-                    }
-                }
+                let acct = self.identity.node_id.clone();
+                self.mpesa_banner = "Requesting live invoice from pay.mpesa...".into();
+                return Task::perform(
+                    async move { create_qr_invoice(&acct, phone_opt.as_deref(), amt) },
+                    Message::MpesaQrReady,
+                );
             }
+            Message::MpesaQrReady(res) => match res {
+                Ok(inv) => {
+                    self.mpesa_qr = QrMatrix::encode(&inv.qr_payload).ok().map(QrCanvas::new);
+                    self.mpesa_banner = format!(
+                        "Live pay.mpesa invoice {} created (KES {} = {} frontier tokens)",
+                        inv.reference,
+                        inv.amount_kes,
+                        inv.amount_kes.saturating_mul(FRONTIER_TOKENS_PER_KES)
+                    );
+                    self.mpesa_invoice = Some(inv);
+                }
+                Err(e) => {
+                    self.mpesa_banner = format!("pay.mpesa: {e}");
+                }
+            },
             Message::TriggerMpesaStk => {
                 let amt: u64 = self.mpesa_amount.trim().parse().unwrap_or(0);
-                match trigger_stk_push(&self.identity.node_id, &self.mpesa_phone, amt) {
-                    Ok(m) => self.mpesa_banner = m,
-                    Err(e) => self.mpesa_banner = format!("STK Push: {e}"),
-                }
+                let acct = self.identity.node_id.clone();
+                let phone = self.mpesa_phone.clone();
+                self.mpesa_banner = "Sending M-Pesa STK Push via pay.mpesa...".into();
+                return Task::perform(
+                    async move { trigger_stk_push(&acct, &phone, amt) },
+                    Message::MpesaStkReady,
+                );
             }
+            Message::MpesaStkReady(res) => match res {
+                Ok(m) => self.mpesa_banner = m,
+                Err(e) => self.mpesa_banner = format!("STK Push: {e}"),
+            },
             Message::RefreshMpesaStatus => {
-                self.mpesa_status = check_credit_status(&self.identity.node_id);
-                self.mpesa_banner = self.mpesa_status.detail.clone();
+                let acct = self.identity.node_id.clone();
+                self.mpesa_banner = "Checking pay.mpesa WAL balance...".into();
+                return Task::perform(
+                    async move { check_credit_status(&acct) },
+                    Message::MpesaStatusReady,
+                );
+            }
+            Message::MpesaStatusReady(st) => {
+                self.mpesa_banner = st.detail.clone();
+                self.mpesa_status = st;
             }
             Message::CommsDraftChanged(s) => self.comms_draft = s,
             Message::SendComms => {
                 let text_body = self.comms_draft.clone();
-                match send_comms_message(&ce_home, &self.identity, "#kindly", &text_body, true) {
-                    Ok(sent) => {
-                        self.comms_messages.push(sent);
-                        self.comms_draft.clear();
-                        // Also add a helpful local Kindly reply card if user asks for help/status
-                        let lower = text_body.to_ascii_lowercase();
-                        if lower.contains("help") || lower.contains("earn") || lower.contains("status") {
-                            let reply = CommsMessage {
-                                id: format!("kindly-{}", now_unix()),
-                                channel: "#kindly".into(),
-                                speaker: Speaker::Kindly,
-                                markdown: format!(
-                                    "### Live Node Snapshot (`{}`)\n\
-                                     - **Throttle:** `{}` ({}% CPU cap, {} MB RAM cap)\n\
-                                     - **Sandbox:** `{}` (default-deny egress active)\n\
-                                     - **Earnings:** `{:.2} KES/hr` (`{:.2} KES` today)",
-                                    self.identity.node_id,
-                                    self.sandbox_policy.throttle.label(),
-                                    self.sandbox_policy.cpu_cap_pct,
-                                    self.sandbox_policy.ram_cap_mb,
-                                    self.sandbox_policy.backend.label(),
-                                    self.telemetry.kes_per_hr,
-                                    self.telemetry.today_kes
-                                ),
-                                actions: vec![
-                                    ce_os_windows::comms::ActionButton {
-                                        label: "Pause Compute".into(),
-                                        action: CommsAction::StopCompute,
-                                    },
-                                    ce_os_windows::comms::ActionButton {
-                                        label: "Open Ops".into(),
-                                        action: CommsAction::OpenTab("ops".into()),
-                                    },
-                                ],
-                                ts_unix: now_unix(),
-                                synced_mesh: false,
-                            };
-                            let _ = append_message(&ce_home, &reply);
-                            self.comms_messages.push(reply);
-                        }
-                    }
-                    Err(e) => self.status_banner = format!("Comms: {e}"),
+                if text_body.trim().is_empty() {
+                    return Task::none();
                 }
+                let ident = self.identity.clone();
+                self.comms_draft.clear();
+                self.status_banner = "Sending Ed25519-signed ce://comms message...".into();
+                return Task::perform(
+                    async move {
+                        send_comms_message(&ce_home, &ident, "#kindly", &text_body, true)
+                            .map(|m| (m, text_body))
+                    },
+                    Message::CommsSent,
+                );
             }
+            Message::CommsSent(res) => match res {
+                Ok((sent, text_body)) => {
+                    self.comms_messages.push(sent);
+                    let lower = text_body.to_ascii_lowercase();
+                    if lower.contains("help") || lower.contains("earn") || lower.contains("status") {
+                        let reply = CommsMessage {
+                            id: format!("kindly-{}", now_unix()),
+                            channel: "#kindly".into(),
+                            speaker: Speaker::Kindly,
+                            markdown: format!(
+                                "### Live Node Snapshot (`{}`)\n\
+                                 - **Throttle:** `{}` ({}% CPU cap, {} MB RAM cap)\n\
+                                 - **Sandbox:** `{}` (default-deny egress active)\n\
+                                 - **Earnings:** `{:.2} KES/hr` (`{:.2} KES` today)",
+                                self.identity.node_id,
+                                self.sandbox_policy.throttle.label(),
+                                self.sandbox_policy.cpu_cap_pct,
+                                self.sandbox_policy.ram_cap_mb,
+                                self.sandbox_policy.backend.label(),
+                                self.telemetry.kes_per_hr,
+                                self.telemetry.today_kes
+                            ),
+                            actions: vec![
+                                ce_os_windows::comms::ActionButton {
+                                    label: "Pause Compute".into(),
+                                    action: CommsAction::StopCompute,
+                                },
+                                ce_os_windows::comms::ActionButton {
+                                    label: "Open Ops".into(),
+                                    action: CommsAction::OpenTab("ops".into()),
+                                },
+                            ],
+                            ts_unix: now_unix(),
+                            synced_mesh: false,
+                        };
+                        let _ = append_message(&ce_home, &reply);
+                        self.comms_messages.push(reply);
+                    }
+                    self.status_banner = "Message recorded in Kindly comms".into();
+                }
+                Err(e) => self.status_banner = format!("Comms: {e}"),
+            },
             Message::RunCommsAction(act) => match act {
                 CommsAction::OpenTab(t) => self.active_tab = Tab::from_str(&t),
                 CommsAction::SetThrottle(lvl) => self.apply_throttle(lvl),
@@ -502,11 +589,18 @@ impl CeOsWindowsApp {
                 }
             },
             Message::RefreshMesh => {
-                self.mesh_peers = discover_mesh_peers(&ce_home, 350);
+                self.mesh_banner = "Scanning LAN UDP 239.255.77.77:5359 & Bluetooth peers...".into();
+                return Task::perform(
+                    async move { discover_mesh_peers(&ce_home, 350) },
+                    Message::MeshScanned,
+                );
+            }
+            Message::MeshScanned(peers) => {
                 self.mesh_banner = format!(
                     "Discovered {} real peer(s) across LAN UDP & Bluetooth",
-                    self.mesh_peers.len()
+                    peers.len()
                 );
+                self.mesh_peers = peers;
             }
             Message::RegisterDeviceNow => {
                 self.local_device = probe_local_device(
@@ -514,35 +608,66 @@ impl CeOsWindowsApp {
                     self.telemetry.ram_total_mb,
                     self.telemetry.battery.clone(),
                 );
-                match register_device(&ce_home, &self.identity, self.local_device.clone(), true) {
-                    Ok(r) => self.mesh_banner = r.status_note,
-                    Err(e) => self.mesh_banner = format!("Registration error: {e}"),
-                }
+                let ident = self.identity.clone();
+                let dev = self.local_device.clone();
+                self.mesh_banner = "Registering Ed25519-signed device in ce://devices...".into();
+                return Task::perform(
+                    async move { register_device(&ce_home, &ident, dev, true).map(|r| r.status_note) },
+                    Message::DeviceRegistered,
+                );
             }
+            Message::DeviceRegistered(res) => match res {
+                Ok(note) => self.mesh_banner = note,
+                Err(e) => self.mesh_banner = format!("Registration error: {e}"),
+            },
             Message::RefreshWinget => {
-                self.winget_available = refresh_installed_states(&mut self.app_catalog);
-                self.app_banner = if self.winget_available {
+                let mut cat = self.app_catalog.clone();
+                self.app_banner = "Querying winget installed packages...".into();
+                return Task::perform(
+                    async move {
+                        let ok = refresh_installed_states(&mut cat);
+                        (ok, cat)
+                    },
+                    Message::WingetRefreshed,
+                );
+            }
+            Message::WingetRefreshed((ok, cat)) => {
+                self.winget_available = ok;
+                self.app_catalog = cat;
+                self.app_banner = if ok {
                     "winget detected — live installed status refreshed.".into()
                 } else {
                     "winget not found on PATH (available natively on Windows 10/11 via App Installer).".into()
                 };
             }
             Message::InstallApp(winget_id) => {
-                match install_app_via_winget(&winget_id) {
-                    Ok(ok_msg) => {
-                        if let Some(a) = self.app_catalog.iter_mut().find(|x| x.winget_id == winget_id) {
-                            a.state = InstallState::Installed;
-                        }
-                        self.app_banner = ok_msg;
-                    }
-                    Err(err_msg) => {
-                        if let Some(a) = self.app_catalog.iter_mut().find(|x| x.winget_id == winget_id) {
-                            a.state = InstallState::Failed(err_msg.clone());
-                        }
-                        self.app_banner = err_msg;
-                    }
+                if let Some(a) = self.app_catalog.iter_mut().find(|x| x.winget_id == winget_id) {
+                    a.state = InstallState::Installing;
                 }
+                self.app_banner = format!("Installing {winget_id} silently via winget...");
+                let id_for_task = winget_id.clone();
+                return Task::perform(
+                    async move {
+                        let res = install_app_via_winget(&id_for_task);
+                        (id_for_task, res)
+                    },
+                    Message::AppInstallFinished,
+                );
             }
+            Message::AppInstallFinished((winget_id, res)) => match res {
+                Ok(ok_msg) => {
+                    if let Some(a) = self.app_catalog.iter_mut().find(|x| x.winget_id == winget_id) {
+                        a.state = InstallState::Installed;
+                    }
+                    self.app_banner = ok_msg;
+                }
+                Err(err_msg) => {
+                    if let Some(a) = self.app_catalog.iter_mut().find(|x| x.winget_id == winget_id) {
+                        a.state = InstallState::Failed(err_msg.clone());
+                    }
+                    self.app_banner = err_msg;
+                }
+            },
         }
         Task::none()
     }

@@ -167,8 +167,10 @@ pub fn build_docker_sandbox_args(image: &str, policy: &SandboxPolicy, host_cpus:
     if policy.throttle == ThrottleLevel::Paused0 {
         return Err("Compute sharing is paused (0% cap)".into());
     }
-    if image.trim().is_empty()
-        || image.bytes().any(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'|' | b'&' | b'$' | b'`'))
+    let clean_img = image.trim();
+    if clean_img.is_empty()
+        || clean_img.starts_with('-')
+        || clean_img.bytes().any(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'|' | b'&' | b'$' | b'`'))
     {
         return Err("Invalid container image reference".into());
     }
@@ -344,8 +346,12 @@ pub fn stop_all_compute_workers(ce_home: &Path) -> Result<String, String> {
         let _ = Command::new("wsl").args(["--terminate", "ce-net-worker"]).output();
     }
 
-    // Record stop state in policy
-    let paused = SandboxPolicy::compute(IsolationBackend::WindowsJobObject, ThrottleLevel::Paused0, 8192);
+    // Preserve user's selected isolation backend & host RAM when recording paused policy
+    let prev_backend = SandboxPolicy::load_in(ce_home)
+        .map(|p| p.backend)
+        .unwrap_or(IsolationBackend::WindowsJobObject);
+    let (_used_mb, host_ram_mb) = crate::telemetry::sample_memory_mb();
+    let paused = SandboxPolicy::compute(prev_backend, ThrottleLevel::Paused0, host_ram_mb);
     let _ = paused.save_in(ce_home);
 
     if actions.is_empty() {
@@ -439,6 +445,8 @@ mod win_job {
             lp_job_object_information: *const c_void,
             cb_job_object_information_length: u32,
         ) -> i32;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
         fn TerminateJobObject(h_job: Handle, u_exit_code: u32) -> i32;
         fn CloseHandle(h_object: Handle) -> i32;
     }
@@ -513,7 +521,7 @@ mod win_job {
                 | JOB_OBJECT_UILIMIT_DESKTOP
                 | JOB_OBJECT_UILIMIT_EXITWINDOWS,
         };
-        let _ = unsafe {
+        let ok_ui = unsafe {
             SetInformationJobObject(
                 h,
                 JOB_OBJECT_BASIC_UI_RESTRICTIONS,
@@ -521,11 +529,31 @@ mod win_job {
                 std::mem::size_of::<JobObjectBasicUiRestrictions>() as u32,
             )
         };
+        if ok_ui == 0 {
+            return Err("SetInformationJobObject(BasicUiRestrictions) failed".into());
+        }
 
         Ok(format!(
             "Win32 Job Object enforced: {}% hard CPU cap, {} MB RAM cap, UI/clipboard locked",
             policy.cpu_cap_pct, policy.ram_cap_mb
         ))
+    }
+
+    #[allow(dead_code)]
+    pub fn assign_pid_to_global_job(pid: u32) -> Result<(), String> {
+        const PROCESS_SET_QUOTA: u32 = 0x0100;
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        let job = ensure_job_handle()?;
+        let proc_h = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if proc_h.is_null() {
+            return Err(format!("OpenProcess({pid}) failed"));
+        }
+        let ok = unsafe { AssignProcessToJobObject(job, proc_h) };
+        unsafe { CloseHandle(proc_h); }
+        if ok == 0 {
+            return Err(format!("AssignProcessToJobObject({pid}) failed"));
+        }
+        Ok(())
     }
 
     pub fn terminate_global_job() -> bool {
@@ -567,8 +595,10 @@ mod tests {
         assert!(docker_args.contains(&"--cap-drop=ALL".to_string()));
         assert!(docker_args.contains(&"--security-opt=no-new-privileges:true".to_string()));
 
-        // Reject shell injection in image name
+        // Reject shell injection AND flag injection in image name
         assert!(build_docker_sandbox_args("alpine; rm -rf /", &p50, 8).is_err());
+        assert!(build_docker_sandbox_args("--privileged", &p50, 8).is_err());
+        assert!(build_docker_sandbox_args("-v/:/host", &p50, 8).is_err());
 
         // Paused refuses launching compute
         let p0 = SandboxPolicy::compute(IsolationBackend::WindowsJobObject, ThrottleLevel::Paused0, 16384);

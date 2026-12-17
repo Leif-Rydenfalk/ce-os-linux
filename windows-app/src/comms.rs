@@ -179,8 +179,9 @@ pub fn load_thread(ce_home: &Path, node_id: &str) -> Vec<CommsMessage> {
 
 pub fn append_message(ce_home: &Path, msg: &CommsMessage) -> Result<(), String> {
     let dir = ce_home.join("comms");
-    fs::create_dir_all(&dir).map_err(|e| format!("create comms dir: {e}"))?;
     let path = dir.join("kindly.jsonl");
+    crate::identity::refuse_symlink_path(&path)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("create comms dir: {e}"))?;
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)

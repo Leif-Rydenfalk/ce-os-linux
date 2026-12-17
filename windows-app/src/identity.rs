@@ -247,15 +247,36 @@ pub fn parse_pkcs8_ed25519_pem(pem: &str) -> Result<SigningKey, String> {
 }
 
 pub fn refuse_symlink_path(path: &Path) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to read or write through symlink/reparse point: {}",
-                path.display()
-            ));
+    // Walk all existing ancestors (plus leaf) so an attacker cannot redirect a write
+    // through an intermediate symlink or Windows NTFS directory junction (mklink /J).
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if let Ok(meta) = fs::symlink_metadata(p) {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!(
+                    "refusing to read or write through symlink/reparse point: {}",
+                    p.display()
+                ));
+            }
         }
+        cur = p.parent().filter(|par| !par.as_os_str().is_empty() && *par != p);
     }
     Ok(())
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn write_file_atomic(dest: &Path, content: &[u8], secret: bool) -> Result<(), String> {
@@ -313,20 +334,44 @@ fn lockdown_file_permissions(file: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+fn current_windows_sid() -> Option<String> {
+    use std::process::Command;
+    let out = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let line = String::from_utf8_lossy(&out.stdout);
+    let sid = line.trim().rsplit(',').next()?.trim().trim_matches('"');
+    if sid.starts_with("S-1-") && sid.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'S') {
+        Some(sid.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn lockdown_windows_acl(path: &Path, is_dir: bool) {
     use std::process::Command;
-    // Best-effort strict user-only ACL using built-in icacls.exe with current USERNAME.
-    if let Ok(user) = std::env::var("USERNAME") {
-        let grant = if is_dir {
-            format!("{user}:(OI)(CI)F")
-        } else {
-            format!("{user}:F")
-        };
-        let _ = Command::new("icacls")
-            .arg(path)
-            .args(["/inheritance:r", "/grant:r", &grant])
-            .output();
-    }
+    // Prefer immutable current user SID (*S-1-...) over USERNAME env var.
+    let principal = if let Some(sid) = current_windows_sid() {
+        format!("*{sid}")
+    } else if let Ok(user) = std::env::var("USERNAME") {
+        user
+    } else {
+        return;
+    };
+    let grant = if is_dir {
+        format!("{principal}:(OI)(CI)F")
+    } else {
+        format!("{principal}:F")
+    };
+    let _ = Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", &grant])
+        .output();
 }
 
 pub fn now_unix() -> u64 {
@@ -408,13 +453,14 @@ mod tests {
             }
         }
 
-        // Symlink refusal check
+        // Symlink refusal check (direct leaf + intermediate ancestor)
         let link_home = temp_home("symlink");
         let real_dir = link_home.join("real");
         fs::create_dir_all(&real_dir).unwrap();
         let sym = link_home.join("identity");
         std::os::unix::fs::symlink(&real_dir, &sym).unwrap();
         assert!(NodeIdentity::ensure_in(&link_home).is_err());
+        assert!(refuse_symlink_path(&sym.join("nested").join("node.key")).is_err());
 
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&link_home);

@@ -228,8 +228,39 @@ pub fn build_fallback_chain(
     chain
 }
 
+/// Validates that a URL is a public HTTPS endpoint (never loopback, localhost, RFC1918, or link-local)
+/// before attaching cloud credentials (`CE_NET_AI_AUTH`).
+pub fn is_safe_public_https_url(url: &str) -> bool {
+    let rest = match url.strip_prefix("https://") {
+        Some(r) => r,
+        None => return false,
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_only = authority
+        .split('@')
+        .next_back()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if host_only.is_empty() || host_only == "localhost" || host_only.ends_with(".local") {
+        return false;
+    }
+    if let Ok(ip) = host_only.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !v4.is_loopback() && !v4.is_private() && !v4.is_link_local() && !v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified(),
+        };
+    }
+    true
+}
+
 /// Runs a prompt through the zero-fail fallback chain (`Local -> Mesh -> Cloud`).
-/// Cloud credentials (`CE_NET_AI_AUTH`) are NEVER sent to loopback or LAN endpoints!
+/// Cloud credentials (`CE_NET_AI_AUTH`) are NEVER sent to loopback, private LAN, or non-HTTPS endpoints!
 pub fn send_prompt_with_fallback(
     prompt: &str,
     policy: RoutingPolicy,
@@ -245,8 +276,8 @@ pub fn send_prompt_with_fallback(
     let mut tried = Vec::new();
 
     for (tier, model_id, url) in chain {
-        // Security invariant: never send cloud credentials to non-HTTPS or non-cloud endpoints.
-        let auth_header = if tier == ModelTier::Cloud && url.starts_with("https://") {
+        // Security invariant: never send cloud credentials to non-HTTPS, loopback, or private LAN hosts.
+        let auth_header = if tier == ModelTier::Cloud && is_safe_public_https_url(&url) {
             std::env::var("CE_NET_AI_AUTH").ok().filter(|s| !s.trim().is_empty())
         } else {
             None
@@ -333,6 +364,17 @@ mod tests {
         assert_eq!(chain[2].0, ModelTier::Mesh);
         assert_eq!(chain.last().unwrap().0, ModelTier::Cloud);
         assert!(chain.last().unwrap().2.starts_with("https://"));
+    }
+
+    #[test]
+    fn cloud_auth_guard_rejects_loopback_lan_and_http() {
+        assert!(is_safe_public_https_url("https://ai.ce-net.com/v1/chat/completions"));
+        assert!(!is_safe_public_https_url("http://ai.ce-net.com/v1/chat/completions"));
+        assert!(!is_safe_public_https_url("https://127.0.0.1:8443/v1/chat"));
+        assert!(!is_safe_public_https_url("https://localhost:8443/v1/chat"));
+        assert!(!is_safe_public_https_url("https://10.0.0.5/v1/chat"));
+        assert!(!is_safe_public_https_url("https://192.168.1.50/v1/chat"));
+        assert!(!is_safe_public_https_url("https://169.254.169.254/latest"));
     }
 
     #[test]

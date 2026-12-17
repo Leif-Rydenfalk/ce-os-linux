@@ -254,12 +254,9 @@ pub fn load_theme() -> ThemeMode {
     ThemeMode::Light
 }
 
-/// Persists Light/Dark mode atomically to `theme.json`.
+/// Persists Light/Dark mode atomically to `theme.json` (with symlink/reparse-point refusal).
 pub fn save_theme(mode: ThemeMode) -> Result<(), String> {
     let path = theme_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create theme dir: {e}"))?;
-    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -270,11 +267,8 @@ pub fn save_theme(mode: ThemeMode) -> Result<(), String> {
         "fluent_light_default": !mode.is_dark(),
         "updated_unix": now,
     });
-    let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_string_pretty(&payload).unwrap_or_default() + "\n";
-    fs::write(&tmp, body).map_err(|e| format!("write temp theme: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("rename theme: {e}"))?;
-    Ok(())
+    crate::identity::write_file_atomic(&path, body.as_bytes(), false)
 }
 
 #[cfg(test)]

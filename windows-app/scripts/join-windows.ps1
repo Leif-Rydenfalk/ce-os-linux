@@ -1,4 +1,4 @@
-# ce-net.com/win — 1-Command Native Windows 10/11 Mesh Joiner & ce-os App Installer
+﻿# ce-net.com/win — 1-Command Native Windows 10/11 Mesh Joiner & ce-os App Installer
 # Usage (Windows PowerShell, zero Admin required, never wipes Windows):
 #   irm https://ce-net.com/win | iex
 #
@@ -10,7 +10,7 @@
 #   4. Runs ce-net-setup.exe --auto (pure-Rust RFC 8410 Ed25519 identity, zero OpenSSL/Python,
 #      ce://devices registration, HKCU ce:// protocol handler, Start Menu shortcut, launches ce-os-windows.exe).
 $ErrorActionPreference = "Stop"
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $UserSid   = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -148,7 +148,10 @@ try {
   Write-Host "ce-net: SHA-256 verified for ce-net-setup.exe and ce-os-windows.exe"
 
   # 3. Install ce-net-setup.exe alongside ce-os-windows.exe and add user install dir to User PATH
-  Copy-Item -LiteralPath (Join-Path $StageDir "ce-net-setup.exe") -Destination (Join-Path $InstallDir "ce-net-setup.exe") -Force
+  $InstalledSetup = Join-Path $InstallDir "ce-net-setup.exe"
+  Assert-NotReparsePoint $InstalledSetup
+  Assert-AncestorsSafe $InstallDir
+  Copy-Item -LiteralPath (Join-Path $StageDir "ce-net-setup.exe") -Destination $InstalledSetup -Force
   $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
   if (-not $UserPath) { $UserPath = "" }
   if (-not ($UserPath.Split(";") -contains $InstallDir)) {

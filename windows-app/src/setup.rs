@@ -70,21 +70,29 @@ pub fn default_install_dir() -> PathBuf {
 }
 
 /// Auto-detects a `CEPAYLOAD` USB-C directory or sibling folder next to the setup binary.
-pub fn detect_cepayload_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+/// Prioritizes `<dir>/windows/` whenever `windows/ce-os-windows.exe` exists so double-clicking
+/// `CE-Net-Setup.exe` at a CEPAYLOAD USB root finds both `windows/ce-os-windows.exe` and `SHA256SUMS`.
+pub fn detect_cepayload_dir_from(explicit: Option<&Path>, exe_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
+        let win_sub = p.join("windows");
+        if win_sub.join("ce-os-windows.exe").is_file() {
+            return Some(win_sub);
+        }
         if p.is_dir() {
             return Some(p.to_path_buf());
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("ce-os-windows.exe").is_file()
-                || dir.join("ce-mesh.conf").is_file()
-                || dir.join("ce-wifi.conf").is_file()
-                || dir.join("SHA256SUMS").is_file()
-            {
-                return Some(dir.to_path_buf());
-            }
+    if let Some(dir) = exe_dir {
+        let win_sub = dir.join("windows");
+        if win_sub.join("ce-os-windows.exe").is_file() {
+            return Some(win_sub);
+        }
+        if dir.join("ce-os-windows.exe").is_file()
+            || dir.join("SHA256SUMS").is_file()
+            || dir.join("ce-mesh.conf").is_file()
+            || dir.join("ce-wifi.conf").is_file()
+        {
+            return Some(dir.to_path_buf());
         }
     }
     #[cfg(target_os = "windows")]
@@ -101,6 +109,13 @@ pub fn detect_cepayload_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn detect_cepayload_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    detect_cepayload_dir_from(explicit, exe_dir.as_deref())
 }
 
 /// Parses a standard `SHA256SUMS` file (`<64-hex>  <filename>`).
@@ -128,15 +143,38 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
-/// Verifies every file present in `dir` that is listed in `dir/SHA256SUMS` (fail-closed on mismatch!).
+/// Verifies every file listed in `dir/SHA256SUMS` AND fails closed whenever any executable
+/// staged in `dir` (`ce-os-windows.exe`, `ce-net-setup.exe`) lacks a verified entry in `SHA256SUMS`.
 pub fn verify_payload_sha256sums(dir: &Path) -> Result<usize, String> {
     let sums_path = dir.join("SHA256SUMS");
+    let present_exes: Vec<&str> = ["ce-os-windows.exe", "ce-net-setup.exe"]
+        .into_iter()
+        .filter(|name| dir.join(name).is_file())
+        .collect();
+
     if !sums_path.is_file() {
+        if !present_exes.is_empty() {
+            return Err(format!(
+                "SHA-256 verification FAILED (fail-closed): missing SHA256SUMS alongside {}",
+                present_exes.join(", ")
+            ));
+        }
         return Ok(0);
     }
+
     refuse_symlink_path(&sums_path)?;
     let raw = fs::read_to_string(&sums_path).map_err(|e| format!("read SHA256SUMS: {e}"))?;
     let expected = parse_sha256sums(&raw);
+
+    // Every staged executable in payload dir MUST be explicitly covered by SHA256SUMS.
+    for exe in &present_exes {
+        if !expected.contains_key(*exe) {
+            return Err(format!(
+                "SHA-256 verification FAILED (fail-closed): {exe} is missing from SHA256SUMS"
+            ));
+        }
+    }
+
     let mut verified = 0usize;
     for (filename, exp_hash) in expected {
         if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
@@ -170,14 +208,24 @@ pub fn run_setup(opts: &SetupOptions) -> Result<SetupReport, String> {
 
     if let Some(ref pdir) = payload {
         sha256_verified_files = verify_payload_sha256sums(pdir)?;
+        // Search both pdir and its parent (CEPAYLOAD root when pdir is CEPAYLOAD/windows) for configs.
+        let mut cfg_dirs = vec![pdir.clone()];
+        if pdir.file_name().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("windows")).unwrap_or(false) {
+            if let Some(par) = pdir.parent() {
+                cfg_dirs.push(par.to_path_buf());
+            }
+        }
         for cfg_name in ["ce-wifi.conf", "ce-mesh.conf"] {
-            let src = pdir.join(cfg_name);
-            if src.is_file() {
-                refuse_symlink_path(&src)?;
-                let data = fs::read(&src).map_err(|e| format!("read {cfg_name}: {e}"))?;
-                let dst = opts.ce_home.join(cfg_name);
-                write_file_atomic(&dst, &data, cfg_name == "ce-wifi.conf")?;
-                imported_configs.push(cfg_name.to_string());
+            for search_dir in &cfg_dirs {
+                let src = search_dir.join(cfg_name);
+                if src.is_file() {
+                    refuse_symlink_path(&src)?;
+                    let data = fs::read(&src).map_err(|e| format!("read {cfg_name}: {e}"))?;
+                    let dst = opts.ce_home.join(cfg_name);
+                    write_file_atomic(&dst, &data, cfg_name == "ce-wifi.conf")?;
+                    imported_configs.push(cfg_name.to_string());
+                    break;
+                }
             }
         }
     }
@@ -372,6 +420,75 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("SHA-256 verification FAILED"));
+
+        // Omitting ce-os-windows.exe from SHA256SUMS must fail closed!
+        fs::write(payload.join("SHA256SUMS"), format!("{hash}  other.bin\n")).unwrap();
+        let err_omit = run_setup(&SetupOptions {
+            ce_home: ce_home.clone(),
+            install_dir: install_dir.clone(),
+            payload_dir: Some(payload.clone()),
+            allow_network: false,
+            register_protocol: false,
+            create_shortcuts: false,
+            launch_app: false,
+        })
+        .unwrap_err();
+        assert!(err_omit.contains("missing from SHA256SUMS"));
+
+        // Deleting SHA256SUMS alongside ce-os-windows.exe must fail closed!
+        fs::remove_file(payload.join("SHA256SUMS")).unwrap();
+        let err_missing = run_setup(&SetupOptions {
+            ce_home: ce_home.clone(),
+            install_dir: install_dir.clone(),
+            payload_dir: Some(payload.clone()),
+            allow_network: false,
+            register_protocol: false,
+            create_shortcuts: false,
+            launch_app: false,
+        })
+        .unwrap_err();
+        assert!(err_missing.contains("missing SHA256SUMS"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn usb_root_cepayload_layout_discovers_windows_subdir_and_root_configs() {
+        let root = std::env::temp_dir().join(format!("ce-win-usbroot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let usb = root.join("CEPAYLOAD");
+        let usb_win = usb.join("windows");
+        let ce_home = root.join("home/.ce-net");
+        let install_dir = root.join("install");
+        fs::create_dir_all(&usb_win).unwrap();
+
+        // Exact stage-cepayload-win.sh layout: CE-Net-Setup.exe + ce-mesh.conf at USB root,
+        // ce-os-windows.exe + SHA256SUMS inside CEPAYLOAD/windows/
+        let app_bytes = b"MZ-real-app";
+        fs::write(usb_win.join("ce-os-windows.exe"), app_bytes).unwrap();
+        let hash = hex::encode(Sha256::digest(app_bytes));
+        fs::write(usb_win.join("SHA256SUMS"), format!("{hash}  ce-os-windows.exe\n")).unwrap();
+        fs::write(usb.join("ce-mesh.conf"), "MESH_SEED=nairobi-usb\n").unwrap();
+
+        // Detect from USB root (simulating double-click on CEPAYLOAD/CE-Net-Setup.exe)
+        let detected = detect_cepayload_dir_from(None, Some(&usb)).expect("detect windows subdir");
+        assert_eq!(detected, usb_win);
+
+        // Also detect when explicit --payload-dir points to USB root
+        let report = run_setup(&SetupOptions {
+            ce_home: ce_home.clone(),
+            install_dir: install_dir.clone(),
+            payload_dir: Some(usb.clone()),
+            allow_network: false,
+            register_protocol: false,
+            create_shortcuts: false,
+            launch_app: false,
+        })
+        .expect("usb root setup succeeds");
+
+        assert_eq!(report.sha256_verified_files, 1);
+        assert!(report.imported_configs.contains(&"ce-mesh.conf".to_string()));
+        assert!(install_dir.join("ce-os-windows.exe").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }
