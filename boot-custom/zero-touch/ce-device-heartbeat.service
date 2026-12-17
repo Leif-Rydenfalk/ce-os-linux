@@ -1,0 +1,13 @@
+[Unit]
+Description=ce-os Multi-Transport Device Registration & Live Telemetry Heartbeat (LAN/BT/Tailscale/WAN)
+After=network-online.target bluetooth.target ce-mesh-autojoin.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-device-heartbeat
+TimeoutStartSec=20
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

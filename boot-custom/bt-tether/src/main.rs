@@ -14,14 +14,16 @@
 //!   3. `ce-wire` / `ce-scale` direct TCP Forwarder over Bluetooth RFCOMM
 //!   4. Control & Telemetry HTTP API (`GET /health`, `GET /v1/status`, `GET /v1/peers`, `POST /v1/ping`)
 
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -29,6 +31,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::io::FromRawFd;
 
@@ -45,6 +49,13 @@ const KIND_CLOSE: u8 = 5;
 const KIND_PING: u8 = 6;
 const KIND_PONG: u8 = 7;
 const KIND_CEWIRE_OPEN: u8 = 8;
+const KIND_HELLO: u8 = 9;
+const KIND_WIFI_REQUEST: u8 = 10;
+const KIND_WIFI_SHARE: u8 = 11;
+const KIND_WIFI_ACK: u8 = 12;
+
+const WIFI_SHARE_MAX_SKEW_SECS: i64 = 120;
+const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1,.local,192.168.0.0/16,10.0.0.0/8";
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -331,7 +342,377 @@ pub struct BtPeerInfo {
     pub source: String,
 }
 
-pub fn discover_bt_peers() -> Vec<BtPeerInfo> {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedWifiShare {
+    pub ssid: String,
+    pub psk: String,
+    pub ts_unix: u64,
+    pub nonce_hex: String,
+    pub signer_pk_hex: String,
+    pub sig_hex: String,
+    pub issuer_host: String,
+}
+
+pub fn wifi_share_signing_bytes(
+    ssid: &str,
+    psk: &str,
+    ts_unix: u64,
+    nonce_hex: &str,
+    signer_pk_hex: &str,
+) -> Vec<u8> {
+    format!("ce-bt-wifi-v1\n{ssid}\n{psk}\n{ts_unix}\n{nonce_hex}\n{signer_pk_hex}").into_bytes()
+}
+
+pub fn validate_wifi_fields(ssid: &str, psk: &str) -> Result<(), String> {
+    if ssid.is_empty() || ssid.len() > 32 {
+        return Err("SSID must be 1..=32 bytes".into());
+    }
+    if ssid.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("SSID contains control characters".into());
+    }
+    if !psk.is_empty() && (psk.len() < 8 || psk.len() > 64) {
+        return Err("WPA PSK must be empty (open) or 8..=64 bytes".into());
+    }
+    if psk.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("PSK contains control characters".into());
+    }
+    Ok(())
+}
+
+pub fn sign_wifi_share(
+    key: &SigningKey,
+    ssid: &str,
+    psk: &str,
+    nonce_hex: &str,
+    ts_unix: u64,
+    issuer_host: &str,
+) -> Result<SignedWifiShare, String> {
+    validate_wifi_fields(ssid, psk)?;
+    let signer_pk_hex = hex::encode(key.verifying_key().to_bytes());
+    let msg = wifi_share_signing_bytes(ssid, psk, ts_unix, nonce_hex, &signer_pk_hex);
+    let sig = key.sign(&msg);
+    Ok(SignedWifiShare {
+        ssid: ssid.to_string(),
+        psk: psk.to_string(),
+        ts_unix,
+        nonce_hex: nonce_hex.to_string(),
+        signer_pk_hex,
+        sig_hex: hex::encode(sig.to_bytes()),
+        issuer_host: issuer_host.to_string(),
+    })
+}
+
+pub fn verify_wifi_share(
+    share: &SignedWifiShare,
+    expected_nonce: &str,
+    trusted_pubkeys_hex: &[String],
+    now: u64,
+) -> Result<(), String> {
+    validate_wifi_fields(&share.ssid, &share.psk)?;
+    if expected_nonce.is_empty() || share.nonce_hex != expected_nonce {
+        return Err("wifi share nonce mismatch (replay rejected)".into());
+    }
+    let skew = (now as i64) - (share.ts_unix as i64);
+    if skew.abs() > WIFI_SHARE_MAX_SKEW_SECS {
+        return Err(format!("wifi share timestamp skew {}s exceeds {}s", skew, WIFI_SHARE_MAX_SKEW_SECS));
+    }
+    let pk_low = share.signer_pk_hex.trim().to_ascii_lowercase();
+    if !trusted_pubkeys_hex.is_empty()
+        && !trusted_pubkeys_hex
+            .iter()
+            .any(|t| t.trim().to_ascii_lowercase() == pk_low)
+    {
+        return Err("wifi share signer public key not in trusted fleet set".into());
+    }
+    let pk_bytes = hex::decode(&pk_low).map_err(|_| "invalid signer_pk_hex".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "signer_pk_hex must be 32 bytes".to_string())?;
+    let vk = VerifyingKey::from_bytes(&pk_arr).map_err(|_| "invalid Ed25519 verifying key".to_string())?;
+    let sig_bytes = hex::decode(share.sig_hex.trim()).map_err(|_| "invalid sig_hex".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "sig_hex must be 64 bytes".to_string())?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let msg = wifi_share_signing_bytes(
+        &share.ssid,
+        &share.psk,
+        share.ts_unix,
+        &share.nonce_hex,
+        &pk_low,
+    );
+    vk.verify_strict(&msg, &sig)
+        .map_err(|_| "Ed25519 signature verification failed".to_string())
+}
+
+fn random_nonce_hex() -> String {
+    let mut buf = [0u8; 16];
+    let _ = getrandom::getrandom(&mut buf);
+    hex::encode(buf)
+}
+
+fn load_or_generate_signing_key() -> SigningKey {
+    let candidates = [
+        env::var("CE_BT_SIGNING_KEY").ok().map(PathBuf::from),
+        Some(PathBuf::from("/etc/ce-os/identity/sovereign.key")),
+        Some(PathBuf::from("/run/ce-os/bt-tether-signing.key")),
+        Some(home_dir().join(".config/ce-os/identity/sovereign.key")),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if let Ok(raw) = fs::read(&cand) {
+            if raw.len() == 32 {
+                let arr: [u8; 32] = raw.try_into().unwrap();
+                return SigningKey::from_bytes(&arr);
+            }
+            if let Ok(txt) = std::str::from_utf8(&raw) {
+                let trimmed = txt.trim();
+                if trimmed.len() == 64 {
+                    if let Ok(b) = hex::decode(trimmed) {
+                        if let Ok(arr) = <[u8; 32]>::try_from(b) {
+                            return SigningKey::from_bytes(&arr);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut seed = [0u8; 32];
+    let _ = getrandom::getrandom(&mut seed);
+    let key = SigningKey::from_bytes(&seed);
+    let out_path = PathBuf::from("/run/ce-os/bt-tether-signing.key");
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::write(&out_path, hex::encode(seed)).is_ok() {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o600));
+        }
+    }
+    key
+}
+
+fn load_trusted_wifi_pubkeys() -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Ok(env_k) = env::var("CE_BT_TRUSTED_PUBKEYS") {
+        for part in env_k.split(',') {
+            let p = part.trim().to_ascii_lowercase();
+            if p.len() == 64 && hex::decode(&p).is_ok() {
+                keys.push(p);
+            }
+        }
+    }
+    for path in [
+        PathBuf::from("/etc/ce-os/bt-trusted-peers.json"),
+        home_dir().join(".config/ce-os/bt-trusted-peers.json"),
+    ] {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v.as_array().or_else(|| v["pubkeys"].as_array()) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            let p = s.trim().to_ascii_lowercase();
+                            if p.len() == 64 && hex::decode(&p).is_ok() && !keys.contains(&p) {
+                                keys.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+pub fn parse_wifi_conf_text(raw: &str) -> Option<(String, String)> {
+    let mut ssid = String::new();
+    let mut psk = String::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+            match k.trim() {
+                "SSID" | "WIFI_SSID" => ssid = val,
+                "PSK" | "PASSWORD" | "WIFI_PSK" | "WIFI_PASSWORD" => psk = val,
+                _ => {}
+            }
+        }
+    }
+    if ssid.is_empty() {
+        None
+    } else {
+        Some((ssid, psk))
+    }
+}
+
+pub fn read_active_wifi_credentials() -> Option<(String, String)> {
+    // 1. Explicit env override (used by tests & scripted sharing)
+    if let Ok(ssid) = env::var("CE_BT_SHARE_SSID") {
+        let s = ssid.trim().to_string();
+        if !s.is_empty() {
+            let p = env::var("CE_BT_SHARE_PSK").unwrap_or_default();
+            return Some((s, p));
+        }
+    }
+    // 2. Active NetworkManager Wi-Fi profile on Linux
+    if let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "UUID,TYPE", "connection", "show", "--active"])
+        .output()
+    {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some((uuid, kind)) = line.split_once(':') {
+                    if kind.contains("wireless") || kind.contains("wifi") {
+                        let ssid = Command::new("nmcli")
+                            .args(["-s", "-g", "802-11-wireless.ssid", "connection", "show", uuid])
+                            .output()
+                            .ok()
+                            .filter(|o| o.status.success())
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .unwrap_or_default();
+                        let psk = Command::new("nmcli")
+                            .args(["-s", "-g", "802-11-wireless-security.psk", "connection", "show", uuid])
+                            .output()
+                            .ok()
+                            .filter(|o| o.status.success())
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .unwrap_or_default();
+                        if !ssid.is_empty() {
+                            return Some((ssid, psk));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 3. Fallback to persisted /etc/ce-os/wifi.conf or CE_WIFI_CONF
+    for cand in [
+        env::var("CE_WIFI_CONF").ok().map(PathBuf::from),
+        Some(PathBuf::from("/etc/ce-os/wifi.conf")),
+        Some(PathBuf::from("/boot/ce-wifi.conf")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(raw) = fs::read_to_string(&cand) {
+            if let Some(pair) = parse_wifi_conf_text(&raw) {
+                return Some(pair);
+            }
+        }
+    }
+    None
+}
+
+pub fn apply_wifi_credentials_to_dirs(
+    ssid: &str,
+    psk: &str,
+    nm_dir: &Path,
+    wifi_conf_path: &Path,
+    invoke_nmcli: bool,
+) -> Result<PathBuf, String> {
+    validate_wifi_fields(ssid, psk)?;
+    let mut hasher = Sha256::new();
+    hasher.update(ssid.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    let short = &digest[..8];
+    let conn_id = format!("ce-bt-shared-{short}");
+    let uuid = format!(
+        "{}-{}-{}-{}-{}",
+        &digest[0..8],
+        &digest[8..12],
+        &digest[12..16],
+        &digest[16..20],
+        &digest[20..32]
+    );
+    let security_block = if psk.is_empty() {
+        String::new()
+    } else {
+        format!("\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n")
+    };
+    let nm_content = format!(
+        "[connection]\nid={conn_id}\nuuid={uuid}\ntype=wifi\nautoconnect=true\nautoconnect-priority=50\n\n[wifi]\nmode=infrastructure\nssid={ssid}\n{security_block}\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n"
+    );
+
+    fs::create_dir_all(nm_dir).map_err(|e| format!("create nm dir: {e}"))?;
+    let nm_path = nm_dir.join(format!("{conn_id}.nmconnection"));
+    let nm_tmp = nm_dir.join(format!(".{conn_id}.nmconnection.tmp"));
+    fs::write(&nm_tmp, nm_content.as_bytes()).map_err(|e| format!("write nmconnection: {e}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fs::set_permissions(&nm_tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&nm_tmp, &nm_path).map_err(|e| format!("rename nmconnection: {e}"))?;
+
+    if let Some(parent) = wifi_conf_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let conf_txt = format!("SSID=\"{ssid}\"\nPSK=\"{psk}\"\n");
+    let _ = fs::write(wifi_conf_path, conf_txt);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fs::set_permissions(wifi_conf_path, fs::Permissions::from_mode(0o600));
+    }
+
+    if invoke_nmcli {
+        let _ = Command::new("nmcli").args(["connection", "reload"]).status();
+        let _ = Command::new("nmcli")
+            .args(["-w", "8", "connection", "up", "id", &conn_id])
+            .status();
+    }
+    Ok(nm_path)
+}
+
+fn apply_wifi_credentials(ssid: &str, psk: &str) -> Result<PathBuf, String> {
+    let nm_dir = env::var("CE_NM_CONN_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/NetworkManager/system-connections"));
+    let wifi_conf = env::var("CE_WIFI_CONF")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/ce-os/wifi.conf"));
+    let invoke = env::var("CE_BT_WIFI_DRY_RUN").unwrap_or_default() != "1";
+    apply_wifi_credentials_to_dirs(ssid, psk, &nm_dir, &wifi_conf, invoke)
+}
+
+fn bring_up_bluetooth_radio() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status();
+        let host = fs::read_to_string("/etc/hostname")
+            .unwrap_or_else(|_| "ce-os".into())
+            .trim()
+            .to_string();
+        let alias = if host.starts_with("ce-os") || host.starts_with("defab") {
+            host
+        } else {
+            format!("ce-os-{}", host)
+        };
+        let _ = Command::new("bluetoothctl").args(["power", "on"]).output();
+        let _ = Command::new("bluetoothctl").args(["system-alias", &alias]).output();
+        let _ = Command::new("bluetoothctl").args(["pairable", "on"]).output();
+        let _ = Command::new("bluetoothctl").args(["discoverable", "on"]).output();
+    }
+}
+
+fn peer_priority_score(name: &str) -> u8 {
+    let low = name.to_ascii_lowercase();
+    if low.starts_with("ce-os") || low.starts_with("defab") || low.contains("ce-net") {
+        0
+    } else if low.contains("macbook") || low.contains("thinkpad") || low.contains("lenovo") {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn discover_bt_peers_with_scan(do_scan: bool) -> Vec<BtPeerInfo> {
+    if do_scan {
+        let _ = Command::new("bluetoothctl")
+            .args(["--timeout", "5", "scan", "on"])
+            .output();
+    }
     let mut out = Vec::new();
     if let Ok(o) = Command::new("bluetoothctl").arg("devices").output() {
         if o.status.success() {
@@ -340,7 +721,7 @@ pub fn discover_bt_peers() -> Vec<BtPeerInfo> {
                 let parts: Vec<&str> = line.splitn(3, ' ').collect();
                 if parts.len() >= 3 && parts[0] == "Device" && parse_bdaddr(parts[1]).is_ok() {
                     out.push(BtPeerInfo {
-                        mac: parts[1].to_string(),
+                        mac: parts[1].to_ascii_uppercase(),
                         name: parts[2].trim().to_string(),
                         source: "bluetoothctl".into(),
                     });
@@ -349,19 +730,30 @@ pub fn discover_bt_peers() -> Vec<BtPeerInfo> {
         }
     }
     for p in [
+        PathBuf::from("/run/ce-os/bt-peer-beacons.json"),
         PathBuf::from("/run/ce-os/p2p-peers.json"),
         home_dir().join(".ce-net/p2p-peers.json"),
     ] {
         if let Ok(raw) = fs::read_to_string(&p) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(arr) = v["bluetooth_peers"].as_array() {
+                let items = v["bluetooth_peers"]
+                    .as_array()
+                    .or_else(|| v["peers"].as_array())
+                    .or_else(|| v.as_array());
+                if let Some(arr) = items {
                     for item in arr {
-                        if let Some(mac) = item["mac"].as_str() {
-                            if parse_bdaddr(mac).is_ok() && !out.iter().any(|x| x.mac == mac) {
+                        if let Some(mac) = item["bt_mac"].as_str().or_else(|| item["mac"].as_str()) {
+                            let mac_up = mac.to_ascii_uppercase();
+                            if parse_bdaddr(&mac_up).is_ok() && !out.iter().any(|x| x.mac == mac_up) {
                                 out.push(BtPeerInfo {
-                                    mac: mac.to_string(),
-                                    name: item["name"].as_str().unwrap_or("ce-peer").to_string(),
-                                    source: "ce-scale-p2p".into(),
+                                    mac: mac_up,
+                                    name: item["device_id"]
+                                        .as_str()
+                                        .or_else(|| item["node_name"].as_str())
+                                        .or_else(|| item["name"].as_str())
+                                        .unwrap_or("ce-peer")
+                                        .to_string(),
+                                    source: "ce-bt-mesh".into(),
                                 });
                             }
                         }
@@ -370,7 +762,12 @@ pub fn discover_bt_peers() -> Vec<BtPeerInfo> {
             }
         }
     }
+    out.sort_by_key(|p| (peer_priority_score(&p.name), p.name.clone()));
     out
+}
+
+pub fn discover_bt_peers() -> Vec<BtPeerInfo> {
+    discover_bt_peers_with_scan(false)
 }
 
 #[derive(Default)]
@@ -437,6 +834,62 @@ pub fn run_gateway_session(
                         payload: frame.payload,
                     },
                 );
+            }
+            KIND_HELLO => {
+                let host = fs::read_to_string("/etc/hostname")
+                    .unwrap_or_else(|_| "ce-os-gateway".into())
+                    .trim()
+                    .to_string();
+                let key = load_or_generate_signing_key();
+                let pk_hex = hex::encode(key.verifying_key().to_bytes());
+                let resp = json!({
+                    "ok": true,
+                    "role": "gateway",
+                    "hostname": host,
+                    "pubkey_hex": pk_hex,
+                    "rfcomm_channel": DEFAULT_RFCOMM_CHANNEL,
+                });
+                send_frame(
+                    &writer,
+                    &metrics,
+                    Frame {
+                        kind: KIND_HELLO,
+                        stream_id: frame.stream_id,
+                        payload: serde_json::to_vec(&resp).unwrap_or_default(),
+                    },
+                );
+            }
+            KIND_WIFI_REQUEST => {
+                let req: Value = serde_json::from_slice(&frame.payload).unwrap_or_else(|_| json!({}));
+                let nonce = req["nonce_hex"].as_str().unwrap_or("").trim().to_string();
+                if nonce.len() < 16 {
+                    let err_payload = serde_json::to_vec(&json!({"ok": false, "error": "nonce_hex required"})).unwrap_or_default();
+                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
+                } else if let Some((ssid, psk)) = read_active_wifi_credentials() {
+                    let key = load_or_generate_signing_key();
+                    let host = fs::read_to_string("/etc/hostname")
+                        .unwrap_or_else(|_| "ce-os-gateway".into())
+                        .trim()
+                        .to_string();
+                    match sign_wifi_share(&key, &ssid, &psk, &nonce, now_unix(), &host) {
+                        Ok(signed) => {
+                            let payload = serde_json::to_vec(&json!({"ok": true, "share": signed})).unwrap_or_default();
+                            eprintln!("[ce-bt-tether gateway] sending Ed25519-signed Wi-Fi credentials (ssid={}) to {}", ssid, peer_label);
+                            send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload });
+                        }
+                        Err(e) => {
+                            let err_payload = serde_json::to_vec(&json!({"ok": false, "error": e})).unwrap_or_default();
+                            send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
+                        }
+                    }
+                } else {
+                    let err_payload = serde_json::to_vec(&json!({"ok": false, "error": "gateway has no active Wi-Fi credentials to share"})).unwrap_or_default();
+                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
+                }
+            }
+            KIND_WIFI_ACK => {
+                let ack = String::from_utf8_lossy(&frame.payload);
+                eprintln!("[ce-bt-tether gateway] peer {} confirmed Wi-Fi handoff: {}", peer_label, ack);
             }
             KIND_OPEN_TCP | KIND_CEWIRE_OPEN => {
                 let sid = frame.stream_id;
@@ -582,7 +1035,19 @@ pub fn run_gateway_session(
             KIND_DATA => {
                 let maybe_tx = streams.lock().unwrap().get(&frame.stream_id).cloned();
                 if let Some(tx) = maybe_tx {
-                    let _ = tx.send(frame.payload);
+                    // Non-blocking try_send prevents one stalled TCP stream from head-of-line blocking the entire RFCOMM link
+                    if let Err(mpsc::TrySendError::Full(_)) | Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(frame.payload) {
+                        streams.lock().unwrap().remove(&frame.stream_id);
+                        send_frame(
+                            &writer,
+                            &metrics,
+                            Frame {
+                                kind: KIND_CLOSE,
+                                stream_id: frame.stream_id,
+                                payload: Vec::new(),
+                            },
+                        );
+                    }
                 }
             }
             KIND_CLOSE => {
@@ -626,6 +1091,7 @@ pub struct ClientMux {
     open_waiters: Arc<Mutex<HashMap<u32, mpsc::Sender<Result<(), String>>>>>,
     data_streams: Arc<Mutex<HashMap<u32, SyncSender<Vec<u8>>>>>,
     ping_waiters: Arc<Mutex<HashMap<u32, mpsc::Sender<Instant>>>>,
+    wifi_waiters: Arc<Mutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>>,
     pub metrics: Arc<TunnelMetrics>,
 }
 
@@ -639,6 +1105,7 @@ impl ClientMux {
             open_waiters: Arc::new(Mutex::new(HashMap::new())),
             data_streams: Arc::new(Mutex::new(HashMap::new())),
             ping_waiters: Arc::new(Mutex::new(HashMap::new())),
+            wifi_waiters: Arc::new(Mutex::new(HashMap::new())),
             metrics: Arc::clone(&metrics),
         });
 
@@ -666,7 +1133,15 @@ impl ClientMux {
                     KIND_DATA => {
                         let tx = mux_r.data_streams.lock().unwrap().get(&frame.stream_id).cloned();
                         if let Some(tx) = tx {
-                            let _ = tx.send(frame.payload);
+                            // Non-blocking try_send prevents head-of-line deadlock across tabs/keepalives
+                            if let Err(mpsc::TrySendError::Full(_)) | Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(frame.payload) {
+                                mux_r.data_streams.lock().unwrap().remove(&frame.stream_id);
+                                let _ = mux_r.send_frame(Frame {
+                                    kind: KIND_CLOSE,
+                                    stream_id: frame.stream_id,
+                                    payload: Vec::new(),
+                                });
+                            }
                         }
                     }
                     KIND_CLOSE => {
@@ -678,6 +1153,12 @@ impl ClientMux {
                             let _ = tx.send(Instant::now());
                         }
                     }
+                    KIND_WIFI_SHARE => {
+                        if let Some(tx) = mux_r.wifi_waiters.lock().unwrap().remove(&frame.stream_id)
+                        {
+                            let _ = tx.send(frame.payload);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -685,6 +1166,7 @@ impl ClientMux {
             mux_r.open_waiters.lock().unwrap().clear();
             mux_r.data_streams.lock().unwrap().clear();
             mux_r.ping_waiters.lock().unwrap().clear();
+            mux_r.wifi_waiters.lock().unwrap().clear();
         });
 
         Ok(mux)
@@ -816,10 +1298,77 @@ impl ClientMux {
             payload: Vec::new(),
         });
     }
+
+    /// Request Ed25519-signed Wi-Fi credentials from the online Bluetooth gateway and verify signature + nonce + timestamp.
+    pub fn request_wifi_credentials(&self, trusted_pubkeys: &[String]) -> Result<SignedWifiShare, String> {
+        let sid = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let nonce = random_nonce_hex();
+        let (tx, rx) = mpsc::channel();
+        self.wifi_waiters.lock().unwrap().insert(sid, tx);
+        let req_payload = serde_json::to_vec(&json!({
+            "nonce_hex": nonce,
+            "requester_host": fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "ce-os-client".into()).trim(),
+        }))
+        .unwrap_or_default();
+        if let Err(e) = self.send_frame(Frame {
+            kind: KIND_WIFI_REQUEST,
+            stream_id: sid,
+            payload: req_payload,
+        }) {
+            self.wifi_waiters.lock().unwrap().remove(&sid);
+            return Err(e);
+        }
+        let raw = rx
+            .recv_timeout(Duration::from_secs(6))
+            .map_err(|_| {
+                self.wifi_waiters.lock().unwrap().remove(&sid);
+                "wifi share request timed out".to_string()
+            })?;
+        let resp: Value = serde_json::from_slice(&raw).map_err(|e| format!("invalid wifi share json: {e}"))?;
+        if resp["ok"].as_bool() != Some(true) {
+            return Err(resp["error"].as_str().unwrap_or("gateway declined wifi share").to_string());
+        }
+        let share: SignedWifiShare = serde_json::from_value(resp["share"].clone())
+            .map_err(|e| format!("malformed signed wifi share: {e}"))?;
+        verify_wifi_share(&share, &nonce, trusted_pubkeys, now_unix())?;
+        Ok(share)
+    }
+
+    pub fn send_wifi_ack(&self, ssid: &str, applied: bool) {
+        let sid = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let payload = serde_json::to_vec(&json!({"ok": applied, "wifi_applied": applied, "ssid": ssid})).unwrap_or_default();
+        let _ = self.send_frame(Frame {
+            kind: KIND_WIFI_ACK,
+            stream_id: sid,
+            payload,
+        });
+    }
 }
 
-/// Real HTTP + HTTPS CONNECT Proxy handler over Bluetooth RFCOMM ClientMux.
-fn handle_http_proxy_client(mut stream: TcpStream, mux: Arc<ClientMux>) {
+fn format_host_port(raw: &str, default_port: u16) -> String {
+    let s = raw.trim();
+    if s.starts_with('[') {
+        if s.contains("]:") {
+            s.to_string()
+        } else {
+            format!("{s}:{default_port}")
+        }
+    } else if s.contains(':') {
+        s.to_string()
+    } else {
+        format!("{s}:{default_port}")
+    }
+}
+
+fn build_pac_script(proxy_host_port: &str) -> String {
+    format!(
+        "function FindProxyForURL(url, host) {{\n  if (isPlainHostName(host) || shExpMatch(host, '127.*') || shExpMatch(host, '192.168.*') || shExpMatch(host, '10.*') || dnsDomainIs(host, '.local')) return 'DIRECT';\n  return 'PROXY {}; DIRECT';\n}}\n",
+        proxy_host_port
+    )
+}
+
+/// Real HTTP + HTTPS CONNECT Proxy handler over Bluetooth RFCOMM ClientMux (also serves GET /proxy.pac directly).
+fn handle_http_proxy_client(mut stream: TcpStream, mux: Arc<ClientMux>, proxy_host_port: &str) {
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
     let mut raw_head = Vec::new();
     let mut byte = [0u8; 1];
@@ -849,17 +1398,26 @@ fn handle_http_proxy_client(mut stream: TcpStream, mux: Arc<ClientMux>) {
 
     stream.set_read_timeout(None).ok();
 
+    // Serve PAC script directly on the proxy port (127.0.0.1:8118/proxy.pac) so Chrome/Chromium/Firefox
+    // seamlessly route through Bluetooth when offline and fail open to DIRECT in <1ms when online!
+    if method.eq_ignore_ascii_case("GET") && (target_raw == "/proxy.pac" || target_raw.starts_with("/proxy.pac?")) {
+        let pac = build_pac_script(proxy_host_port);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            pac.len(),
+            pac
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+
     if method.eq_ignore_ascii_case("CONNECT") {
         // HTTPS / TLS / raw TCP tunnel
-        let target = if target_raw.contains(':') {
-            target_raw.to_string()
-        } else {
-            format!("{}:443", target_raw)
-        };
+        let target = format_host_port(target_raw, 443);
         match mux.open_stream(KIND_OPEN_TCP, &target) {
             Ok((sid, rx)) => {
                 if stream
-                    .write_all(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: ce-bt-tether/1.0\r\n\r\n")
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: ce-bt-tether/2.0\r\n\r\n")
                     .is_err()
                 {
                     mux.close_stream(sid);
@@ -884,18 +1442,15 @@ fn handle_http_proxy_client(mut stream: TcpStream, mux: Arc<ClientMux>) {
         Some((hp, p)) => (hp, format!("/{}", p)),
         None => (stripped, "/".to_string()),
     };
-    let target = if host_port.contains(':') {
-        host_port.to_string()
-    } else {
-        format!("{}:80", host_port)
-    };
+    let target = format_host_port(host_port, 80);
 
     let mut rebuilt = format!("{} {} {}\r\n", method, path, http_ver);
     for h in lines {
         if h.is_empty() {
             break;
         }
-        if h.to_ascii_lowercase().starts_with("proxy-connection:") {
+        let low = h.to_ascii_lowercase();
+        if low.starts_with("proxy-connection:") || low.starts_with("connection:") {
             continue;
         }
         rebuilt.push_str(h);
@@ -1033,16 +1588,48 @@ fn announce_client_registry(
             let _ = fs::rename(&tmp, &p);
         }
     }
-    // Also export shell proxy env snippet for offline laptop apps
+    // Also export shell proxy env snippet for offline laptop apps (both lowercase & UPPERCASE + NO_PROXY!)
     let env_txt = format!(
-        "export http_proxy={http}\nexport https_proxy={http}\nexport all_proxy=socks5h://{socks}\nexport CE_BT_TETHER_CONTROL={ctrl}\nexport CE_WIRE_BT_FORWARD={wire}\n",
+        "export http_proxy={http}\nexport https_proxy={http}\nexport HTTP_PROXY={http}\nexport HTTPS_PROXY={http}\nexport all_proxy=socks5h://{socks}\nexport no_proxy={no_p}\nexport NO_PROXY={no_p}\nexport CE_BT_TETHER_CONTROL={ctrl}\nexport CE_WIRE_BT_FORWARD={wire}\n",
         http = http_proxy_ep,
         socks = socks5_ep,
+        no_p = DEFAULT_NO_PROXY,
         ctrl = control_ep,
         wire = ce_wire_ep
     );
     let _ = fs::write("/run/ce-os/bt-tether.env", &env_txt)
         .or_else(|_| fs::write(home_dir().join(".ce-net/bt-tether.env"), &env_txt));
+}
+
+fn announce_gateway_registry(listen_desc: &str, channel: u8) {
+    let dir = registry_dir();
+    let _ = fs::create_dir_all(&dir);
+    let rec = json!({
+        "schema": "ce-registry/cell@1",
+        "cell": "net.bt.tether",
+        "capability": "net.bt.tether@1",
+        "cap": "net.bt.tether@1",
+        "ce_uri": "ce://net/bt-tether",
+        "mode": "gateway",
+        "listen": listen_desc,
+        "rfcomm_channel": channel,
+        "wifi_share_supported": true,
+        "pid": std::process::id(),
+        "status": "live",
+        "updated_unix": now_unix(),
+    });
+    let p = dir.join("net.bt.tether.cell.json");
+    let tmp = p.with_extension("json.tmp");
+    if let Ok(s) = serde_json::to_string_pretty(&rec) {
+        if fs::write(&tmp, s + "\n").is_ok() {
+            let _ = fs::rename(&tmp, &p);
+        }
+    }
+}
+
+fn cleanup_client_state() {
+    let _ = fs::remove_file("/run/ce-os/bt-tether.env");
+    let _ = fs::remove_file(home_dir().join(".ce-net/bt-tether.env"));
 }
 
 pub fn start_client_with_link(
@@ -1062,7 +1649,8 @@ pub fn start_client_with_link(
     let wire_l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let ctrl_l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
 
-    let http_proxy_ep = format!("http://127.0.0.1:{}", http_l.local_addr().unwrap().port());
+    let http_host_port = format!("127.0.0.1:{}", http_l.local_addr().unwrap().port());
+    let http_proxy_ep = format!("http://{}", http_host_port);
     let socks5_ep = format!("127.0.0.1:{}", socks_l.local_addr().unwrap().port());
     let ce_wire_ep = format!("127.0.0.1:{}", wire_l.local_addr().unwrap().port());
     let control_ep = format!("http://127.0.0.1:{}", ctrl_l.local_addr().unwrap().port());
@@ -1075,12 +1663,17 @@ pub fn start_client_with_link(
         &peer_desc,
     );
 
-    // 1. HTTP + HTTPS CONNECT proxy loop
+    // 1. HTTP + HTTPS CONNECT + /proxy.pac loop
     let m1 = Arc::clone(&mux);
+    let hp_for_pac = http_host_port.clone();
     thread::spawn(move || {
         for conn in http_l.incoming().flatten() {
+            if !m1.metrics.connected.load(Ordering::Relaxed) {
+                break;
+            }
             let mx = Arc::clone(&m1);
-            thread::spawn(move || handle_http_proxy_client(conn, mx));
+            let pac_hp = hp_for_pac.clone();
+            thread::spawn(move || handle_http_proxy_client(conn, mx, &pac_hp));
         }
     });
 
@@ -1088,6 +1681,9 @@ pub fn start_client_with_link(
     let m2 = Arc::clone(&mux);
     thread::spawn(move || {
         for conn in socks_l.incoming().flatten() {
+            if !m2.metrics.connected.load(Ordering::Relaxed) {
+                break;
+            }
             let mx = Arc::clone(&m2);
             thread::spawn(move || handle_socks5_client(conn, mx));
         }
@@ -1098,6 +1694,9 @@ pub fn start_client_with_link(
     let wt = ce_wire_target.clone();
     thread::spawn(move || {
         for conn in wire_l.incoming().flatten() {
+            if !m3.metrics.connected.load(Ordering::Relaxed) {
+                break;
+            }
             let mx = Arc::clone(&m3);
             let target = wt.clone();
             thread::spawn(move || {
@@ -1130,10 +1729,7 @@ pub fn start_client_with_link(
             let path = parts.get(1).copied().unwrap_or("/");
             if method == "GET" && path == "/proxy.pac" {
                 let hp_host = hp.strip_prefix("http://").unwrap_or(&hp);
-                let pac = format!(
-                    "function FindProxyForURL(url, host) {{\n  if (isPlainHostName(host) || shExpMatch(host, '127.*') || shExpMatch(host, '192.168.*') || shExpMatch(host, '10.*')) return 'DIRECT';\n  return 'DIRECT; PROXY {}';\n}}\n",
-                    hp_host
-                );
+                let pac = build_pac_script(hp_host);
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     pac.len(),
@@ -1290,6 +1886,8 @@ fn main() {
             } else {
                 #[cfg(target_os = "linux")]
                 {
+                    bring_up_bluetooth_radio();
+                    cleanup_client_state();
                     let ch: u8 = transport
                         .strip_prefix("bt:")
                         .and_then(|s| s.parse().ok())
@@ -1301,9 +1899,10 @@ fn main() {
                             std::process::exit(1);
                         }
                     };
+                    announce_gateway_registry(&format!("bt:{}", l.channel), l.channel);
                     println!(
                         "{}",
-                        json!({"ok": true, "mode": "gateway", "cell": "net.bt.tether@1", "rfcomm_channel": l.channel})
+                        json!({"ok": true, "mode": "gateway", "cell": "net.bt.tether@1", "rfcomm_channel": l.channel, "wifi_share_supported": true})
                     );
                     loop {
                         if let Ok((f, mac)) = l.accept() {
@@ -1325,6 +1924,8 @@ fn main() {
         "client" => {
             let mut peer = String::new();
             let mut ce_wire_target = "127.0.0.1:19740".to_string();
+            let mut request_wifi = true;
+            let mut exit_when_online = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -1336,27 +1937,83 @@ fn main() {
                         ce_wire_target = args[i + 1].clone();
                         i += 2;
                     }
+                    "--no-wifi-share" => {
+                        request_wifi = false;
+                        i += 1;
+                    }
+                    "--exit-when-online" => {
+                        exit_when_online = true;
+                        i += 1;
+                    }
                     _ => i += 1,
                 }
             }
-            if peer.is_empty() || peer == "auto" {
-                let peers = discover_bt_peers();
-                if let Some(first) = peers.first() {
-                    peer = format!("bt:{}@{}", first.mac, DEFAULT_RFCOMM_CHANNEL);
-                } else {
-                    eprintln!("[ce-bt-tether client] no paired Bluetooth gateway peer found; pass --peer bt:<MAC>@7");
-                    std::process::exit(1);
+            let (link, connected_peer) = if peer.is_empty() || peer == "auto" {
+                bring_up_bluetooth_radio();
+                let peers = discover_bt_peers_with_scan(true);
+                let mut found: Option<(LinkStream, String)> = None;
+                for cand in &peers {
+                    let spec = format!("bt:{}@{}", cand.mac, DEFAULT_RFCOMM_CHANNEL);
+                    match open_client_link(&spec) {
+                        Ok(l) => {
+                            found = Some((l, spec));
+                            break;
+                        }
+                        Err(e) => {
+                            eprintln!("[ce-bt-tether client] peer {} ({}) skipped: {}", cand.name, cand.mac, e);
+                        }
+                    }
                 }
-            }
-            let link = match open_client_link(&peer) {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("[ce-bt-tether client] {}", e);
-                    std::process::exit(1);
+                match found {
+                    Some(x) => x,
+                    None => {
+                        cleanup_client_state();
+                        eprintln!("[ce-bt-tether client] no reachable Bluetooth gateway among {} peer(s); pass --peer bt:<MAC>@7", peers.len());
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                match open_client_link(&peer) {
+                    Ok(l) => (l, peer.clone()),
+                    Err(e) => {
+                        cleanup_client_state();
+                        eprintln!("[ce-bt-tether client] {}", e);
+                        std::process::exit(1);
+                    }
                 }
             };
-            match start_client_with_link(link, peer.clone(), ce_wire_target) {
+            match start_client_with_link(link, connected_peer.clone(), ce_wire_target) {
                 Ok(eps) => {
+                    // Step 1: Automatically request Ed25519-signed Wi-Fi credentials from the online Bluetooth gateway!
+                    let mut wifi_applied = false;
+                    let mut wifi_ssid = String::new();
+                    if request_wifi {
+                        let trusted = load_trusted_wifi_pubkeys();
+                        match eps.mux.request_wifi_credentials(&trusted) {
+                            Ok(share) => {
+                                match apply_wifi_credentials(&share.ssid, &share.psk) {
+                                    Ok(nm_path) => {
+                                        wifi_applied = true;
+                                        wifi_ssid = share.ssid.clone();
+                                        eps.mux.send_wifi_ack(&share.ssid, true);
+                                        eprintln!(
+                                            "[ce-bt-tether client] applied Ed25519-signed Wi-Fi '{}' from {} -> {}",
+                                            share.ssid,
+                                            share.issuer_host,
+                                            nm_path.display()
+                                        );
+                                    }
+                                    Err(e) => {
+                                        eps.mux.send_wifi_ack(&share.ssid, false);
+                                        eprintln!("[ce-bt-tether client] failed to apply Wi-Fi '{}': {} (continuing on BT tether fallback)", share.ssid, e);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("[ce-bt-tether client] Wi-Fi share skipped ({}); continuing on transparent BT internet tether", e);
+                            }
+                        }
+                    }
                     println!(
                         "{}",
                         json!({
@@ -1364,40 +2021,133 @@ fn main() {
                             "cell": "net.bt.tether@1",
                             "ce_uri": "ce://net/bt-tether",
                             "mode": "client",
-                            "peer": peer,
+                            "peer": connected_peer,
+                            "wifi_applied": wifi_applied,
+                            "wifi_ssid": wifi_ssid,
                             "control_endpoint": eps.control_ep,
                             "http_proxy": eps.http_proxy_ep,
                             "socks5_proxy": eps.socks5_ep,
                             "ce_wire_forward": eps.ce_wire_ep,
                         })
                     );
+                    // Monitor RFCOMM liveness & native Wi-Fi recovery every 5s; exit cleanly to release :8118!
                     loop {
-                        thread::sleep(Duration::from_secs(30));
-                        let _ = eps.mux.ping();
+                        thread::sleep(Duration::from_secs(5));
+                        if exit_when_online && has_internet() {
+                            eprintln!("[ce-bt-tether client] native internet restored -> tearing down BT proxy & promoting to gateway");
+                            cleanup_client_state();
+                            std::process::exit(0);
+                        }
+                        if !eps.mux.metrics.connected.load(Ordering::Relaxed) || eps.mux.ping().is_err() {
+                            eprintln!("[ce-bt-tether client] Bluetooth RFCOMM link lost -> cleaning up proxy state");
+                            cleanup_client_state();
+                            std::process::exit(1);
+                        }
                     }
                 }
                 Err(e) => {
+                    cleanup_client_state();
                     eprintln!("[ce-bt-tether client] {}", e);
                     std::process::exit(1);
                 }
             }
         }
+        "request-wifi" => {
+            let mut peer = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--peer" && i + 1 < args.len() {
+                    peer = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if peer.is_empty() {
+                eprintln!("Usage: ce-bt-tether request-wifi --peer <bt:MAC@7|tcp:host:port>");
+                std::process::exit(2);
+            }
+            let link = open_client_link(&peer).unwrap_or_else(|e| {
+                eprintln!("[ce-bt-tether request-wifi] {}", e);
+                std::process::exit(1);
+            });
+            let mux = ClientMux::start(link, Arc::new(TunnelMetrics::default())).unwrap_or_else(|e| {
+                eprintln!("[ce-bt-tether request-wifi] {}", e);
+                std::process::exit(1);
+            });
+            let trusted = load_trusted_wifi_pubkeys();
+            match mux.request_wifi_credentials(&trusted) {
+                Ok(share) => match apply_wifi_credentials(&share.ssid, &share.psk) {
+                    Ok(path) => {
+                        mux.send_wifi_ack(&share.ssid, true);
+                        println!(
+                            "{}",
+                            json!({
+                                "ok": true,
+                                "wifi_applied": true,
+                                "ssid": share.ssid,
+                                "issuer_host": share.issuer_host,
+                                "signer_pk_hex": share.signer_pk_hex,
+                                "nmconnection": path.display().to_string(),
+                            })
+                        );
+                    }
+                    Err(e) => {
+                        mux.send_wifi_ack(&share.ssid, false);
+                        eprintln!("[ce-bt-tether request-wifi] apply failed: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("[ce-bt-tether request-wifi] {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
         "auto" => {
-            // Auto mode for systemd: if online -> serve as Bluetooth RFCOMM gateway for offline peers;
-            // if offline -> connect to first paired Bluetooth gateway!
-            if has_internet() {
-                eprintln!("[ce-bt-tether auto] internet reachable -> running as Bluetooth RFCOMM gateway (ch {})", DEFAULT_RFCOMM_CHANNEL);
-                let status = Command::new(env::current_exe().unwrap())
-                    .args(["gateway", "--listen", &format!("bt:{}", DEFAULT_RFCOMM_CHANNEL)])
-                    .status();
-                std::process::exit(status.map(|s| s.code().unwrap_or(1)).unwrap_or(1));
-            } else {
-                eprintln!("[ce-bt-tether auto] offline -> connecting to paired Bluetooth gateway (PAC proxy 127.0.0.1:8118)");
-                let status = Command::new(env::current_exe().unwrap())
-                    .env("CE_BT_PROXY_BIND", "127.0.0.1:8118")
-                    .args(["client", "--peer", "auto"])
-                    .status();
-                std::process::exit(status.map(|s| s.code().unwrap_or(1)).unwrap_or(1));
+            // Dynamic continuous supervisor for systemd:
+            // - Online  -> brings up BT radio, runs RFCOMM ch 7 gateway (serves internet + Ed25519-signed Wi-Fi to nearby offline laptops),
+            //              deletes stale bt-tether.env, and transitions immediately if Wi-Fi drops.
+            // - Offline -> scans & connects to any nearby ce-os/MacBook gateway, applies signed Wi-Fi creds automatically,
+            //              serves 127.0.0.1:8118 HTTP+HTTPS+/proxy.pac fallback while offline, and promotes to gateway once Wi-Fi comes up!
+            bring_up_bluetooth_radio();
+            let exe = env::current_exe().unwrap();
+            loop {
+                if has_internet() {
+                    cleanup_client_state();
+                    eprintln!("[ce-bt-tether auto] internet online -> supervising Bluetooth RFCOMM gateway (ch {})", DEFAULT_RFCOMM_CHANNEL);
+                    let mut child = match Command::new(&exe)
+                        .args(["gateway", "--listen", &format!("bt:{}", DEFAULT_RFCOMM_CHANNEL)])
+                        .spawn()
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("[ce-bt-tether auto] spawn gateway failed: {}", e);
+                            thread::sleep(Duration::from_secs(5));
+                            continue;
+                        }
+                    };
+                    loop {
+                        thread::sleep(Duration::from_secs(10));
+                        if let Ok(Some(_)) = child.try_wait() {
+                            break;
+                        }
+                        if !has_internet() {
+                            eprintln!("[ce-bt-tether auto] internet lost -> switching from gateway to offline client mode");
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                    }
+                } else {
+                    eprintln!("[ce-bt-tether auto] offline -> discovering nearby Bluetooth gateway for Wi-Fi share + 127.0.0.1:8118 fallback");
+                    let _ = Command::new(&exe)
+                        .env("CE_BT_PROXY_BIND", "127.0.0.1:8118")
+                        .args(["client", "--peer", "auto", "--exit-when-online"])
+                        .status();
+                    cleanup_client_state();
+                    thread::sleep(Duration::from_secs(4));
+                }
             }
         }
         "peers" => {
@@ -1630,5 +2380,89 @@ mod tests {
         // Unpinned CEWIRE_OPEN must ALSO obey SSRF guard when --ce-wire-door is unset!
         let err_w = mux.open_stream(KIND_CEWIRE_OPEN, "127.0.0.1:22").unwrap_err();
         assert!(err_w.contains("SSRF"), "expected SSRF rejection for unpinned ce-wire, got: {}", err_w);
+    }
+
+    #[test]
+    fn ed25519_signed_wifi_share_roundtrip_and_negative_security_checks() {
+        let seed = [0x42u8; 32];
+        let key = SigningKey::from_bytes(&seed);
+        let pk_hex = hex::encode(key.verifying_key().to_bytes());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let now = now_unix();
+
+        let share = sign_wifi_share(&key, "DefabLab-5G", "supersecret123", nonce, now, "defab-a07ec1ea9216").unwrap();
+        // Valid signature passes with pinned pubkey
+        verify_wifi_share(&share, nonce, &[pk_hex.clone()], now).unwrap();
+
+        // 1. Tampered signature rejected
+        let mut bad_sig = share.clone();
+        bad_sig.sig_hex.replace_range(0..2, if bad_sig.sig_hex.starts_with("ff") { "00" } else { "ff" });
+        assert!(verify_wifi_share(&bad_sig, nonce, &[pk_hex.clone()], now).is_err());
+
+        // 2. Tampered SSID rejected
+        let mut bad_ssid = share.clone();
+        bad_ssid.ssid = "EvilTwin".into();
+        assert!(verify_wifi_share(&bad_ssid, nonce, &[pk_hex.clone()], now).is_err());
+
+        // 3. Replayed/mismatched nonce rejected
+        assert!(verify_wifi_share(&share, "ffffffffffffffffffffffffffffffff", &[pk_hex.clone()], now).is_err());
+
+        // 4. Stale timestamp (>120s skew) rejected
+        assert!(verify_wifi_share(&share, nonce, &[pk_hex.clone()], now + 200).is_err());
+
+        // 5. Untrusted signer rejected when trusted set is configured
+        assert!(verify_wifi_share(&share, nonce, &["00".repeat(32)], now).is_err());
+
+        // 6. Control character injection in SSID rejected
+        assert!(sign_wifi_share(&key, "Bad\nSSID", "supersecret123", nonce, now, "host").is_err());
+
+        // 7. NetworkManager profile + wifi.conf writer works atomically with 0600 perms
+        let tmp_base = env::temp_dir().join(format!("ce-bt-wifi-test-{}", now_unix()));
+        let nm_dir = tmp_base.join("nm");
+        let conf_path = tmp_base.join("wifi.conf");
+        let nm_file = apply_wifi_credentials_to_dirs(&share.ssid, &share.psk, &nm_dir, &conf_path, false).unwrap();
+        let nm_txt = fs::read_to_string(&nm_file).unwrap();
+        assert!(nm_txt.contains("ssid=DefabLab-5G"));
+        assert!(nm_txt.contains("psk=supersecret123"));
+        let conf_txt = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_txt.contains("SSID=\"DefabLab-5G\""));
+        let _ = fs::remove_dir_all(&tmp_base);
+    }
+
+    #[test]
+    fn e2e_bluetooth_wifi_share_and_pac_proxy_over_mux() {
+        env::set_var("CE_BT_SHARE_SSID", "GecoTribe-Office");
+        env::set_var("CE_BT_SHARE_PSK", "kenya-solar-2026");
+
+        let gw_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        let gw_metrics = Arc::new(TunnelMetrics::default());
+        thread::spawn(move || {
+            if let Ok((s, _)) = gw_listener.accept() {
+                run_gateway_session(LinkStream::Tcp(s), "offline-laptop-2".into(), true, None, gw_metrics);
+            }
+        });
+
+        let client_link = LinkStream::Tcp(TcpStream::connect(gw_addr).unwrap());
+        let eps = start_client_with_link(client_link, "online-laptop-1".into(), "127.0.0.1:19740".into()).unwrap();
+
+        // 1. Offline laptop requests & verifies Ed25519-signed Wi-Fi credentials from online gateway!
+        let share = eps.mux.request_wifi_credentials(&[]).unwrap();
+        assert_eq!(share.ssid, "GecoTribe-Office");
+        assert_eq!(share.psk, "kenya-solar-2026");
+        eps.mux.send_wifi_ack(&share.ssid, true);
+
+        // 2. HTTP proxy port itself serves GET /proxy.pac with PROXY FIRST -> DIRECT fallback!
+        let pac_resp = ureq::get(&format!("{}/proxy.pac", eps.http_proxy_ep))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let proxy_hp = eps.http_proxy_ep.strip_prefix("http://").unwrap();
+        assert!(
+            pac_resp.contains(&format!("return 'PROXY {}; DIRECT'", proxy_hp)),
+            "PAC must prioritize PROXY before DIRECT for Chromium failover, got: {}",
+            pac_resp
+        );
     }
 }

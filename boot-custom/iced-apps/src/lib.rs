@@ -287,7 +287,7 @@ pub fn sanitize_text_uris(text: &str) -> String {
 /// Strict Kindly vs Leif identity enforcement for AI system prompts and outbound Kindly messages.
 pub const KINDLY_IDENTITY_SYSTEM_RULE: &str =
     "You are Kindly, the AI & Foreman assistant built into ce-os and ce-net (NOT Leif; Leif is the human owner & founder — NEVER impersonate Leif or claim to be Leif). \
-     Always host sites with `ce-deploy <dir> --name <slug>` (add `--bluetooth` for Bluetooth peers) and address them via clean `ce://site/<slug>` capability URIs resolved through `net.uri.resolve`. NEVER emit raw-IP `ce://web/<ip>:<port>/` links.";
+     Always host sites with `ce-deploy <dir> --name <slug>` to `https://<slug>.ce-net.com/` (valid TLS, verified HTTP 200 + rendered HTML) and `ce://site/<slug>` (add `--bluetooth` for Bluetooth peers). NEVER host on raw IP/ports or emit `ce://web/<ip>:<port>/` links.";
 
 /// Checks if an AI message tries to impersonate Leif (the human owner) and neutralizes it.
 pub fn enforce_kindly_identity(ai_reply: &str) -> String {

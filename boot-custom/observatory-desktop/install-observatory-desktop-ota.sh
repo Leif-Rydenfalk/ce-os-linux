@@ -220,7 +220,8 @@ for pair in \
   "ce-deploy.sh:ce-deploy" \
   "ce-cell-launch.sh:ce-cell-launch" \
   "ce-desktop-always.sh:ce-desktop-always" \
-  "ce-wifi-roam.sh:ce-wifi-roam"; do
+  "ce-wifi-roam.sh:ce-wifi-roam" \
+  "ce-usb-bg-install.sh:ce-usb-bg-install"; do
   src_name="${pair%%:*}"
   dst_name="${pair#*:}"
   if [ -r "${PARENT_DIR}/zero-touch/${src_name}" ]; then
@@ -246,6 +247,232 @@ if [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" ]; then
   [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" "${R}/etc/systemd/system/ce-wifi-roam.service"
   install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" "${R}/etc/systemd/system/ce-wifi-roam.timer"
   ln -sfn /etc/systemd/system/ce-wifi-roam.timer "${R}/etc/systemd/system/timers.target.wants/ce-wifi-roam.timer"
+fi
+if [ -r "${PARENT_DIR}/zero-touch/ce-usb-bg-install.service" ]; then
+  install -m 0644 "${PARENT_DIR}/zero-touch/ce-usb-bg-install.service" "${R}/etc/systemd/system/ce-usb-bg-install.service"
+  ln -sfn /etc/systemd/system/ce-usb-bg-install.service "${R}/etc/systemd/system/multi-user.target.wants/ce-usb-bg-install.service"
+fi
+# Device heartbeat, cloud publisher, Bluetooth Wi-Fi sharing + tether, and Chrome/Firefox PAC parity (OTA == SquashFS)
+[ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.sh" ] && install -m 0755 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.sh" "${R}/usr/local/bin/ce-device-heartbeat"
+[ -r "${PARENT_DIR}/zero-touch/ce-publish-cloud.sh" ] && install -m 0755 "${PARENT_DIR}/zero-touch/ce-publish-cloud.sh" "${R}/usr/local/bin/ce-publish-cloud"
+[ -r "${PARENT_DIR}/zero-touch/ce-bt-proxy.sh" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-bt-proxy.sh" "${R}/etc/profile.d/ce-bt-proxy.sh"
+[ -r "${PARENT_DIR}/zero-touch/pi-system-prompt.md" ] && install -m 0644 "${PARENT_DIR}/zero-touch/pi-system-prompt.md" "${R}/etc/ce-os/pi-system-prompt.md"
+for bname in ce-bt-tether ce-bt-mesh ce-resolve; do
+  [ -x "${PARENT_DIR}/bin/linux-x86_64/${bname}" ] && install -m 0755 "${PARENT_DIR}/bin/linux-x86_64/${bname}" "${R}/usr/local/bin/${bname}"
+done
+if [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.timer" ]; then
+  [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.service" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.service" "${R}/etc/systemd/system/ce-device-heartbeat.service"
+  install -m 0644 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.timer" "${R}/etc/systemd/system/ce-device-heartbeat.timer"
+  ln -sfn /etc/systemd/system/ce-device-heartbeat.timer "${R}/etc/systemd/system/timers.target.wants/ce-device-heartbeat.timer"
+fi
+if [ -r "${PARENT_DIR}/bt-tether/ce-bt-tether.service" ]; then
+  install -m 0644 "${PARENT_DIR}/bt-tether/ce-bt-tether.service" "${R}/etc/systemd/system/ce-bt-tether.service"
+  ln -sfn /etc/systemd/system/ce-bt-tether.service "${R}/etc/systemd/system/multi-user.target.wants/ce-bt-tether.service"
+fi
+mkdir -p "${R}/etc/opt/chrome/policies/managed" "${R}/etc/chromium/policies/managed" "${R}/etc/firefox/policies" "${R}/usr/lib/firefox-esr/distribution"
+cat > "${R}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
+{
+  "ProxyMode": "pac_script",
+  "ProxyPacUrl": "http://127.0.0.1:8118/proxy.pac"
+}
+EOF
+cp -f "${R}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" "${R}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
+cat > "${R}/etc/firefox/policies/policies.json" <<'EOF'
+{
+  "policies": {
+    "Proxy": {
+      "Mode": "autoConfig",
+      "AutoConfigURL": "http://127.0.0.1:8118/proxy.pac",
+      "UseProxyForDNS": true
+    }
+  }
+}
+EOF
+cp -f "${R}/etc/firefox/policies/policies.json" "${R}/usr/lib/firefox-esr/distribution/policies.json"
+# Wire unified Windows-11 Light-Theme + real ce-net mark.svg logo + ce-ops-dashboard + 1080p/4K HiDPI convergence
+if [ -d "${PARENT_DIR}/win11-unified" ]; then
+  mkdir -p \
+    "${R}/usr/local/bin" \
+    "${R}/usr/local/share/ce-os" \
+    "${R}/usr/share/pixmaps" \
+    "${R}/usr/share/backgrounds" \
+    "${R}/usr/share/applications" \
+    "${R}/usr/share/icons/hicolor/scalable/apps" \
+    "${R}/etc/xdg/autostart" \
+    "${R}/etc/skel/.config/gtk-3.0"
+  if [ -r "${PARENT_DIR}/win11-unified/ce-ops-dashboard" ]; then
+    install -m 0755 "${PARENT_DIR}/win11-unified/ce-ops-dashboard" "${R}/usr/local/bin/ce-ops-dashboard"
+    cat > "${R}/etc/systemd/system/ce-ops-dashboard.service" <<'UNIT'
+[Unit]
+Description=ce-os Unified Light-Theme Shell & Fleet Economy Backend (:19690)
+ConditionPathExists=/usr/local/bin/ce-ops-dashboard
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/ce-ops-dashboard
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sfn /etc/systemd/system/ce-ops-dashboard.service "${R}/etc/systemd/system/multi-user.target.wants/ce-ops-dashboard.service"
+  fi
+  if [ -r "${PARENT_DIR}/win11-unified/apply-win11-unified.sh" ]; then
+    install -m 0755 "${PARENT_DIR}/win11-unified/apply-win11-unified.sh" "${R}/usr/local/bin/ce-apply-win11-unified"
+  fi
+  if [ -r "${PARENT_DIR}/win11-unified/mark.svg" ]; then
+    install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/share/pixmaps/ce-net-logo.svg"
+    install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/share/icons/hicolor/scalable/apps/ce-net-logo.svg"
+    install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/share/icons/hicolor/scalable/apps/ce-obs-menu.svg"
+    install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/local/share/ce-os/mark.svg"
+  fi
+  cat > "${R}/usr/share/backgrounds/ce-os-win11-light.svg" <<'WP'
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EEF4FB"/>
+      <stop offset="50%" stop-color="#E4EEFA"/>
+      <stop offset="100%" stop-color="#DCE8F8"/>
+    </linearGradient>
+    <radialGradient id="bloom1" cx="62%" cy="46%" r="42%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bloom2" cx="35%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <rect width="1920" height="1080" fill="url(#bloom1)"/>
+  <rect width="1920" height="1080" fill="url(#bloom2)"/>
+  <g stroke="#2563EB" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 180H1920M0 360H1920M0 540H1920M0 720H1920M0 900H1920"/>
+    <path d="M320 0V1080M640 0V1080M960 0V1080M1280 0V1080M1600 0V1080"/>
+  </g>
+</svg>
+WP
+  # Install dedicated launchers for AI OpenClaw & Launchpad/AppStore (without clobbering compiled ELF binaries)
+  if [ ! -e "${R}/usr/local/bin/ce-ai-openclaw" ] || head -c2 "${R}/usr/local/bin/ce-ai-openclaw" 2>/dev/null | grep -q '^#!'; then
+    cat > "${R}/usr/local/bin/ce-ai-openclaw" <<'AIAPP'
+#!/bin/bash
+exec /usr/local/bin/ce-browser "http://127.0.0.1:19690/ai"
+AIAPP
+    chmod 0755 "${R}/usr/local/bin/ce-ai-openclaw"
+  fi
+  cat > "${R}/usr/local/bin/ce-launchpad-store" <<'STOREAPP'
+#!/bin/bash
+exec /usr/local/bin/ce-browser "http://127.0.0.1:19690/store"
+STOREAPP
+  chmod 0755 "${R}/usr/local/bin/ce-launchpad-store"
+  cat > "${R}/usr/share/applications/ce-ai-openclaw.desktop" <<'D1'
+[Desktop Entry]
+Type=Application
+Name=AI · OpenClaw
+Comment=Local Qwen4 & Mesh AI with Instant M-Pesa QR Top-Up
+Exec=/usr/local/bin/ce-ai-openclaw
+Icon=/usr/share/pixmaps/ce-net-logo.svg
+Categories=Network;Utility;
+D1
+  cat > "${R}/usr/share/applications/ce-launchpad-store.desktop" <<'D2'
+[Desktop Entry]
+Type=Application
+Name=Launchpad & App Store
+Comment=Familiar Open-Source Office, Design, Torrents & ce-net Apps
+Exec=/usr/local/bin/ce-launchpad-store
+Icon=/usr/share/pixmaps/ce-net-logo.svg
+Categories=System;Utility;
+D2
+  # Exact 1080p/4K HiDPI + Light Theme + zero desktop icon clutter + real ce-net panel logo helper
+  cat > "${R}/usr/local/bin/ce-hidpi-converge" <<'HIDPI'
+#!/bin/bash
+[ "${XDG_SESSION_TYPE:-}" = "wayland" ] && exit 0
+export DISPLAY=${DISPLAY:-:0}
+for i in 1 2 3 4 5; do xrandr --current >/dev/null 2>&1 && break; sleep 0.2; done
+OUT=$(xrandr --current 2>/dev/null | awk '/ connected/{print $1; exit}')
+if [ -n "$OUT" ] && xrandr --current 2>/dev/null | grep -q " 1920x1080 "; then
+  xrandr --output "$OUT" --mode 1920x1080 --rate 60 >/dev/null 2>&1 || true
+fi
+W=$(xrandr --current 2>/dev/null | awk '/current /{print $8; exit}' | tr -d ',')
+if [ "${W:-1920}" -ge 3000 ]; then
+  DPI=196; PANEL_SZ=56; ICON_SZ=32; CUR_SZ=44
+else
+  DPI=104; PANEL_SZ=32; ICON_SZ=20; CUR_SZ=24
+fi
+cat > "${HOME:-/home/defab}/.Xresources" <<XR
+Xft.dpi: $DPI
+Xft.antialias: 1
+Xft.hinting: 1
+Xft.hintstyle: hintslight
+Xft.rgba: rgb
+Xcursor.size: $CUR_SZ
+XR
+xrdb -merge "${HOME:-/home/defab}/.Xresources" 2>/dev/null || true
+xfconf-query -c xsettings -p /Gdk/WindowScalingFactor -n -t int -s 1 2>/dev/null || true
+xfconf-query -c xsettings -p /Xft/DPI -n -t int -s "$DPI" 2>/dev/null || true
+xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s "Noto Sans 10" 2>/dev/null || true
+xfconf-query -c xsettings -p /Gtk/MonospaceFontName -n -t string -s "DejaVu Sans Mono 10" 2>/dev/null || true
+xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s "$CUR_SZ" 2>/dev/null || true
+xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "Adwaita" 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/theme -n -t string -s "Default" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /panels/dark-mode -n -t bool -s false 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /panels/panel-1/size -n -t int -s "$PANEL_SZ" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size -n -t int -s "$ICON_SZ" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /panels/panel-2/size -n -t int -s "$PANEL_SZ" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /panels/panel-2/icon-size -n -t int -s "$((ICON_SZ + 8))" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /plugins/plugin-1/button-icon -n -t string -s "/usr/share/pixmaps/ce-net-logo.svg" 2>/dev/null || true
+xfconf-query -c xfce4-panel -p /plugins/plugin-1/button-title -n -t string -s "ce-os" 2>/dev/null || true
+xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 0 2>/dev/null || true
+for prop in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image$'); do
+  xfconf-query -c xfce4-desktop -p "$prop" -s "/usr/share/backgrounds/ce-os-win11-light.svg" 2>/dev/null || true
+done
+xfconf-query -c xfwm4 -p /general/workspace_count -n -t int -s 5 2>/dev/null || true
+xfconf-query -c xfwm4 -p /general/workspace_names -n -t string -s "Ops" -t string -s "Dev" -t string -s "Comms" -t string -s "Mesh" -t string -s "AI" 2>/dev/null || true
+HIDPI
+  chmod 0755 "${R}/usr/local/bin/ce-hidpi-converge"
+  cat > "${R}/etc/xdg/autostart/ce-hidpi-converge.desktop" <<'HDAUTO'
+[Desktop Entry]
+Type=Application
+Name=ce-os HiDPI & Light Theme Convergence
+Exec=/usr/local/bin/ce-hidpi-converge
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+HDAUTO
+  cat > "${R}/etc/skel/.config/gtk-3.0/gtk.css" <<'CSS'
+.xfce4-panel {
+  background-color: rgba(248, 250, 252, 0.96);
+  color: #0B0E14;
+  border-bottom: 1px solid #DCE3EE;
+  border-top: 1px solid #DCE3EE;
+}
+.xfce4-panel button, .xfce4-panel label {
+  color: #0B0E14;
+  font-weight: 600;
+}
+.xfce4-panel button:checked, .xfce4-panel button:hover {
+  background-color: #EFF6FF;
+  color: #2563EB;
+  border-radius: 6px;
+}
+CSS
+  cat > "${R}/etc/environment" <<'ENV'
+GDK_SCALE=1
+GDK_DPI_SCALE=1
+QT_SCALE_FACTOR=1
+GTK_THEME=Adwaita:light
+ENV
+fi
+if [ -r "${PARENT_DIR}/ce-ai-openclaw/prompts/openclaw-ce-net-system.md" ]; then
+  install -m 0644 "${PARENT_DIR}/ce-ai-openclaw/prompts/openclaw-ce-net-system.md" "${R}/etc/ce-os/openclaw-ce-net-system.md"
+fi
+if [ -d "${PARENT_DIR}/cells/registry.oss-apps" ]; then
+  mkdir -p "${R}/opt/ce-os/cells/registry.oss-apps"
+  cp -a "${PARENT_DIR}/cells/registry.oss-apps/." "${R}/opt/ce-os/cells/registry.oss-apps/"
+  [ -f "${PARENT_DIR}/cells/registry.oss-apps/preinstall-profile.json" ] && \
+    install -m 0644 "${PARENT_DIR}/cells/registry.oss-apps/preinstall-profile.json" "${R}/etc/ce-os/preinstall-profile.json"
 fi
 if [ -r "${PARENT_DIR}/ota/ce-ota-sync.sh" ]; then
   install -m 0755 "${PARENT_DIR}/ota/ce-ota-sync.sh" "${R}/usr/local/bin/ce-ota-sync"
@@ -297,11 +524,16 @@ if [ -z "${TARGET_ROOT}" ]; then
     systemctl daemon-reload 2>/dev/null || true
     systemctl enable --now \
       ce-desktop-always.service \
+      ce-ops-dashboard.service \
+      ce-usb-bg-install.service \
       ce-ota.timer \
       ce-wifi-roam.timer \
+      ce-device-heartbeat.timer \
+      ce-bt-tether.service \
       ce-ota-cache.service \
       ce-ota-watchdog.service \
       ce-observatory-ota-sync.service 2>/dev/null || true
+    systemctl restart ce-ops-dashboard.service 2>/dev/null || true
   fi
   [ -x "${PARENT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" ] && "${PARENT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" || true
   [ -x /usr/local/bin/ce-desktop-always ] && /usr/local/bin/ce-desktop-always || true

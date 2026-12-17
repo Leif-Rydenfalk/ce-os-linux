@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # device.self-reproduce@1 — Automatic Fleet-Wide Self-Reproduction & Reconciliation Cell
 # Runs at first boot AND every 10 minutes via systemd timer on EVERY onboarded ce-os device!
-# Guarantees ALL work done on CE-Net automatically reproduces itself to every existing and newly installed laptop.
+# Guarantees ALL work done on ce-net automatically reproduces itself to every existing and newly installed laptop.
 set -euo pipefail
 
 CELLS_ROOT="/opt/ce-os/cells"
@@ -18,37 +18,74 @@ for core in device.setup.universal device.limits.guard device.crash.telemetry; d
   fi
 done
 
-# 2. Configure system-wide Bluetooth internet proxy auto-fallback for Chrome, ce-browser, curl, cargo, apt
+# 2. Configure system-wide Bluetooth internet proxy auto-fallback for Chrome, ce-browser, Firefox, curl, cargo, apt
 cat <<'PROF' > /etc/profile.d/ce-bt-proxy.sh
-# Auto-route through Bluetooth internet tether (127.0.0.1:8118) when direct Wi-Fi is absent!
-if ! ip route get 1.1.1.1 >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q ':8118 '; then
-  export HTTP_PROXY="http://127.0.0.1:8118"
-  export HTTPS_PROXY="http://127.0.0.1:8118"
-  export http_proxy="http://127.0.0.1:8118"
-  export https_proxy="http://127.0.0.1:8118"
-  export NO_PROXY="127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8"
+# Auto-route through Bluetooth internet tether (127.0.0.1:8118) ONLY when ce-bt-tether client is actively listening.
+if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:8118\b'; then
+  if [ -r /run/ce-os/bt-tether.env ]; then
+    # shellcheck disable=SC1091
+    . /run/ce-os/bt-tether.env
+  fi
+  export http_proxy="${http_proxy:-http://127.0.0.1:8118}"
+  export https_proxy="${https_proxy:-http://127.0.0.1:8118}"
+  export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:8118}"
+  export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:8118}"
+  export all_proxy="${all_proxy:-http://127.0.0.1:8118}"
+  export no_proxy="${no_proxy:-localhost,127.0.0.1,::1,.local,192.168.0.0/16,10.0.0.0/8}"
+  export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,::1,.local,192.168.0.0/16,10.0.0.0/8}"
 fi
 PROF
 
-# Chrome managed enterprise proxy PAC policy (auto-falls back to 127.0.0.1:8118 BT tether seamlessly!)
-mkdir -p /etc/opt/chrome/policies/managed /etc/chromium/policies/managed
+# Chrome/Chromium managed enterprise proxy PAC policy: PROXY 127.0.0.1:8118 FIRST, then DIRECT fallback!
+# (Chromium only fails over from PROXY -> DIRECT, never DIRECT -> PROXY; http://127.0.0.1:8118/proxy.pac fails open to DIRECT in <1ms when online.)
+mkdir -p /etc/opt/chrome/policies/managed /etc/chromium/policies/managed /etc/firefox/policies /usr/lib/firefox-esr/distribution
 cat <<'POL' > /etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json
 {
   "ProxyMode": "pac_script",
-  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host){if(isPlainHostName(host)||shExpMatch(host,'127.*')||shExpMatch(host,'192.168.*')||shExpMatch(host,'10.*'))return 'DIRECT';return 'DIRECT; PROXY 127.0.0.1:8118';}"
+  "ProxyPacUrl": "http://127.0.0.1:8118/proxy.pac"
 }
 POL
 cp /etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json /etc/chromium/policies/managed/ce-bt-tether-proxy.json
+cat <<'FFPOL' > /etc/firefox/policies/policies.json
+{
+  "policies": {
+    "Proxy": {
+      "Mode": "autoConfig",
+      "AutoConfigURL": "http://127.0.0.1:8118/proxy.pac",
+      "UseProxyForDNS": true
+    }
+  }
+}
+FFPOL
+cp /etc/firefox/policies/policies.json /usr/lib/firefox-esr/distribution/policies.json 2>/dev/null || true
 
-# 3. Ensure all required systemd cells are enabled & active
-for svc in ce-bt-mesh.service ce-bt-tether.service ce-mail-server.service ce-jobs.service ce-fulfill.service ce-thermal-guard.service ce-peer-sync.service ce-cap-exec.service; do
+# 2b. Ensure Always-On Bottom-Right Corner Island (ui.corner.island@1) autostart is present on every laptop
+mkdir -p /etc/xdg/autostart
+cat <<'DESK' > /etc/xdg/autostart/ce-corner-island.desktop
+[Desktop Entry]
+Type=Application
+Name=ce-os Corner Island
+Comment=Always-on bottom-right compute alert, real-time KES/USD earnings, live cgroups v2 throttle slider & global search
+Exec=/usr/local/bin/ce-corner-island
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+DESK
+
+# 3. Ensure all required systemd cells & timers are enabled & active
+for svc in ce-bt-mesh.service ce-openrouter-bridge.service ce-bt-tether.service ce-mail-server.service ce-jobs.service ce-fulfill.service ce-thermald.service ce-peer-sync.service ce-cap-exec.service ce-device-heartbeat.timer; do
   if [ -f "/etc/systemd/system/${svc}" ]; then
     systemctl enable --now "$svc" >/dev/null 2>&1 || true
   fi
 done
 
+# 3b. Immediately register & report live device telemetry to ce://devices (LAN/BT/Tailscale/WAN)
+if [ -x /usr/local/bin/ce-device-heartbeat ]; then
+  log "Reporting live device heartbeat to ce://devices..."
+  /usr/local/bin/ce-device-heartbeat || log "WARN: ce-device-heartbeat returned non-zero (will retry via 60s timer)"
+fi
+
 # 4. Record verified reproduction receipt for mesh observability
-CELL_COUNT="$(find "$CELLS_ROOT" -maxdepth 2 -name 'dna.json' 2>/dev/null | wc -l | tr -d ' ')"
+CELL_COUNT="$(find "$CELLS_ROOT" -maxdepth 3 -name 'dna.json' 2>/dev/null | wc -l | tr -d ' ')"
 cat <<JSON > "$STATE_JSON"
 {"host":"$(hostname)","cell":"device.self-reproduce@1","reconciled_at_unix":$(date +%s),"installed_cells":${CELL_COUNT:-0},"chrome_bt_pac_configured":true,"limits_guard":$([ -f /var/lib/ce-os/resource-limits.json ] && echo true || echo false),"crash_vault":$([ -f /var/lib/ce-os/crash-vault/latest.log ] && echo true || echo false)}
 JSON

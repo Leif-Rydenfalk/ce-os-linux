@@ -11,14 +11,14 @@ elif [ -r /run/ce-os/hidpi-scale.env ]; then
   . /run/ce-os/hidpi-scale.env || true
 fi
 
-PAC_DATA_URL="data:application/x-ns-proxy-autoconfig,function%20FindProxyForURL(url%2Chost)%7Bif(isPlainHostName(host)%7C%7CshExpMatch(host%2C'127.*')%7C%7CshExpMatch(host%2C'192.168.*')%7C%7CshExpMatch(host%2C'10.*'))return%20'DIRECT'%3Breturn%20'DIRECT%3B%20PROXY%20127.0.0.1%3A8118'%3B%7D"
+PAC_URL="http://127.0.0.1:8118/proxy.pac"
 
 GPU_FLAGS=(
   --enable-gpu-rasterization
   --enable-zero-copy
   --ignore-gpu-blocklist
   --ozone-platform-hint=auto
-  --proxy-pac-url="$PAC_DATA_URL"
+  --proxy-pac-url="$PAC_URL"
   --no-first-run
 )
 if [ -n "${CE_CHROME_SCALE_FLAG:-}" ]; then

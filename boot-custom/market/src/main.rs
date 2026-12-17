@@ -2360,7 +2360,7 @@ fn build_and_host_site(
     }
 
     let (title, slug) = extract_site_title_and_slug(clean_prompt, explicit_title);
-    let site_sys = "You are Qwen 4 Website Builder on ce-os (ce-net). Output ONLY a single complete, self-contained, mobile-responsive HTML5 file (`<!doctype html>...</html>`) with inline CSS and zero external CDN links. Make it look crisp, modern, warm, and high-contrast with a clear hero, 3 feature/service cards, a direct M-Pesa/WhatsApp contact section, and a footer citing ce-net (lowercase) and ce://site.";
+    let site_sys = "You are Qwen 4 Website Builder on ce-os (ce-net). Output ONLY a single complete, self-contained, mobile-responsive HTML5 file (`<!doctype html>...</html>`) with inline CSS/JS and zero external CDN links (required for valid Cloudflare wildcard TLS hosting on https://<slug>.ce-net.com/ and offline ce://site/<slug>). Make it look crisp, modern, warm, and high-contrast with a clear hero, 3 feature/service cards, a direct M-Pesa/WhatsApp contact section, and a footer citing ce-net (lowercase).";
     let site_user_prompt = format!(
         "Build a complete single-file HTML5 website titled \"{title}\" (ce://site/{slug}) for this request: {clean_prompt}. Contact info: {}. Return ONLY the HTML code.",
         contact.unwrap_or("WhatsApp / M-Pesa / ce.comms")
@@ -2417,7 +2417,24 @@ fn build_and_host_site(
     drop(_g);
 
     store.register_site_cell(&meta, self_port);
-    announce_site_to_comms(store, self_port, &meta, &store.node_id, &meta.lan_url);
+    // Publish to Cloudflare wildcard https://<slug>.ce-net.com/ with valid TLS via ce-deploy (best-effort when online)
+    let deploy_url = if let Ok(out) = Command::new("/usr/local/bin/ce-deploy")
+        .args([dir.to_str().unwrap_or("."), "--name", &slug, "--title", &meta.title, "--json"])
+        .output()
+    {
+        if out.status.success() {
+            serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                .ok()
+                .and_then(|v| v["public_url"].as_str().map(String::from))
+                .filter(|u| u.starts_with("https://"))
+                .unwrap_or_else(|| meta.ce_uri.clone())
+        } else {
+            meta.ce_uri.clone()
+        }
+    } else {
+        meta.ce_uri.clone()
+    };
+    announce_site_to_comms(store, self_port, &meta, &store.node_id, &deploy_url);
     Ok((meta, t0.elapsed().as_millis() as u64))
 }
 
@@ -2448,7 +2465,8 @@ fn build_site_comms_payload(
         "slug": meta.slug,
         "title": meta.title,
         "ce_uri": meta.ce_uri,
-        "access_url": live_url,
+        "access_url": meta.ce_uri,
+        "resolved_endpoint": live_url,
         "live_url": live_url,
         "lan_url": live_url,
         "sha256": meta.sha256,
@@ -4780,11 +4798,11 @@ async function loadSitesList() {{
           <h4>${{esc(s.title)}}</h4>
           <span class="badge-live">${{esc(s.ce_uri)}}</span>
         </div>
-        <div class="sub">${{esc(s.disk_path)}} · ${{esc(s.generator)}} · LAN: ${{esc(s.lan_url)}}</div>
+        <div class="sub">${{esc(s.disk_path)}} · ${{esc(s.generator)}} · URI: ${{esc(s.ce_uri)}}</div>
         <div class="actions">
           <a class="btn primary" href="${{esc(s.live_path)}}" target="_blank" rel="noopener">OPEN LIVE SITE ↗</a>
           <button type="button" data-site-code="${{esc(s.slug)}}">EDIT IN VS CODE</button>
-          <button type="button" class="live-btn" data-site-share="${{esc(s.title)}}|${{esc(s.ce_uri)}}|${{esc(s.lan_url)}}">SHARE IN ce.comms</button>
+          <button type="button" class="live-btn" data-site-share="${{esc(s.title)}}|${{esc(s.ce_uri)}}|${{esc(s.ce_uri)}}">SHARE IN ce.comms</button>
           <button type="button" data-site-host-peer="${{esc(s.slug)}}">${{peers.length > 0 ? ('HOST ON ' + esc(peers[0].owner_name || 'PEER')) : 'HOST ON PEER LAPTOP'}}</button>
         </div>
       </div>
@@ -6889,7 +6907,8 @@ mod tests {
             org: "Nairobi Youth Mesh".into(),
         };
         let sp = build_site_comms_payload(&store, &meta, "node-b", &meta.lan_url);
-        assert_eq!(sp["access_url"], "http://192.168.88.10:44123/sites/solar-lab/");
+        assert_eq!(sp["access_url"], "ce://site/solar-lab");
+        assert_eq!(sp["resolved_endpoint"], "http://192.168.88.10:44123/sites/solar-lab/");
         assert_eq!(sp["builder_handle"], "kofi");
         assert_eq!(sp["builder_org"], "Nairobi Youth Mesh");
         assert_eq!(sp["host_owner_handle"], "kofi");

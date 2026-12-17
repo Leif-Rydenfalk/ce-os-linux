@@ -10,9 +10,9 @@
 //!
 //! Commands:
 //!   ce-bt-mesh status [--json]
-//!   ce-bt-mesh host <dir> --name <slug> [--title <t>] [--bind 0.0.0.0:0] [--background] [--json]
+//!   ce-bt-mesh host <dir> --name <slug> [--title <t>] [--bind 127.0.0.1:0] [--background] [--json]
 //!   ce-bt-mesh fetch <ce://site/slug> [--bridge host:port]
-//!   ce-bt-mesh serve [--sites-dir <dir>] [--bind 0.0.0.0:0]
+//!   ce-bt-mesh serve [--sites-dir <dir>] [--bind 127.0.0.1:0]
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,10 +22,12 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const BT_SERVICE_UUID: &str = "ce5ca1e0-0001-4000-8000-00805f9b34fb";
 pub const BLE_GATT_SERVICE_UUID: &str = "ce5ca1e0-0002-4000-8000-00805f9b34fb";
@@ -54,8 +56,17 @@ mod rfcomm_native {
     const BTPROTO_RFCOMM: i32 = 3;
     const SOL_SOCKET: i32 = 1;
     const SO_REUSEADDR: i32 = 2;
+    const SO_RCVTIMEO: i32 = 20;
+    const SO_SNDTIMEO: i32 = 21;
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TimeVal {
+        tv_sec: isize,
+        tv_usec: isize,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -78,6 +89,31 @@ mod rfcomm_native {
     }
 
     pub struct RfcommStream(OwnedFd);
+
+    impl RfcommStream {
+        pub fn set_timeouts(&self, dur: std::time::Duration) {
+            let tv = TimeVal {
+                tv_sec: dur.as_secs() as isize,
+                tv_usec: dur.subsec_micros() as isize,
+            };
+            unsafe {
+                let _ = setsockopt(
+                    self.0.as_raw_fd(),
+                    SOL_SOCKET,
+                    SO_RCVTIMEO,
+                    (&tv as *const TimeVal).cast(),
+                    core::mem::size_of::<TimeVal>() as u32,
+                );
+                let _ = setsockopt(
+                    self.0.as_raw_fd(),
+                    SOL_SOCKET,
+                    SO_SNDTIMEO,
+                    (&tv as *const TimeVal).cast(),
+                    core::mem::size_of::<TimeVal>() as u32,
+                );
+            }
+        }
+    }
 
     impl Read for RfcommStream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -520,7 +556,8 @@ fn handle_stream<S: Read + Write>(
             if let Some(parent) = bt_beacons_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let tmp_path = bt_beacons_path.with_extension("json.tmp");
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = bt_beacons_path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
             if let Ok(raw) = serde_json::to_string_pretty(&json!({
                 "updated_unix": now_unix(),
                 "host": hostname(),
@@ -833,10 +870,26 @@ fn serve_loop(sites_root: PathBuf, bind_addr: &str) -> Result<(), String> {
             let _ = thread::Builder::new()
                 .name("ce-bt-mesh-rfcomm".into())
                 .spawn(move || {
-                    while let Ok(stream) = rf_listener.accept() {
+                    loop {
+                        let stream = match rf_listener.accept() {
+                            Ok(s) => s,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::Interrupted
+                                    || e.kind() == std::io::ErrorKind::ConnectionAborted
+                                    || e.kind() == std::io::ErrorKind::WouldBlock =>
+                            {
+                                continue;
+                            }
+                            Err(_) => {
+                                // Transient accept error (e.g. EMFILE): backoff 1s and keep listening!
+                                thread::sleep(Duration::from_secs(1));
+                                continue;
+                            }
+                        };
                         if ac_rf.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
                             continue;
                         }
+                        stream.set_timeouts(Duration::from_secs(10));
                         ac_rf.fetch_add(1, Ordering::Relaxed);
                         let guard = ConnGuard(Arc::clone(&ac_rf));
                         let r = Arc::clone(&r_rf);
@@ -887,7 +940,7 @@ fn main() {
                    ce-bt-mesh status\n\
                    ce-bt-mesh host <dir> --name <slug> [--title <t>] [--json]\n\
                    ce-bt-mesh fetch <ce://site/slug> [--bridge host:port]\n\
-                   ce-bt-mesh serve [--sites-dir <dir>] [--bind 0.0.0.0:0]"
+                   ce-bt-mesh serve [--sites-dir <dir>] [--bind 127.0.0.1:0]"
             );
         }
         "status" => {
@@ -941,7 +994,7 @@ fn main() {
             while i < args.len() {
                 match args[i].as_str() {
                     "-h" | "--help" => {
-                        println!("Usage: ce-bt-mesh host <dir> --name <slug> [--title <t>] [--bind 0.0.0.0:0] [--json]");
+                        println!("Usage: ce-bt-mesh host <dir> --name <slug> [--title <t>] [--bind 127.0.0.1:0] [--json]");
                         return;
                     }
                     "--name" | "-n" if i + 1 < args.len() => {

@@ -118,7 +118,9 @@ done
 for b in "${OPTIONAL_BINS[@]}"; do
   [ -x "${BIN_DIR}/${b}" ] && install -m 0755 "${BIN_DIR}/${b}" "${STAGE}/usr/local/bin/${b}"
 done
-ln -sfn ce-wayland-shell "${STAGE}/usr/local/bin/ce-os-shell"
+if [ -x "${STAGE}/usr/local/bin/ce-wayland-shell" ]; then
+  ln -sfn ce-wayland-shell "${STAGE}/usr/local/bin/ce-os-shell"
+fi
 
 # 2. Install session, zero-touch Wi-Fi, mesh auto-join, GPU fabric, & ce-net Browser scripts
 install -m 0755 "${REPO_ROOT}/desktop/wayland-shell/session/ce-os-session.sh" "${STAGE}/usr/local/bin/ce-os-session"
@@ -134,8 +136,10 @@ ln -sfn ce-net-browser "${STAGE}/usr/local/bin/ce-browser"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-deploy.sh" "${STAGE}/usr/local/bin/ce-deploy"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-cell-launch.sh" "${STAGE}/usr/local/bin/ce-cell-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-crash-report.sh" "${STAGE}/usr/local/bin/ce-crash-report"
+[ -f "${SCRIPT_DIR}/zero-touch/ce-usb-bg-install.sh" ] && install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-usb-bg-install.sh" "${STAGE}/usr/local/bin/ce-usb-bg-install"
 install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/ce-os/pi-system-prompt.md"
 install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/skel/.pi/agent/APPEND_SYSTEM.md"
+[ -f "${SCRIPT_DIR}/ce-ai-openclaw/prompts/openclaw-ce-net-system.md" ] && install -m 0644 "${SCRIPT_DIR}/ce-ai-openclaw/prompts/openclaw-ce-net-system.md" "${STAGE}/etc/ce-os/openclaw-ce-net-system.md"
 
 # 2b. Install canonical skills (forbidding raw-IP ce://web/ links + Kindly vs Leif identity)
 if [ -d "${SCRIPT_DIR}/skills" ]; then
@@ -151,6 +155,10 @@ if [ -d "${SCRIPT_DIR}/cells" ]; then
   cp -a "${SCRIPT_DIR}/cells/." "${STAGE}/opt/ce-os/cells/"
 fi
 for fleet_cell in \
+  ai.openclaw.tab \
+  ui.launchpad.store \
+  registry.oss-apps \
+  ui.corner.island \
   device.self-reproduce \
   device.setup.universal \
   device.limits.guard \
@@ -182,23 +190,43 @@ if [ -f "${SCRIPT_DIR}/zero-touch/ce-bt-proxy.sh" ]; then
   mkdir -p "${STAGE}/etc/profile.d"
   install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bt-proxy.sh" "${STAGE}/etc/profile.d/ce-bt-proxy.sh"
 fi
-mkdir -p "${STAGE}/etc/opt/chrome/policies/managed" "${STAGE}/etc/chromium/policies/managed"
+if [ -f "${SCRIPT_DIR}/zero-touch/ce-device-heartbeat.sh" ]; then
+  install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-device-heartbeat.sh" "${STAGE}/usr/local/bin/ce-device-heartbeat"
+fi
+if [ -f "${SCRIPT_DIR}/zero-touch/ce-publish-cloud.sh" ]; then
+  install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-publish-cloud.sh" "${STAGE}/usr/local/bin/ce-publish-cloud"
+fi
+mkdir -p "${STAGE}/etc/opt/chrome/policies/managed" "${STAGE}/etc/chromium/policies/managed" "${STAGE}/etc/firefox/policies" "${STAGE}/usr/lib/firefox-esr/distribution"
 cat > "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
 {
   "ProxyMode": "pac_script",
-  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function%20FindProxyForURL(url%2Chost)%7Bif(isPlainHostName(host)%7C%7CshExpMatch(host%2C'127.*')%7C%7CshExpMatch(host%2C'192.168.*')%7C%7CshExpMatch(host%2C'10.*'))return%20'DIRECT'%3Breturn%20'DIRECT%3B%20PROXY%20127.0.0.1%3A8118'%3B%7D"
+  "ProxyPacUrl": "http://127.0.0.1:8118/proxy.pac"
 }
 EOF
 cp -f "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
+cat > "${STAGE}/etc/firefox/policies/policies.json" <<'EOF'
+{
+  "policies": {
+    "Proxy": {
+      "Mode": "autoConfig",
+      "AutoConfigURL": "http://127.0.0.1:8118/proxy.pac",
+      "UseProxyForDNS": true
+    }
+  }
+}
+EOF
+cp -f "${STAGE}/etc/firefox/policies/policies.json" "${STAGE}/usr/lib/firefox-esr/distribution/policies.json"
 
 # 2d. Install optional prebuilt native binaries
-for opt_bin in ce-resolve ce-agent ce-ops ce-chat ce-market-app ce-corner-island ce-mail-server ce-jobs ce-jobs-app ce-fulfill ce-bt-tether ce-bt-mesh ce-openrouter-bridge; do
+for opt_bin in ce-resolve ce-agent ce-ops ce-chat ce-market-app ce-corner-island ce-ai-openclaw ce-launchpad ce-mail-server ce-jobs ce-jobs-app ce-fulfill ce-bt-tether ce-bt-mesh ce-openrouter-bridge; do
   if [ -x "${BIN_DIR}/${opt_bin}" ]; then
     install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
   fi
 done
 # Install systemd units for optional cells (guarded with ConditionPathExists to prevent 203/EXEC crash-loops!)
 for cell_unit in \
+  "${SCRIPT_DIR}/zero-touch/ce-usb-bg-install.service" \
+  "${SCRIPT_DIR}/zero-touch/ce-device-heartbeat.service" \
   "${SCRIPT_DIR}/mail-server/ce-mail-server.service" \
   "${SCRIPT_DIR}/jobs-local/ce-jobs.service" \
   "${SCRIPT_DIR}/superapp-fulfill/ce-fulfill.service" \
@@ -214,10 +242,15 @@ for cell_unit in \
     ln -sfn "/etc/systemd/system/${unit_name}" "${STAGE}/etc/systemd/system/multi-user.target.wants/${unit_name}"
   fi
 done
-if [ -f "${SCRIPT_DIR}/ota/ce-self-reproduce.timer" ]; then
-  install -m 0644 "${SCRIPT_DIR}/ota/ce-self-reproduce.timer" "${STAGE}/etc/systemd/system/ce-self-reproduce.timer"
-  ln -sfn /etc/systemd/system/ce-self-reproduce.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-self-reproduce.timer"
-fi
+for cell_timer in \
+  "${SCRIPT_DIR}/ota/ce-self-reproduce.timer" \
+  "${SCRIPT_DIR}/zero-touch/ce-device-heartbeat.timer"; do
+  if [ -f "$cell_timer" ]; then
+    tname="$(basename "$cell_timer")"
+    install -m 0644 "$cell_timer" "${STAGE}/etc/systemd/system/${tname}"
+    ln -sfn "/etc/systemd/system/${tname}" "${STAGE}/etc/systemd/system/timers.target.wants/${tname}"
+  fi
+done
 if [ -x "${STAGE}/usr/local/bin/ce-resolve" ]; then
   mkdir -p "${STAGE}/opt/ce-os/cells/net.uri.resolve"
   ln -sfn /usr/local/bin/ce-resolve "${STAGE}/opt/ce-os/cells/net.uri.resolve/run"
@@ -366,6 +399,10 @@ if [ -x "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" ] || [ -f "${SC
   "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" --root "$STAGE"
 fi
 
+# Also mirror preinstall-profile.json into /etc/ce-os/ for quick lookup
+[ -f "${REPO_ROOT}/cells/registry.oss-apps/preinstall-profile.json" ] && \
+  install -m 0644 "${REPO_ROOT}/cells/registry.oss-apps/preinstall-profile.json" "${STAGE}/etc/ce-os/preinstall-profile.json"
+
 # 4d. Install ce-bt-open, Corner Island cell manifest, Qwen4 WIN/LOSE test runner, and ConditionPathExists-guarded units for bridge & bt-mesh
 mkdir -p "${STAGE}/usr/local/share/ce-os/tests" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell"
 [ -f "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" ] && install -m 0644 "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell/dna.json"
@@ -461,7 +498,7 @@ cat > "${STAGE}/etc/systemd/system/ce-zram-swap.service" <<'EOF'
 Description=ce-net 50% RAM zstd zRAM swap for 4 GB laptops [neon]
 DefaultDependencies=no
 After=local-fs.target
-Before=swap.target multi-user.target
+Before=multi-user.target
 
 [Service]
 Type=oneshot
@@ -1067,6 +1104,20 @@ mkdir -p "$OTA_DESKTOP_DIR"
 OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
 OTA_EXTRA=()
 for opt_path in \
+  "win11-unified" \
+  "ce-corner-island" \
+  "ce-ai-openclaw/prompts/openclaw-ce-net-system.md" \
+  "ce-ai-openclaw/.cell/dna.json" \
+  "ce-launchpad/.cell/dna.json" \
+  "zero-touch/ce-usb-bg-install.sh" \
+  "zero-touch/ce-usb-bg-install.service" \
+  "zero-touch/ce-device-heartbeat.sh" \
+  "zero-touch/ce-device-heartbeat.service" \
+  "zero-touch/ce-device-heartbeat.timer" \
+  "zero-touch/ce-publish-cloud.sh" \
+  "zero-touch/ce-bt-proxy.sh" \
+  "zero-touch/pi-system-prompt.md" \
+  "bt-tether/ce-bt-tether.service" \
   "cosmic-desktop" \
   "opencode" \
   "bt-mesh/mac-ce-bt-open.py" \
@@ -1076,7 +1127,13 @@ for opt_path in \
   "out/ota-channel/release-signer.pub"; do
   [ -e "${SCRIPT_DIR}/${opt_path}" ] && OTA_EXTRA+=("$opt_path")
 done
-[ -x "${BIN_DIR}/ce-ota" ] && OTA_EXTRA+=(bin/linux-x86_64/ce-ota)
+for ota_bin in ce-ota ce-bt-tether ce-bt-mesh ce-resolve; do
+  [ -x "${BIN_DIR}/${ota_bin}" ] && OTA_EXTRA+=("bin/linux-x86_64/${ota_bin}")
+done
+OTA_REPO_EXTRA=()
+for rcell in cells/registry.oss-apps cells/ai.openclaw.tab cells/ui.launchpad.store; do
+  [ -e "${REPO_ROOT}/${rcell}" ] && OTA_REPO_EXTRA+=("$rcell")
+done
 tar -C "${SCRIPT_DIR}" \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
@@ -1107,7 +1164,8 @@ tar -C "${SCRIPT_DIR}" \
   ota/ce-ota-cache.service \
   ota/ce-ota-watchdog.service \
   ota/ce-observatory-ota-sync.service \
-  "${OTA_EXTRA[@]}"
+  "${OTA_EXTRA[@]}" \
+  ${OTA_REPO_EXTRA[@]:+-C "${REPO_ROOT}" "${OTA_REPO_EXTRA[@]}"}
 OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
 OTA_DESKTOP_BYTES="$(wc -c < "$OTA_DESKTOP_TAR" | tr -d ' ')"
 printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
@@ -1169,9 +1227,16 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "/usr/local/bin/ce-comms",
     "/usr/local/bin/cell-registry",
     "/usr/local/bin/ce-datacenter-cell",
-    "/usr/local/bin/ce-thermald"
+    "/usr/local/bin/ce-thermald",
+    "/usr/local/bin/ce-bt-mesh",
+    "/usr/local/bin/ce-openrouter-bridge",
+    "/usr/local/bin/ce-resolve"
   ],
   "fleet_crates": [
+    "ce-ai-openclaw",
+    "ce-launchpad",
+    "ce-chat",
+    "ce-corner-island",
     "cosmic-desktop",
     "iced-apps",
     "bt-mesh",
@@ -1184,6 +1249,10 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "opencode"
   ],
   "self_reproducing_cells": [
+    "ai.openclaw.tab@1",
+    "ui.launchpad.store@1",
+    "registry.oss-apps@1",
+    "ui.corner.island@1",
     "device.self-reproduce",
     "device.setup.universal",
     "device.limits.guard",

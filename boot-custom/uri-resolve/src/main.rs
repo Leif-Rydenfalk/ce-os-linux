@@ -75,26 +75,46 @@ fn extract_host(authority: &str) -> &str {
     }
 }
 
-/// Returns true if `host` is a raw IP literal, `localhost`, `.local` numeric, or loopback address.
+/// Returns true if `host` is a raw IP literal, `localhost`, `.local`, single-label LAN host, or loopback address.
 fn is_raw_ip_or_local_host(host: &str) -> bool {
     let h = host.trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
     if h.is_empty() {
         return false;
     }
-    if h == "localhost" || h.ends_with(".localhost") || h == "0.0.0.0" {
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h == "0.0.0.0" {
         return true;
     }
     if h.parse::<IpAddr>().is_ok() {
         return true;
     }
+    // Single-label bare hostname (e.g. `defab-laptop`) cannot have a public trusted TLS cert
+    if !h.contains('.') {
+        return true;
+    }
     false
 }
 
+/// Returns true if `authority` specifies an explicit non-443 port (e.g. `:19714`, `:8080`).
+/// Blindly prepending `https://` onto a plain-HTTP ephemeral port causes `Error performing TLS handshake`.
+fn has_non_tls_port(authority: &str) -> bool {
+    let auth = authority.rsplit('@').next().unwrap_or(authority);
+    let port_str = if auth.starts_with('[') {
+        auth.rsplit_once("]:").map(|(_, p)| p)
+    } else {
+        auth.rsplit_once(':').map(|(_, p)| p)
+    };
+    match port_str.and_then(|p| p.parse::<u16>().ok()) {
+        Some(port) => port != 443,
+        None => false,
+    }
+}
+
 /// Inspects a URI and returns `Some((authority, path_with_leading_slash_or_empty))` if it is a
-/// forbidden raw-IP `ce://web/<ip>[:<port>]/...` (or `http://<ip>:<port>/...`) link.
+/// forbidden raw-IP / raw-port `ce://web/<ip-or-host>[:<port>]/...` (or `http://<ip>:<port>/...`) link.
 fn parse_raw_ip_web_uri(uri: &str) -> Option<(String, String, Option<String>)> {
     let norm = normalize_uri(uri);
     let (base, q) = split_query(&norm);
+    let is_ce_web = base.starts_with("ce://web/");
     let rest = base
         .strip_prefix("ce://web/")
         .or_else(|| base.strip_prefix("http://"))
@@ -108,7 +128,7 @@ fn parse_raw_ip_web_uri(uri: &str) -> Option<(String, String, Option<String>)> {
         None => (rest, String::new()),
     };
     let host = extract_host(auth);
-    if is_raw_ip_or_local_host(host) {
+    if is_raw_ip_or_local_host(host) || (is_ce_web && has_non_tls_port(auth)) {
         Some((auth.to_string(), path, q.map(String::from)))
     } else {
         None
@@ -266,7 +286,7 @@ fn canonicalize_uri_with_entries(raw_uri: &str, entries: &[Entry]) -> Result<Str
                 return Ok(mapped);
             }
             return Err(format!(
-                "REFUSED broken raw-IP URI '{norm}': never emit ce://web/<ip>:<port>/. Deploy with `ce-deploy <dir> --name <slug>` and link `ce://site/<slug>` (or register a `.cell/` capability)."
+                "REFUSED broken raw-IP/raw-port URI '{norm}': never emit ce://web/<ip-or-host>:<port>/ (causes TLS handshake errors). Deploy with `ce-deploy <dir> --name <slug>` for `https://<slug>.ce-net.com/` and `ce://site/<slug>`."
             ));
         }
         return Ok(norm);
@@ -432,6 +452,18 @@ fn resolve_uri_with_entries(raw_uri: &str, entries: &[Entry], allow_remote: bool
         }
     }
 
+    // 3b. Well-known `ce://devices` / `ce://cap/devices` -> local ce.devices cell or live HTTPS fleet directory
+    if head == "devices" || (head == "cap" && path_part == Some("devices")) {
+        if let Some(dev_ep) = sorted
+            .iter()
+            .find(|e| e.cap == "ce.devices" || e.ce_uri == "ce://devices" || e.ce_uri == "ce://cap/devices")
+            .and_then(best_ep)
+        {
+            return Ok(attach_query(dev_ep, query));
+        }
+        return Ok(attach_query("https://coms.ce-net.com/v1/devices/ui", query));
+    }
+
     // 4. Well-known views hosted by `ui.market`
     let view_q = match head {
         "ops" => Some("view=ops"),
@@ -455,6 +487,35 @@ fn resolve_uri_with_entries(raw_uri: &str, entries: &[Entry], allow_remote: bool
     if allow_remote {
         if let Some(peer_ep) = resolve_from_peers(&canonical) {
             return Ok(peer_ep);
+        }
+
+        // Fallback for `ce://site/<slug>[/<tail>]` -> live Cloudflare wildcard https://<slug>.ce-net.com/
+        if head == "site" {
+            if let Some(after) = path_part {
+                let (slug, tail) = match after.split_once('/') {
+                    Some((s, t)) => (s, Some(t)),
+                    None => (after, None),
+                };
+                let valid_slug = (3..=40).contains(&slug.len())
+                    && slug.as_bytes()[0].is_ascii_lowercase()
+                    && !slug.ends_with('-')
+                    && !slug.contains("--")
+                    && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if valid_slug {
+                    let pub_url = match tail {
+                        Some(t) if !t.is_empty() => format!("https://{slug}.ce-net.com/{t}"),
+                        _ => format!("https://{slug}.ce-net.com/"),
+                    };
+                    if let Ok(out) = Command::new("curl")
+                        .args(["-fsSI", "--max-time", "3", &pub_url])
+                        .output()
+                    {
+                        if out.status.success() {
+                            return Ok(attach_query(&pub_url, query));
+                        }
+                    }
+                }
+            }
         }
 
         if let Ok(out) = Command::new("timeout")
@@ -595,11 +656,26 @@ mod tests {
     fn rejects_unregistered_raw_ip_ce_web_links() {
         let entries = sample_entries();
         let err = canonicalize_uri_with_entries("ce://web/192.168.88.55:9999/", &entries).unwrap_err();
-        assert!(err.contains("REFUSED broken raw-IP URI"));
+        assert!(err.contains("REFUSED broken raw-IP/raw-port URI"));
         let err2 = canonicalize_uri_with_entries("ce://web/127.0.0.1:8080/foo", &entries).unwrap_err();
-        assert!(err2.contains("REFUSED broken raw-IP URI"));
+        assert!(err2.contains("REFUSED broken raw-IP/raw-port URI"));
         let err3 = canonicalize_uri_with_entries("ce://web/localhost:3000/", &entries).unwrap_err();
-        assert!(err3.contains("REFUSED broken raw-IP URI"));
+        assert!(err3.contains("REFUSED broken raw-IP/raw-port URI"));
+        let err4 = canonicalize_uri_with_entries("ce://web/defab-55448d6258f3:19714/", &entries).unwrap_err();
+        assert!(err4.contains("REFUSED broken raw-IP/raw-port URI"));
+        let err5 = canonicalize_uri_with_entries("ce://web/my-laptop.local:19714/app", &entries).unwrap_err();
+        assert!(err5.contains("REFUSED broken raw-IP/raw-port URI"));
+        let err6 = canonicalize_uri_with_entries("ce://web/example.com:19714/", &entries).unwrap_err();
+        assert!(err6.contains("REFUSED broken raw-IP/raw-port URI"));
+    }
+
+    #[test]
+    fn resolves_ce_devices_uri() {
+        let entries = sample_entries();
+        assert_eq!(
+            resolve_uri_with_entries("ce://devices", &entries, false).unwrap(),
+            "https://coms.ce-net.com/v1/devices/ui"
+        );
     }
 
     #[test]

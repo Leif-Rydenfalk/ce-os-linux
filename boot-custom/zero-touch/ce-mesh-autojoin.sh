@@ -195,5 +195,10 @@ if command -v curl >/dev/null 2>&1 && [ -n "$CONTROLLER_URL" ]; then
     "${CONTROLLER_URL%/}/api/v1/mesh/announce" >/dev/null 2>&1 || true
 fi
 
+# Register & report live multi-transport telemetry into ce://devices immediately on boot
+if [ -x /usr/local/bin/ce-device-heartbeat ]; then
+  /usr/local/bin/ce-device-heartbeat >/dev/null 2>&1 || true
+fi
+
 log "Mesh auto-join complete (${BOOT_MODE}, ip=${LOCAL_IP}, transport=${MESH_TRANSPORT}). Emergent capabilities announced."
 exit 0

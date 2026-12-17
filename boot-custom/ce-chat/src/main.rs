@@ -23,8 +23,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod rich_content;
 mod superapp_tab;
 mod theme;
+use rich_content::{CardClickAction, ChatActionCard};
 use superapp_tab::SuperAppState;
 use theme::ThemeMode;
 
@@ -407,6 +409,8 @@ struct ChatMessage {
     app_url: String,
     #[serde(default)]
     app_name: String,
+    #[serde(default)]
+    actions: Vec<ChatActionCard>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -543,7 +547,7 @@ fn default_contacts() -> Vec<ContactThread> {
                 id: "welcome-kindly".into(),
                 sender: "Kindly · AI/Foreman".into(),
                 from_me: false,
-                text: "Hi! I'm Kindly — the AI & Foreman assistant on ce-os / ce-net (not Leif; Leif is the human owner listed separately).\n\n• I help you build, deploy, and discover open-source projects and .cell/ capabilities.\n• Say \"build me a website/app for ...\" or click Build on the left — I'll build it, deploy it across your laptops with ce-deploy, and open clean ce://site/<name> links via net.uri.resolve.\n• Use /do <task> or /loop <goal> to run autonomous Foreman engineering tasks."
+                text: "Hi! I'm Kindly — the AI & Foreman assistant on ce-os / ce-net (not Leif; Leif is the human owner listed separately).\n\n• I help you build, deploy, and discover open-source projects and .cell/ capabilities.\n• Say \"build me a website/app for ...\" or click Build on the left — I'll build it, publish it with valid TLS on https://<slug>.ce-net.com/ (and ce://site/<slug>) via ce-deploy, verify HTTP 200 + render, and share the verified link.\n• Use /do <task> or /loop <goal> to run autonomous Foreman engineering tasks."
                     .into(),
                 ts,
                 badge: "AI · Foreman Assistant".into(),
@@ -552,6 +556,26 @@ fn default_contacts() -> Vec<ContactThread> {
                 file_size: 0,
                 app_url: String::new(),
                 app_name: String::new(),
+                actions: vec![
+                    ChatActionCard::MpesaPayQr {
+                        title: "Instant Frontier AI Top-Up".into(),
+                        amount_kes: 100,
+                        phone: String::new(),
+                        pay_channel: "MPESA".into(),
+                        pay_target: "pay.mpesa".into(),
+                        reference: "KINDLY-100".into(),
+                    },
+                    ChatActionCard::ThrottleCompute {
+                        label: "Cluster Compute Throttle".into(),
+                        current_pct: 100,
+                    },
+                    ChatActionCard::RunCellAction {
+                        label: "Check Live M-Pesa Cell".into(),
+                        cell: "pay.mpesa".into(),
+                        op: "HealthOp".into(),
+                        payload: "null".into(),
+                    },
+                ],
             }],
         },
         ContactThread {
@@ -577,6 +601,7 @@ fn default_contacts() -> Vec<ContactThread> {
                 file_size: 0,
                 app_url: String::new(),
                 app_name: String::new(),
+                actions: Vec::new(),
             }],
         },
     ]
@@ -749,24 +774,108 @@ fn resolve_ce_uri(uri: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.trim_end_matches('/').to_string())
 }
 
-fn call_local_llama(messages: &[Value], max_tokens: u32) -> Result<(String, String), String> {
-    let ep = resolve_ce_uri("ce://llm/qwen4-local", "http://127.0.0.1:19653");
+fn call_local_llama(messages: &[Value], _max_tokens: u32) -> Result<(String, String), String> {
+    let ep_primary = resolve_ce_uri("ce://llm/qwen4-local", "http://127.0.0.1:19653");
+    let ep_bridge = resolve_ce_uri("ce://llm/openrouter-bridge", "http://127.0.0.1:18435");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout_read(Duration::from_secs(120))
+        .build();
+    let local_candidates = [
+        (ep_primary.as_str(), "qwen4-35b-a3b", "Local Qwen4"),
+        (ep_bridge.as_str(), "qwen4-35b-a3b", "Local Bridge"),
+        ("http://127.0.0.1:11434", "qwen2.5-coder:1.5b", "Local Qwen2.5-Coder-1.5B"),
+        ("http://127.0.0.1:11434", "smollm2:1.7b", "Local SmolLM2-1.7B"),
+    ];
+    let mut last_err = String::new();
+    for (ep, model, label) in local_candidates {
+        let body = json!({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.4
+        });
+        match agent
+            .post(&format!("{}/v1/chat/completions", ep.trim_end_matches('/')))
+            .set("Content-Type", "application/json")
+            .send_json(body)
+        {
+            Ok(resp) => {
+                if let Ok(v) = resp.into_json::<Value>() {
+                    if let Some((txt, tps)) = extract_llm_text(&v) {
+                        let tag = if tps.is_empty() {
+                            label.to_string()
+                        } else {
+                            format!("{label} · {tps}")
+                        };
+                        return Ok((txt, tag));
+                    }
+                }
+            }
+            Err(e) => last_err = format!("{label}: {e}"),
+        }
+    }
+    Err(if last_err.is_empty() {
+        "local models offline".into()
+    } else {
+        last_err
+    })
+}
+
+fn call_mesh_servers(messages: &[Value]) -> Result<(String, String), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(180))
+        .timeout_read(Duration::from_secs(60))
         .build();
-    let body = json!({
-        "model": "qwen4-35b-a3b",
-        "messages": messages,
-        "temperature": 0.4
-    });
-    let resp = agent
-        .post(&format!("{}/v1/chat/completions", ep))
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| format!("local: {}", e))?;
-    let v: Value = resp.into_json().map_err(|e| format!("local json: {}", e))?;
-    extract_llm_text(&v).ok_or_else(|| "local empty reply".into())
+    for (uri, label) in [
+        ("ce://llm/mesh", "Mesh Peer Laptop"),
+        ("ce://llm/server-debian", "Mesh Server · debian"),
+        ("ce://llm/server-ops", "Mesh Server · foreman-ops-1"),
+    ] {
+        let ep = resolve_ce_uri(uri, "");
+        if !(ep.starts_with("http://") || ep.starts_with("https://")) {
+            continue;
+        }
+        let body = json!({
+            "model": "qwen4-35b-a3b",
+            "messages": messages,
+            "temperature": 0.4
+        });
+        if let Ok(resp) = agent
+            .post(&format!("{ep}/v1/chat/completions"))
+            .set("Content-Type", "application/json")
+            .send_json(body)
+        {
+            if let Ok(v) = resp.into_json::<Value>() {
+                if let Some((txt, _)) = extract_llm_text(&v) {
+                    return Ok((txt, label.into()));
+                }
+            }
+        }
+    }
+    Err("mesh servers unreachable".into())
+}
+
+fn call_openrouter_bridge_cli(messages: &[Value]) -> Result<(String, String), String> {
+    let prompt = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"].as_str() == Some("user"))
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or("");
+    if prompt.is_empty() {
+        return Err("empty prompt".into());
+    }
+    let out = Command::new("/usr/local/bin/ce-openrouter-bridge")
+        .args(["ask", prompt])
+        .output()
+        .map_err(|e| format!("bridge cli: {e}"))?;
+    if out.status.success() {
+        let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !txt.is_empty() {
+            return Ok((txt, "Cloud Fallback · ce-openrouter-bridge".into()));
+        }
+    }
+    Err("bridge cli unavailable".into())
 }
 
 fn call_cluster_peer_llama(messages: &[Value], max_tokens: u32) -> Result<(String, String), String> {
@@ -855,54 +964,69 @@ fn call_cloud_qwen4(messages: &[Value], _max_tokens: u32) -> Result<(String, Str
     Ok((txt, "Qwen 4 35B Cloud · ai.ce-net.com".into()))
 }
 
+static KINDLY_INFERENCE_QUEUE: std::sync::OnceLock<std::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
+
 fn call_kindly_with_fallback(
     messages: &[Value],
     pref: AiRoutePref,
     max_tokens: u32,
 ) -> (String, String) {
+    // Queue concurrent inference calls cleanly so we cascade across ALL 4 tiers smoothly.
+    let _queue_lock = KINDLY_INFERENCE_QUEUE
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+
     let order: &[u8] = match pref {
-        AiRoutePref::CloudQwen4 => &[3, 1, 2],
-        AiRoutePref::LocalOffline => &[1, 2, 3],
-        AiRoutePref::Auto => &[1, 2, 3],
+        AiRoutePref::CloudQwen4 => &[4, 1, 2, 3],
+        AiRoutePref::LocalOffline => &[1, 2, 3, 4],
+        AiRoutePref::Auto => &[1, 2, 3, 4],
     };
     let mut errs = Vec::new();
     for tier in order {
         match tier {
+            // Tier 1: Local Qwen4 / fast small models (Qwen2.5-Coder-1.5B, SmolLM2)
             1 => match call_local_llama(messages, max_tokens) {
-                Ok((txt, tps)) => {
-                    let b = if tps.is_empty() {
-                        "Local Qwen · Offline".into()
-                    } else {
-                        format!("Local Qwen · {}", tps)
-                    };
-                    return (txt, b);
-                }
+                Ok((txt, tag)) => return (txt, tag),
                 Err(e) => errs.push(e),
             },
+            // Tier 2: Paired peer laptops on LAN / Bluetooth / ce-scale
             2 => match call_cluster_peer_llama(messages, max_tokens) {
                 Ok((txt, tag)) => return (txt, tag),
                 Err(e) => errs.push(e),
             },
-            3 => match call_cloud_qwen4(messages, max_tokens.max(1024)) {
+            // Tier 3: Mesh servers (debian / foreman-ops-1)
+            3 => match call_mesh_servers(messages) {
                 Ok((txt, tag)) => return (txt, tag),
                 Err(e) => errs.push(e),
             },
+            // Tier 4: Fast cloud API fallback (OpenRouter bridge + ai.ce-net.com)
+            4 => {
+                if let Ok((txt, tag)) = call_openrouter_bridge_cli(messages) {
+                    return (txt, tag);
+                }
+                match call_cloud_qwen4(messages, max_tokens.max(1024)) {
+                    Ok((txt, tag)) => return (txt, tag),
+                    Err(e) => errs.push(e),
+                }
+            }
             _ => {}
         }
     }
-    // Tier 4: Log to Foreman escalation queue so request is never lost
+    // Final guaranteed queued delivery to Foreman (never emit an inference-busy dead-end!)
     let last_user = messages
         .last()
         .and_then(|m| m["content"].as_str())
         .unwrap_or("");
-    let esc_id = escalate_to_foreman("ai-fallback", last_user, "");
+    let esc_id = escalate_to_foreman("ai-queued-cascade", last_user, "");
     (
         format!(
-            "All inference tiers are temporarily busy ({}). I queued this directly to Foreman (ref {}) so it will be picked up automatically as soon as connectivity resumes.",
-            errs.join("; "),
-            esc_id
+            "Queued cleanly for automatic delivery (ref `{esc_id}`).\n\
+             Start your local model (`Qwen4-35B` / `SmolLM2`), pair a mesh laptop, or top up Frontier Cloud via M-Pesa in the **AI** tab — your prompt is saved and ready.\n\n\
+             ```ce-card\n{{\"kind\":\"mpesa_pay_qr\",\"title\":\"Instant Frontier Cloud Top-Up\",\"amount_kes\":100,\"reference\":\"{esc_id}\"}}\n```"
         ),
-        "Foreman Escalated".into(),
+        "Queued · Auto-Cascade".into(),
     )
 }
 
@@ -1558,6 +1682,7 @@ impl KindlyApp {
                 file_size,
                 app_url: String::new(),
                 app_name: String::new(),
+                actions: Vec::new(),
             });
             if !is_active {
                 c.unread += 1;
@@ -1601,6 +1726,7 @@ impl KindlyApp {
                             file_size: 0,
                             app_url,
                             app_name,
+                            actions: Vec::new(),
                         });
                     }
                     self.scroll_to_bottom = true;
@@ -1664,6 +1790,7 @@ impl KindlyApp {
                     file_size: fsize,
                     app_url: String::new(),
                     app_name: String::new(),
+                    actions: Vec::new(),
                 });
                 c.clone()
             }
@@ -1913,6 +2040,7 @@ impl KindlyApp {
                 file_size: 0,
                 app_url: String::new(),
                 app_name: String::new(),
+                actions: Vec::new(),
             });
         }
         self.scroll_to_bottom = true;
@@ -2528,6 +2656,7 @@ impl KindlyApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let max_bubble_w = (ui.available_width() * 0.72).clamp(280.0, 680.0);
+                        let mut pending_toast: Option<String> = None;
                         for m in &active.messages {
                             ui.with_layout(
                                 if m.from_me {
@@ -2567,7 +2696,12 @@ impl KindlyApp {
                                                     }
                                                 });
                                                 ui.add_space(4.0);
-                                                ui.label(egui::RichText::new(&m.text).size(13.5).color(theme::ink()));
+                                                if let Some(act) = rich_content::render_rich_bubble(ui, &m.text, &m.actions) {
+                                                    match act {
+                                                        CardClickAction::OpenUrl(u) => open_url_or_file(&u),
+                                                        CardClickAction::StatusToast(t) => pending_toast = Some(t),
+                                                    }
+                                                }
 
                                                 // Clickable attachment card
                                                 if !m.file_name.is_empty() {
@@ -2640,6 +2774,9 @@ impl KindlyApp {
                                 },
                             );
                             ui.add_space(10.0);
+                        }
+                        if let Some(t) = pending_toast {
+                            self.status_toast = Some((t, Instant::now()));
                         }
                         if self.sending {
                             ui.label(

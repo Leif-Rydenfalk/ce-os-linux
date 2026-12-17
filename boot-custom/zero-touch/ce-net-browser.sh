@@ -54,10 +54,20 @@ for pfx in ("http://", "https://"):
         rest = rest[len(pfx):]
 auth, path = (rest.split("/", 1) + [""])[:2]
 host_port = auth.rsplit("@", 1)[-1]
-host = host_port[1:host_port.index("]")] if host_port.startswith("[") and "]" in host_port else host_port.split(":", 1)[0]
+if host_port.startswith("[") and "]" in host_port:
+    host = host_port[1:host_port.index("]")]
+    port_part = host_port[host_port.index("]") + 1:].lstrip(":")
+else:
+    host, _, port_part = host_port.partition(":")
 host_lo = host.strip().lower()
 
-is_raw_ip = host_lo in ("localhost", "0.0.0.0") or host_lo.endswith(".localhost")
+is_raw_ip = (
+    host_lo in ("localhost", "0.0.0.0")
+    or host_lo.endswith(".localhost")
+    or host_lo.endswith(".local")
+    or "." not in host_lo
+    or (port_part.isdigit() and int(port_part) != 443)
+)
 if not is_raw_ip:
     try:
         ipaddress.ip_address(host_lo)
@@ -188,6 +198,8 @@ default_view_q = ""
 if head == "site" and slug:
     aliases.add(f"site.{slug}")
     aliases.add(f"ce://site/{slug}")
+elif head == "devices" or (head == "cap" and slug == "devices"):
+    aliases.update({"ce.devices", "ce://devices", "ce://cap/devices"})
 elif head == "comms":
     aliases.update({"ce.comms", "ce://comms/hub", "comms.hub"})
 elif head == "ops":
@@ -235,7 +247,8 @@ for path in sorted(glob.glob(os.path.join(reg_dir, "*.json"))):
         or any(c.rstrip("/") in aliases for c in caps if isinstance(c, str))
     )
     if matched:
-        for cand in (ep, lan_ep, door_ep):
+        pub_ep = normalize_ep(d.get("public_url"))
+        for cand in (pub_ep, ep, lan_ep, door_ep):
             if cand and cand.startswith(("http://", "https://")) and cand not in candidates:
                 candidates.append(cand)
 
@@ -261,9 +274,19 @@ for cand in candidates:
 if head in ("ops", "home", "market", "qwen4", "games") and market_ep and is_live(market_ep + "/"):
     print(attach_query(market_ep + "/", effective_q))
     sys.exit(0)
+if head == "devices" or (head == "cap" and slug == "devices"):
+    print(attach_query("https://coms.ce-net.com/v1/devices/ui", effective_q))
+    sys.exit(0)
+if head == "site" and slug:
+    import re as _re
+    if _re.fullmatch(r"[a-z][a-z0-9-]{2,39}", slug) and "--" not in slug and not slug.endswith("-"):
+        pub_url = f"https://{slug}.ce-net.com/" + (tail if tail else "")
+        if is_live(pub_url):
+            print(attach_query(pub_url, effective_q))
+            sys.exit(0)
 if head == "comms":
     # Fall back to global ce.comms hub if local daemon is down
-    print("https://comms.ce-net.com/")
+    print("https://coms.ce-net.com/")
     sys.exit(0)
 
 sys.exit(1)
@@ -356,13 +379,13 @@ elif [ -r /run/ce-os/hidpi-scale.env ]; then
 fi
 SCALE_ARGS=()
 [ -n "${CE_CHROME_SCALE_FLAG:-}" ] && SCALE_ARGS+=("${CE_CHROME_SCALE_FLAG}")
-PAC_DATA_URL="data:application/x-ns-proxy-autoconfig,function%20FindProxyForURL(url%2Chost)%7Bif(isPlainHostName(host)%7C%7CshExpMatch(host%2C'127.*')%7C%7CshExpMatch(host%2C'192.168.*')%7C%7CshExpMatch(host%2C'10.*'))return%20'DIRECT'%3Breturn%20'DIRECT%3B%20PROXY%20127.0.0.1%3A8118'%3B%7D"
+PAC_URL="http://127.0.0.1:8118/proxy.pac"
 
 for bin in google-chrome-stable google-chrome chromium chromium-browser brave-browser firefox-esr firefox epiphany; do
   if command -v "$bin" >/dev/null 2>&1; then
     case "$bin" in
       google-chrome-stable|google-chrome|chromium|chromium-browser|brave-browser)
-        exec "$bin" --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --ozone-platform-hint=auto --proxy-pac-url="$PAC_DATA_URL" --no-first-run "${SCALE_ARGS[@]}" --app="$URL"
+        exec "$bin" --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --ozone-platform-hint=auto --proxy-pac-url="$PAC_URL" --no-first-run "${SCALE_ARGS[@]}" --app="$URL"
         ;;
       firefox|firefox-esr)
         MOZ_ENABLE_WAYLAND=1 exec "$bin" "$URL"

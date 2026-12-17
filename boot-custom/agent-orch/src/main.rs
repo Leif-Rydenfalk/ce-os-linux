@@ -150,7 +150,7 @@ fn live_ce_env_prompt() -> String {
          You have full read, write, edit, bash, and ce:// protocol tools. Always complete the ENTIRE task cleanly without truncating files or responses.\n\
          Core ce-net rules:\n\
          1. Always address services via clean ce:// URIs (`ce-resolve <ce://uri>`, `ce-resolve list`), NEVER hardcode ports.\n\
-         2. NEVER emit, save, or open broken `ce://web/<raw-ip>:<port>/` links (e.g., `ce://web/192.168.x.x:8080/` or `ce://web/127.0.0.1:8000/`). ALWAYS host websites/apps with `ce-deploy <dir> --name <slug>` and link/open `ce://site/<slug>` via `net.uri.resolve` (`ce-resolve` / `ce-browser`).\n\
+         2. NEVER emit, host, save, or open raw-IP or raw-port links (`http://<ip>:<port>`, `ce://web/<ip>:<port>/` — causes TLS handshake errors). ALWAYS host websites/apps with `ce-deploy <dir> --name <slug>` to **`https://<slug>.ce-net.com/`** (valid Cloudflare TLS) AND **`ce://site/<slug>`**, and ALWAYS verify `curl -fsSL https://<slug>.ce-net.com/` returns HTTP 200 + valid rendered HTML before declaring a site done.\n\
          3. Build `.cell/`-native services (`.cell/dna.json`, ephemeral `:0` bind, announce to `/run/ce-os/cell-registry/<cap>.cell.json`).\n\
          4. Identity rule: Kindly is the AI & Foreman assistant helping users build and discover open-source projects; Leif is the human owner & founder. NEVER impersonate Leif.\n\
          5. Sync models/cells/skills over LAN via `ce-peer-sync discover|pull` (`ce://sync/peer`) instead of re-downloading from the internet.\n\
