@@ -715,6 +715,9 @@ install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.service" "${STAGE}/etc
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.timer" "${STAGE}/etc/systemd/system/ce-crash-report.timer"
 ln -sfn /etc/systemd/system/ce-crash-report.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-crash-report.timer"
 
+# Keep the logs of a crash; reboot after a panic or a freeze
+bash "${SCRIPT_DIR}/zero-touch/ce-crash-recovery-install.sh" "${STAGE}"
+
 # Remote OTA units (remote pull + timer + 120s watchdog + LAN release-cache + Observatory desktop OTA sync)
 install -m 0755 "${SCRIPT_DIR}/ota/ce-ota-sync.sh" "${STAGE}/usr/local/bin/ce-ota-sync"
 install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.service" "${STAGE}/etc/systemd/system/ce-ota.service"
