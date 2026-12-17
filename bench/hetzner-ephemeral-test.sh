@@ -131,7 +131,7 @@ INST_S=$(grep -oE 'elapsed_sec=[0-9]+' "$REMOTE_OUT" | tail -n 1 | cut -d= -f2 |
 DISK_S=$(grep -oE 'Cold Boot From Disk:[[:space:]]*[0-9.]+' "$REMOTE_OUT" | tail -n 1 | grep -oE '[0-9.]+' || echo "0")
 
 python3 - <<PY
-import json, os, urllib.request
+import json, os, subprocess, urllib.request
 url = "${FLEET_REPORT_URL}"
 runs = [
   {
@@ -162,6 +162,12 @@ runs = [
 for r in runs:
     headers = {"Content-Type": "application/json", "User-Agent": "ce-os-fleet/1.0"}
     token = os.environ.get("CE_OS_ADMIN_TOKEN", "")  # posting a fleet run is an operator op
+    if not token:
+        try:
+            token = subprocess.check_output(["ce-key", "get", "CE_OS_ADMIN_TOKEN"], text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.SubprocessError):
+            print("no CE_OS_ADMIN_TOKEN: fleet receipt not posted")
+            break
     if token:
         headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(url, data=json.dumps(r).encode(), headers=headers)

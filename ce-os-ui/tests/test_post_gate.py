@@ -78,6 +78,7 @@ class PostGate(unittest.TestCase):
         self.assertEqual(codes[:-1], [200] * server.RATE_PER_CLIENT)
         self.assertEqual(codes[-1], 429)
         self.assertEqual(self.call("/api/rag/search", body, ip="203.0.113.2")[0], 200)
+        self.assertEqual(self.call("/api/ai/chat", b'{"prompt":"hi"}')[0], 200)  # people behind one address share a route, not all
 
     def test_changing_address_does_not_pass_the_total_limit(self):
         body = json.dumps({"query": "maize"}).encode()

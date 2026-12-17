@@ -589,7 +589,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.refuse(401, "operator_sign_in_required")
             return False
-        if not (rate_ok("client:" + client, RATE_PER_CLIENT) and rate_ok("all:" + path, RATE_ALL_CLIENTS)):
+        if not (rate_ok("client:" + path + " " + client, RATE_PER_CLIENT) and rate_ok("all:" + path, RATE_ALL_CLIENTS)):
             self.refuse(429, "rate_limited")
             return False
         return True

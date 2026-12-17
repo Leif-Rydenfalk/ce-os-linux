@@ -298,7 +298,7 @@
       <div><div class="modal-crumb">CE-OS / COMMAND PALETTE</div><h2>Navigate &amp; Dispatch.</h2></div>
       <button type="button" class="quiet" onclick="closeCmd()">Esc</button>
     </div>
-    <input id="cmdInput" placeholder="Jump to ce:// cell, spawn, tile, inspect grants, toggle theme..." autocomplete="off" />
+    <input id="cmdInput" placeholder="Jump to ce:// cell, tile, inspect, sign in, toggle theme..." autocomplete="off" />
     <div class="cmd-list" id="cmdList" role="listbox"></div>
   </div>
 </div>
@@ -586,7 +586,7 @@ function renderCellBody(cell) {
         ${cats.map(c => `<button class="${c===curMarketCat?'active':'quiet'}" style="padding:3px 7px;font-size:9.5px" onclick="setMarketCat('${c}')">${c}</button>`).join('')}
         <button class="primary" style="margin-left:auto;padding:3px 7px;font-size:9.5px" onclick="quickPostListing()">+ Post</button>
       </div>
-      ${filtered.slice(0, 8).map(it => `
+      ${filtered.map(it => `
         <div class="item">
           <div class="item-top"><span><span class="tag">${it.category}</span>${it.sample ? ' <span class="tag sample">Example</span>' : ''}</span><span>${it.location}${it.sample ? '' : ' · ' + it.orders_count + (it.orders_count === 1 ? ' order' : ' orders')}</span></div>
           <b>${it.title}</b>
