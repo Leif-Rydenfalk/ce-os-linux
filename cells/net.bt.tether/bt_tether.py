@@ -37,6 +37,10 @@ def is_non_public_ip(ip_str):
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return is_non_public_ip(str(ip.ipv4_mapped))
+        # Also block deprecated IPv4-compatible IPv6 (::w.x.y.z)
+        if ip.packed[:12] == b"\x00" * 12 and ip != ipaddress.IPv6Address("::1"):
+            v4 = ipaddress.IPv4Address(ip.packed[12:])
+            return is_non_public_ip(str(v4))
         if ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
             return True
     if isinstance(ip, ipaddress.IPv4Address):
@@ -128,13 +132,15 @@ def recv_frame(sock):
 
 class TunnelGateway:
     """Runs on the internet-connected host (MacBook / Wi-Fi gateway): terminates BT tunnel -> real internet TCP.
-    Enforces SSRF protection (allow_private=False by default), stream cap (128), and duplicate sid rejection."""
+    Enforces SSRF protection (allow_private=False by default), stream cap (128), bounded connect workers (32),
+    and duplicate sid rejection."""
     def __init__(self, link_sock, allow_private=False):
         self.link = link_sock
         self.allow_private = allow_private
         self.wlock = threading.Lock()
         self.streams = {}
         self.slock = threading.Lock()
+        self.open_sem = threading.BoundedSemaphore(32)
 
     def _pipe_remote_to_link(self, sid, rsock):
         try:
@@ -158,39 +164,47 @@ class TunnelGateway:
                 pass
 
     def _open_stream(self, sid, target):
-        parsed = parse_host_port(target)
-        if not parsed:
-            send_frame(self.link, self.wlock, T_OPENERR, sid, b"invalid host:port")
-            return
-        host, port = parsed
         try:
-            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-            if not infos:
-                send_frame(self.link, self.wlock, T_OPENERR, sid, b"unresolvable")
+            parsed = parse_host_port(target)
+            if not parsed:
+                send_frame(self.link, self.wlock, T_OPENERR, sid, b"invalid host:port")
                 return
-            if not self.allow_private:
-                for _, _, _, _, sa in infos:
-                    if is_non_public_ip(sa[0]):
-                        send_frame(self.link, self.wlock, T_OPENERR, sid, b"ssrf_denied")
-                        return
-            fam, stype, proto, _, sa = infos[0]
-            rs = socket.socket(fam, stype, proto)
-            rs.settimeout(12)
-            rs.connect(sa)
-            rs.settimeout(None)
-            with self.slock:
-                if len(self.streams) >= MAX_STREAMS or sid in self.streams:
-                    rs.close()
-                    send_frame(self.link, self.wlock, T_OPENERR, sid, b"stream_limit_or_dup")
-                    return
-                self.streams[sid] = rs
-            send_frame(self.link, self.wlock, T_OPENOK, sid)
-            threading.Thread(target=self._pipe_remote_to_link, args=(sid, rs), daemon=True).start()
-        except Exception as e:
+            host, port = parsed
             try:
-                send_frame(self.link, self.wlock, T_OPENERR, sid, str(e).encode())
-            except Exception:
-                pass
+                infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+                if not infos:
+                    send_frame(self.link, self.wlock, T_OPENERR, sid, b"unresolvable")
+                    return
+                if not self.allow_private:
+                    for _, _, _, _, sa in infos:
+                        if is_non_public_ip(sa[0]):
+                            send_frame(self.link, self.wlock, T_OPENERR, sid, b"ssrf_denied")
+                            return
+                fam, stype, proto, _, sa = infos[0]
+                rs = socket.socket(fam, stype, proto)
+                rs.settimeout(12)
+                rs.connect(sa)
+                rs.settimeout(None)
+                # Set 10s SO_SNDTIMEO so stalled outbound writes never freeze the gateway multiplexer
+                try:
+                    rs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", 10, 0))
+                except Exception:
+                    pass
+                with self.slock:
+                    if len(self.streams) >= MAX_STREAMS or sid in self.streams:
+                        rs.close()
+                        send_frame(self.link, self.wlock, T_OPENERR, sid, b"stream_limit_or_dup")
+                        return
+                    self.streams[sid] = rs
+                send_frame(self.link, self.wlock, T_OPENOK, sid)
+                threading.Thread(target=self._pipe_remote_to_link, args=(sid, rs), daemon=True).start()
+            except Exception as e:
+                try:
+                    send_frame(self.link, self.wlock, T_OPENERR, sid, str(e).encode())
+                except Exception:
+                    pass
+        finally:
+            self.open_sem.release()
 
     def serve(self):
         try:
@@ -202,7 +216,7 @@ class TunnelGateway:
                 if ftype == T_OPEN:
                     with self.slock:
                         dup_or_full = (sid in self.streams) or (len(self.streams) >= MAX_STREAMS)
-                    if dup_or_full:
+                    if dup_or_full or not self.open_sem.acquire(blocking=False):
                         send_frame(self.link, self.wlock, T_OPENERR, sid, b"stream_limit_or_dup")
                         continue
                     target = payload.decode("utf-8", "replace")
@@ -241,6 +255,7 @@ class OfflineLaptopProxy:
         self.sid_lock = threading.Lock()
         self.streams = {}
         self.pending_rx = {}
+        self.pending_closed = set()
         self.slock = threading.Lock()
         self.open_events = {}
         self.open_results = {}
@@ -253,33 +268,52 @@ class OfflineLaptopProxy:
             return sid
 
     def _reader_loop(self):
-        while True:
-            fr = recv_frame(self.link)
-            if not fr:
-                break
-            ftype, sid, payload = fr
-            if ftype in (T_OPENOK, T_OPENERR):
-                self.open_results[sid] = (ftype == T_OPENOK, payload.decode("utf-8", "replace"))
-                ev = self.open_events.get(sid)
-                if ev:
-                    ev.set()
-            elif ftype == T_DATA:
-                with self.slock:
-                    cs = self.streams.get(sid)
-                    if cs is None and sid in self.pending_rx:
-                        if len(self.pending_rx[sid]) + len(payload) <= MAX_FRAME_LEN:
-                            self.pending_rx[sid].extend(payload)
-                        continue
-                if cs:
-                    try:
-                        cs.sendall(payload)
-                    except Exception:
-                        pass
-            elif ftype == T_CLOSE:
-                with self.slock:
-                    cs = self.streams.pop(sid, None)
-                    self.pending_rx.pop(sid, None)
-                if cs:
+        try:
+            while True:
+                fr = recv_frame(self.link)
+                if not fr:
+                    break
+                ftype, sid, payload = fr
+                if ftype in (T_OPENOK, T_OPENERR):
+                    self.open_results[sid] = (ftype == T_OPENOK, payload.decode("utf-8", "replace"))
+                    ev = self.open_events.get(sid)
+                    if ev:
+                        ev.set()
+                elif ftype == T_DATA:
+                    with self.slock:
+                        cs = self.streams.get(sid)
+                        if cs is None and sid in self.pending_rx:
+                            if len(self.pending_rx[sid]) + len(payload) <= MAX_FRAME_LEN:
+                                self.pending_rx[sid].extend(payload)
+                            continue
+                    if cs:
+                        try:
+                            cs.sendall(payload)
+                        except Exception:
+                            pass
+                elif ftype == T_CLOSE:
+                    with self.slock:
+                        if sid in self.pending_rx:
+                            self.pending_closed.add(sid)
+                            cs = None
+                        else:
+                            cs = self.streams.pop(sid, None)
+                    if cs:
+                        try:
+                            cs.shutdown(socket.SHUT_RDWR)
+                        except Exception:
+                            pass
+                        try:
+                            cs.close()
+                        except Exception:
+                            pass
+        finally:
+            # Wake all pending OPEN waiters and close active streams on link EOF!
+            for sid, ev in list(self.open_events.items()):
+                self.open_results.setdefault(sid, (False, "bt-tether link closed"))
+                ev.set()
+            with self.slock:
+                for cs in list(self.streams.values()):
                     try:
                         cs.shutdown(socket.SHUT_RDWR)
                     except Exception:
@@ -288,6 +322,27 @@ class OfflineLaptopProxy:
                         cs.close()
                     except Exception:
                         pass
+                self.streams.clear()
+                self.pending_rx.clear()
+                self.pending_closed.clear()
+
+    def _promote_ready(self, sid, cs):
+        """Drain buffered early bytes in FIFO order before promoting stream to Ready; returns False if already closed."""
+        while True:
+            with self.slock:
+                buf = self.pending_rx.get(sid)
+                if buf:
+                    chunk = bytes(buf)
+                    buf.clear()
+                else:
+                    was_closed = sid in self.pending_closed
+                    self.pending_rx.pop(sid, None)
+                    self.pending_closed.discard(sid)
+                    if was_closed:
+                        return False
+                    self.streams[sid] = cs
+                    return True
+            cs.sendall(chunk)
 
     def _handle_client(self, cs):
         sid = None
@@ -317,11 +372,8 @@ class OfflineLaptopProxy:
                     cs.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                     return
                 cs.sendall(b"HTTP/1.1 200 Connection Established\r\nX-CE-Transport: bluetooth-5.2-rfcomm\r\n\r\n")
-                with self.slock:
-                    early = bytes(self.pending_rx.pop(sid, b""))
-                    self.streams[sid] = cs
-                if early:
-                    cs.sendall(early)
+                if not self._promote_ready(sid, cs):
+                    return
                 leftover = head.split(b"\r\n\r\n", 1)[1]
                 if leftover:
                     send_frame(self.link, self.wlock, T_DATA, sid, leftover)
@@ -335,11 +387,8 @@ class OfflineLaptopProxy:
                 if not ev.wait(15) or not self.open_results.get(sid, (False, ""))[0]:
                     cs.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                     return
-                with self.slock:
-                    early = bytes(self.pending_rx.pop(sid, b""))
-                    self.streams[sid] = cs
-                if early:
-                    cs.sendall(early)
+                if not self._promote_ready(sid, cs):
+                    return
                 rest = head.split(b"\r\n", 1)[1]
                 rebuilt = f"{method} {path} {ver}\r\n".encode("latin1") + rest
                 send_frame(self.link, self.wlock, T_DATA, sid, rebuilt)
@@ -357,6 +406,7 @@ class OfflineLaptopProxy:
                 with self.slock:
                     self.streams.pop(sid, None)
                     self.pending_rx.pop(sid, None)
+                    self.pending_closed.discard(sid)
                 self.open_events.pop(sid, None)
                 self.open_results.pop(sid, None)
                 try:
