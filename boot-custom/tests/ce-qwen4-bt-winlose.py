@@ -383,6 +383,28 @@ exit $rc
             mac_result["stdout_raw"] = r_mac.stdout[:500]
         trace["mac_verification"] = mac_result
 
+        # A WIN needs all three to be real (2026-12-17: an earlier "WIN" was OpenRouter cloud,
+        # a virtual adapter and an SSH -R tunnel, labelled "ce-scale-bluetooth").
+        health = trace.get("bridge_health") or {}
+        if health.get("local_qwen4_ready") is not True:
+            trace["failure_reasons"].append(
+                f"Not a local model: bridge route was {health.get('active_route')!r}"
+            )
+        try:
+            st = json.loads(
+                subprocess.run(
+                    [bt_mesh_bin, "status"], capture_output=True, text=True, timeout=10, env=bt_daemon_env
+                ).stdout
+            )
+        except (ValueError, OSError, subprocess.SubprocessError):
+            st = {}
+        if (st.get("adapter") or {}).get("hardware_present") is not True:
+            trace["failure_reasons"].append("No real Bluetooth adapter on the host (virtual or unknown)")
+        # ce-bt-open only speaks TCP today, so whatever it fetched did not cross the radio.
+        trace["failure_reasons"].append(
+            "Mac fetch went over TCP (SSH tunnel or loopback): ce-bt-open has no RFCOMM client yet"
+        )
+
         body_preview = str(mac_json.get("body_preview", "")).lower()
         is_html = any(tag in body_preview for tag in ("<!doctype", "<html", "<body", "<h1", "<div"))
         if (

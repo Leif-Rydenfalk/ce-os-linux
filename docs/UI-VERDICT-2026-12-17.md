@@ -22,7 +22,7 @@ The bake script does write `.sha256` for the custom layer; the a7cf765 message s
 5. Debian's browser tree has the new home, icons and proof badge, but is not in git: main refuses its hard-coded addresses. Port piece by piece.
 6. Browser `warm_cache()` marks an old registry list as fresh, so it stays a day old (debian tree; check main).
 7. ce-os page: cards cut their content at 1440; small grey text is under 4.5:1; truncated test posts lead the market.
-8. `previews/01-grub-qemu-verified.png` is an old frame that claims Ed25519 verification. The graphical installer in the drawings does not exist; the real one is a text prompt.
+8. Done 2026-12-17: the two false previews (`01-grub-qemu-verified.png`, `06-qemu-blank-slate-desktop.png`, a BIOS screen) are moved aside. Still true: the graphical installer in the drawings does not exist; the real one is a text prompt.
 
 ## Not checked
 The browser fix in a running window; the splash on a real boot; anything on the Mac; the native apps on ops-1.
