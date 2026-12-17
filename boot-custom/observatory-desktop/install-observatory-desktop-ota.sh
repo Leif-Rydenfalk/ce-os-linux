@@ -367,33 +367,7 @@ UNIT
     install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/share/icons/hicolor/scalable/apps/ce-obs-menu.svg"
     install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/local/share/ce-os/mark.svg"
   fi
-  cat > "${R}/usr/share/backgrounds/ce-os-win11-light.svg" <<'WP'
-<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#EEF4FB"/>
-      <stop offset="50%" stop-color="#E4EEFA"/>
-      <stop offset="100%" stop-color="#DCE8F8"/>
-    </linearGradient>
-    <radialGradient id="bloom1" cx="62%" cy="46%" r="42%">
-      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.30"/>
-      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="bloom2" cx="35%" cy="62%" r="36%">
-      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#bg)"/>
-  <rect width="1920" height="1080" fill="url(#bloom1)"/>
-  <rect width="1920" height="1080" fill="url(#bloom2)"/>
-  <g stroke="#2563EB" stroke-opacity="0.06" stroke-width="1">
-    <path d="M0 180H1920M0 360H1920M0 540H1920M0 720H1920M0 900H1920"/>
-    <path d="M320 0V1080M640 0V1080M960 0V1080M1280 0V1080M1600 0V1080"/>
-  </g>
-</svg>
-WP
+  # Reuse canonical Daylight Planetary Light-Theme wallpaper (already installed above at /usr/share/backgrounds/ce-os/ce-os-daylight-planetary.png)
   # Install dedicated launchers for AI OpenClaw & Launchpad/AppStore (without clobbering compiled ELF binaries)
   if [ ! -e "${R}/usr/local/bin/ce-ai-openclaw" ] || head -c2 "${R}/usr/local/bin/ce-ai-openclaw" 2>/dev/null | grep -q '^#!'; then
     cat > "${R}/usr/local/bin/ce-ai-openclaw" <<'AIAPP'
@@ -466,7 +440,7 @@ xfconf-query -c xfce4-panel -p /plugins/plugin-1/button-icon -n -t string -s "/u
 xfconf-query -c xfce4-panel -p /plugins/plugin-1/button-title -n -t string -s "ce-os" 2>/dev/null || true
 xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 0 2>/dev/null || true
 for prop in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image$'); do
-  xfconf-query -c xfce4-desktop -p "$prop" -s "/usr/share/backgrounds/ce-os-win11-light.svg" 2>/dev/null || true
+  xfconf-query -c xfce4-desktop -p "$prop" -s "/usr/share/backgrounds/ce-os/ce-os-daylight-planetary.png" 2>/dev/null || true
 done
 xfconf-query -c xfwm4 -p /general/workspace_count -n -t int -s 5 2>/dev/null || true
 xfconf-query -c xfwm4 -p /general/workspace_names -n -t string -s "Ops" -t string -s "Dev" -t string -s "Comms" -t string -s "Mesh" -t string -s "AI" 2>/dev/null || true

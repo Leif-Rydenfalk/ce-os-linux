@@ -34,8 +34,9 @@ elif echo "$GPU_PCI" | grep -qiE 'intel|amd|ati'; then
   apt-get install -y -qq mesa-vulkan-drivers vulkan-tools intel-media-va-driver firmware-linux-nonfree >/tmp/ce-gpu-driver.log 2>&1 || true
 fi
 
-# 3. Auto-install wireless/Bluetooth firmware, Rust compiler, bubblewrap isolation & networking tools (ZERO wmctrl/XFCE hacks!)
+# 3. Auto-install clipboard utilities (xclip, wl-clipboard, xsel), wireless/Bluetooth firmware, Rust compiler, bubblewrap isolation & networking tools (ZERO wmctrl/XFCE hacks!)
 apt-get install -y -qq \
+  xclip wl-clipboard xsel \
   bluez bluetooth rfkill network-manager wireless-tools iw \
   cargo rustc pkg-config gcc bubblewrap \
   curl jq >/tmp/ce-base-setup.log 2>&1 || true

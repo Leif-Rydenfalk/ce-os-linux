@@ -93,8 +93,11 @@ if [ "$RUN_PROFILE" -eq 0 ]; then
   exit 0
 fi
 
-# 2. --run-profile mode: install flagship open-source office/creative/torrent/media suite + local models
+# 2. --run-profile mode: install clipboard/GPU essentials + flagship open-source suite + local models
 ITEMS=(
+  "xclip:X11 Clipboard (xclip)"
+  "wl-clipboard:Wayland Clipboard (wl-clipboard)"
+  "xsel:Clipboard Helper (xsel)"
   "libreoffice:Word/Excel/PowerPoint (LibreOffice)"
   "gimp:Photo Editor (GIMP)"
   "inkscape:Vector Design (Inkscape)"
@@ -104,7 +107,7 @@ ITEMS=(
   "qbittorrent:Torrents (qBittorrent)"
   "vlc:Media Player (VLC)"
   "codium:Code Studio (VSCodium)"
-  "models:Local AI (Qwen4-35B + Fast Small Model)"
+  "models:Local AI (Qwen4-35B + Qwen2.5-Coder)"
 )
 TOTAL="${#ITEMS[@]}"
 DONE=0

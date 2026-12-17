@@ -123,7 +123,7 @@ try:
 
     # 3. Test real local + cross-laptop ce-deploy (laptop-a -> laptop-b) with SHA-256 verification + --replicas flag
     r_dep = subprocess.run(
-        [deploy_bin, str(src_site), "--name", "kofi-solar", "--replicas", "2", "--to", f"http://127.0.0.1:{port_b}", "--token", MESH_TOKEN, "--json"],
+        [deploy_bin, str(src_site), "--name", "kofi-solar", "--local-only", "--replicas", "2", "--to", f"http://127.0.0.1:{port_b}", "--token", MESH_TOKEN, "--json"],
         env=env_a, capture_output=True, text=True
     )
     assert r_dep.returncode == 0, f"ce-deploy failed: {r_dep.stderr}\n{r_dep.stdout}"
@@ -139,7 +139,7 @@ try:
 
     # 4. Test wrong mesh token rejection on --to
     r_unauth = subprocess.run(
-        [deploy_bin, str(src_site), "--name", "kofi-solar", "--to", f"http://127.0.0.1:{port_b}", "--token", "wrong"],
+        [deploy_bin, str(src_site), "--name", "kofi-solar", "--local-only", "--to", f"http://127.0.0.1:{port_b}", "--token", "wrong"],
         env=env_a, capture_output=True, text=True
     )
     assert r_unauth.returncode != 0, "wrong mesh token must fail remote deploy"

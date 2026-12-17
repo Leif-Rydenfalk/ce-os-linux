@@ -71,17 +71,18 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 DESK
 
-# 3. Ensure all required systemd cells & timers are enabled & active
-for svc in ce-bt-mesh.service ce-openrouter-bridge.service ce-bt-tether.service ce-mail-server.service ce-jobs.service ce-fulfill.service ce-thermald.service ce-peer-sync.service ce-cap-exec.service ce-device-heartbeat.timer; do
+# 3. Ensure all required systemd cells & timers are enabled & active (non-blocking to avoid boot-time transaction deadlocks)
+for svc in ce-bt-mesh.service ce-openrouter-bridge.service ce-ops-dashboard.service ce-usb-bg-install.service ce-bt-tether.service ce-mail-server.service ce-jobs.service ce-fulfill.service ce-thermald.service ce-peer-sync.service ce-cap-exec.service ce-device-heartbeat.timer; do
   if [ -f "/etc/systemd/system/${svc}" ]; then
-    systemctl enable --now "$svc" >/dev/null 2>&1 || true
+    systemctl enable "$svc" >/dev/null 2>&1 || true
+    systemctl start --no-block "$svc" >/dev/null 2>&1 || true
   fi
 done
 
-# 3b. Immediately register & report live device telemetry to ce://devices (LAN/BT/Tailscale/WAN)
+# 3b. Immediately register & report live device telemetry to ce://devices (bounded timeout so offline boots never hang)
 if [ -x /usr/local/bin/ce-device-heartbeat ]; then
   log "Reporting live device heartbeat to ce://devices..."
-  /usr/local/bin/ce-device-heartbeat || log "WARN: ce-device-heartbeat returned non-zero (will retry via 60s timer)"
+  timeout 8 /usr/local/bin/ce-device-heartbeat || log "WARN: ce-device-heartbeat returned non-zero (will retry via 60s timer)"
 fi
 
 # 4. Record verified reproduction receipt for mesh observability

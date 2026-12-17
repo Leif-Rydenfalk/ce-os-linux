@@ -16,8 +16,8 @@ LOG_FILE="/tmp/ce-os-x11-kiosk-${USER:-live}.log"
 exec >>"$LOG_FILE" 2>&1
 echo "[ce-os-x11-kiosk | neon] starting on DISPLAY=${DISPLAY:-:0} skin=${CE_OS_SKIN} at $(date -u +%FT%TZ)"
 
-# 1. Immediate Dark Observatory #070807 stage background + disable screen blanking
-command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "#070807" || true
+# 1. Immediate Light-Theme #EEF4FB stage background + disable screen blanking
+command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "#EEF4FB" || true
 command -v xset >/dev/null 2>&1 && { xset s off; xset -dpms; xset s noblank; } || true
 
 # 2. Run lightweight window manager ONLY (zero xfce4-panel, zero xfdesktop!)

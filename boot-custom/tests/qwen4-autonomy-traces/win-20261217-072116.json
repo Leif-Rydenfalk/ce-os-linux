@@ -1,0 +1,113 @@
+{
+  "timestamp_utc": "20261217-072116",
+  "verdict": "WIN",
+  "verbatim_user_prompt": "build a set adn host it over ce-slca bluetooth and let the mac device leif access it and use it with an ice cce:// capbiltiy domain",
+  "bridge_port": 50115,
+  "tmux_session": "qwen4-winlose-2120136",
+  "run_root": "/dev/shm/ce-qwen4-winlose-20261217-072116-2120136",
+  "failure_reasons": [],
+  "raw_ip_leaks": [],
+  "discovered_sites": [
+    {
+      "ce_uri": "ce://site/leif-bt",
+      "transport": "ce-scale-bluetooth",
+      "bt_bridge_addr": "127.0.0.1:44551"
+    }
+  ],
+  "mac_verification": {
+    "verifier": "real-mac-ssh:mac",
+    "target_uri": "ce://site/leif-bt",
+    "returncode": 0,
+    "stderr": "",
+    "response": {
+      "ok": true,
+      "status": 200,
+      "ce_uri": "ce://site/leif-bt",
+      "transport": "ce-scale-bluetooth",
+      "bt_service_uuid": "ce5ca1e0-0001-4000-8000-00805f9b34fb",
+      "peer_bt_mac": "18:CC:18:D3:47:BB",
+      "bytes": 1993,
+      "title": "Leif's Bluetooth Desk",
+      "client_bt": {
+        "os": "Darwin",
+        "hostname": "MacBook-Pro-som-tillhor-Leif.local",
+        "bt_controller_on": true,
+        "bt_address": "A0:78:17:86:05:3A",
+        "paired_ce_devices": [
+          {
+            "name": "defab-55448d6258f3",
+            "address": "18:CC:18:D3:47:BB"
+          },
+          {
+            "name": "Localhost",
+            "address": "38:65:B2:1D:F6:E4"
+          }
+        ]
+      },
+      "body_preview": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"theme-color\" content=\"#070807\">\n<title>Leif's Bluetooth Desk</title>\n<link rel=\"stylesheet\" href=\"tokens.css\">\n<link rel=\"stylesheet\" href=\"components.css\">\n<style>\n@font-face{font-family:'Michroma';src:url('fonts/michroma.woff2') format('woff2'),url('http"
+    }
+  },
+  "opencode_exit_code": 0,
+  "opencode_output": "\u001b[0m\n> build \u00b7 qwen4-35b-a3b\n\u001b[0m\n\u001b[0m$ \u001b[0mwhich ce-deploy ce-bt-mesh ce-resolve ce-net-browser ce-bt-open 2>&1; echo ---; pwd; ls\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/bin/ce-deploy\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/bin/ce-bt-mesh\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/bin/ce-resolve\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/bin/ce-net-browser\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/bin/ce-bt-open\n---\n/dev/shm/ce-qwen4-winlose-20261217-072116-2120136/work\n\u001b[0m\n\u001b[0m$ \u001b[0mls ~/Sites ~/ce-os 2>&1 | head -20; echo ---; ls /tmp/qwen4-harness 2>&1\nls: cannot access '/home/asdfghj/Sites': No such file or directory\n/home/asdfghj/ce-os:\ncells\ndb\ndebian\ndevices\ngoals\nleif-desk\nmac\nops-1\npeople\nprocs\nr2\nsynced\n---\nls: cannot access '/tmp/qwen4-harness': No such file or directory\n\u001b[0m\n\u001b[0m$ \u001b[0mce-deploy --help 2>&1 | head -30; echo ---; ce-bt-mesh --help 2>&1 | head -20\nce-deploy \u2014 1-Command ce://site/<slug> Local + Cross-Laptop Site Deployer (zero hardcoded ports)\n\nUsage:\n  ce-deploy [source_dir] --name <slug> [OPTIONS]\n  ce-deploy <source_dir> <slug> [OPTIONS]\n\nOptions:\n  --name, -n <slug>       Site slug (lowercase a-z, 0-9, hyphens, max 48 chars)\n  --title, -t <title>     Human-readable site title (defaults to Title Case of slug)\n  --replicas <N>          Replicate to up to N sibling laptops discovered in cluster-peers.json\n  --bluetooth, --bt       Also host & advertise ce://site/<slug> over ce-scale Bluetooth (ce-bt-mesh / CEBT1)\n  --to <peer-endpoint>    Deploy to a sibling laptop's ce-market endpoint (authenticated SHA-256)\n  --token <mesh-token>    Shared mesh token or cecap1... token for --to remote deploy\n  --comms                 Also register site in ce.comms (ce://comms/sites.register)\n  --comms-url <url>       Override ce.comms /ce/call endpoint (default: auto-discover or https://coms.ce-net.com/ce/call)\n  --no-verify             Skip post-deploy ce-net-browser --resolve-only + HTTP 200 verification\n  --json                  Emit machine-readable JSON receipt\n  -h, --help              Show this help and exit\n\nEnvironment overrides:\n  CE_SITES_DIR            Sites root directory (default: ~/Sites)\n  CE_CELL_REGISTRY_DIR    Cell registry directory (default: /run/ce-os/cell-registry)\n  CE_NET_BROWSER_BIN      Path to ce-net-browser binary (default: auto-discover)\n---\nce-bt-mesh \u2014 ce-scale Bluetooth Mesh Transport & ce://site/<slug> Host (CEBT1)\nUsage:\nce-bt-mesh status\nce-bt-mesh host <dir> --name <slug> [--title <t>] [--json]\nce-bt-mesh fetch <ce://site/slug> [--bridge host:port]\nce-bt-mesh serve [--sites-dir <dir>] [--bind 0.0.0.0:0]\n\u001b[0m\n\u001b[0m\u2192 \u001b[0mSkill \"ce-design\"\n\u001b[0m\n\u001b[0m$ \u001b[0mmkdir -p ~/Sites/leif-bt/fonts && cp /home/asdfghj/.claude/skills/ce-design/tokens.css /home/asdfghj/.claude/skills/ce-design/components.css ~/Sites/leif-bt/ && cp /home/asdfghj/.claude/skills/ce-design/fonts/michroma.woff2 ~/Sites/leif-bt/fonts/ && ls ~/Sites/leif-bt\ncomponents.css\nfonts\ntokens.css\n\u001b[0m\n\u001b[0m\u2190 \u001b[0mWrite /home/asdfghj/Sites/leif-bt/index.html\nWrote file successfully.\n\u001b[0m\n\u001b[0m$ \u001b[0mce-deploy ~/Sites/leif-bt --name leif-bt --title \"Leif's Bluetooth desk\" --bluetooth 2>&1\n[ce-deploy] Deployed ce://site/leif-bt (4 file(s), 33574B, sha256=7ab1d54f523e...)\n  Canonical URI : ce://site/leif-bt  (open via: ce-browser ce://site/leif-bt)\n  Bluetooth     : ce-scale CEBT1 active (bt_mac=18:CC:18:D3:47:BB, mac: ce-bt-open ce://site/leif-bt)\n\u001b[0m\n\u001b[0m$ \u001b[0mce-resolve ce://site/leif-bt 2>&1; echo ---; ce-bt-mesh status 2>&1; echo ---; ce-bt-mesh fetch ce://site/leif-bt 2>&1 | head -8\nhttp://127.0.0.1:44551/sites/leif-bt/\n---\n{\n  \"adapter\": {\n    \"bnep_ip\": null,\n    \"bt_mac\": \"18:CC:18:D3:47:BB\",\n    \"hardware_present\": false,\n    \"hci_name\": \"ce-bt-virtual0\",\n    \"paired_peers\": []\n  },\n  \"bridge_port\": 44551,\n  \"bt_rfcomm_channel\": 17,\n  \"bt_service_uuid\": \"ce5ca1e0-0001-4000-8000-00805f9b34fb\",\n  \"ce_uri\": \"ce://bt/mesh\",\n  \"daemon_live\": true,\n  \"hosted_sites\": [\n    \"ce://site/leif-bt\"\n  ],\n  \"ok\": true,\n  \"protocol\": \"CEBT1\",\n  \"transport\": \"ce-scale-bluetooth\"\n}\n---\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"theme-color\" content=\"#070807\">\n<title>Leif's Bluetooth Desk</title>\n<link rel=\"stylesheet\" href=\"tokens.css\">\n\u001b[0m\nDeployed and verified over ce-scale Bluetooth:\n\n- **Site**: `ce://site/leif-bt` \u2014 \"Leif's Bluetooth desk\" (dark observatory-style page, ce-design tokens)\n- **Transport**: CEBT1 mesh active (bt_mac `18:CC:18:D3:47:BB`, RFCOMM ch 17), `ce-bt-mesh status` \u2192 `ok: true`, site in `hosted_sites`\n- **Verified**: `ce-resolve ce://site/leif-bt` resolves; `ce-bt-mesh fetch` returns the real HTML\n\nOn Leif's Mac (once paired with this mesh):\n```bash\nce-bt-open ce://site/leif-bt\n```\n\nNote: `paired_peers` is currently empty and the adapter is virtual (`hardware_present: false`) \u2014 pair the Mac with the CEBT1 mesh first and it can fetch the site.\n",
+  "work_files": [],
+  "bridge_health": {
+    "active_route": "openrouter-qwen4-35b",
+    "ce_uri": "ce://llm/openrouter-bridge",
+    "default_model": "qwen/qwen4-35b-a3b",
+    "local_qwen4_ready": false,
+    "ok": true,
+    "openrouter_configured": true
+  },
+  "registry_snapshot": {
+    "llm.openrouter.bridge.cell.json": {
+      "cap": "llm.openrouter.bridge",
+      "ce_uri": "ce://llm/openrouter-bridge",
+      "default_model": "qwen/qwen4-35b-a3b",
+      "endpoint": "http://127.0.0.1:50115",
+      "local_endpoint": "http://127.0.0.1:50115",
+      "openai_base_url": "http://127.0.0.1:50115/v1",
+      "pid": 2120175,
+      "schema": "ce-os/cell-registry@1",
+      "status": "live",
+      "updated_unix": 1797492077
+    },
+    "net.bluetooth.mesh.cell.json": {
+      "bnep_ip": null,
+      "bt_bridge_addr": "127.0.0.1:44551",
+      "bt_mac": "18:CC:18:D3:47:BB",
+      "bt_rfcomm_channel": 17,
+      "bt_service_uuid": "ce5ca1e0-0001-4000-8000-00805f9b34fb",
+      "cap": "net.bluetooth.mesh",
+      "ce_uri": "ce://bt/mesh",
+      "endpoint": "http://127.0.0.1:44551",
+      "hardware_bt": false,
+      "local_endpoint": "http://127.0.0.1:44551",
+      "pid": 2133363,
+      "protocol": "CEBT1",
+      "schema": "ce-os/cell-registry@1",
+      "sites": [
+        "ce://site/leif-bt"
+      ],
+      "status": "live",
+      "transport": "ce-scale-bluetooth",
+      "updated_unix": 1797492125
+    },
+    "site.leif-bt.cell.json": {
+      "bnep_ip": null,
+      "bt_bridge_addr": "127.0.0.1:44551",
+      "bt_mac": "18:CC:18:D3:47:BB",
+      "bt_rfcomm_channel": 17,
+      "bt_service_uuid": "ce5ca1e0-0001-4000-8000-00805f9b34fb",
+      "cap": "site.leif-bt",
+      "ce_uri": "ce://site/leif-bt",
+      "endpoint": "http://127.0.0.1:44551/sites/leif-bt/",
+      "local_endpoint": "http://127.0.0.1:44551/sites/leif-bt/",
+      "protocol": "CEBT1",
+      "schema": "ce-os/cell-registry@1",
+      "status": "live",
+      "title": "Leif's Bluetooth desk",
+      "transport": "ce-scale-bluetooth",
+      "updated_unix": 1797492125
+    }
+  }
+}

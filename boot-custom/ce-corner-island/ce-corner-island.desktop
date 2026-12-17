@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ce-os Corner Island
+GenericName=Compute Earnings, Live Throttle & Quick Search
+Comment=Always-on bottom-right floating pill (ui.corner.island@1) with heavy-compute alerts, KES/USD earnings, cgroups v2 throttle slider & global search
+Exec=/usr/local/bin/ce-corner-island
+Icon=ce-obs-browser
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Categories=System;Utility;

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# device.crash.telemetry@1 — Persistent Boot/Kernel/OOM/GPU/App Crash Vault
+# Captures exact root-cause forensics on every boot & periodically so no silent crash ever goes unexplained!
+set -euo pipefail
+
+VAULT="/var/lib/ce-os/crash-vault"
+mkdir -p "$VAULT" /var/log/journal
+
+# 1. Force persistent systemd-journald storage (survives sudden power loss & kernel panic!)
+mkdir -p /etc/systemd/journald.conf.d
+cat <<CONF > /etc/systemd/journald.conf.d/10-ce-persistent.conf
+[Journal]
+Storage=persistent
+SystemMaxUse=512M
+SyncIntervalSec=5s
+CONF
+systemctl restart systemd-journald 2>/dev/null || true
+
+# 2. Capture previous boot crash evidence, OOM kills, GPU hangs, pstore panics & battery deaths
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT="${VAULT}/boot-forensics-${TS}.log"
+{
+  echo "=== CE-OS CRASH VAULT REPORT (${TS}) host=$(hostname) ==="
+  echo "--- PREVIOUS BOOT TAIL (journalctl -b -1 -p warning..emerg) ---"
+  journalctl -b -1 -p warning..emerg -n 80 --no-pager 2>/dev/null || echo "NO_PREV_BOOT_JOURNAL"
+  echo "--- KERNEL PSTORE / PANICS ---"
+  ls -la /sys/fs/pstore/ 2>/dev/null || true
+  head -n 60 /sys/fs/pstore/* 2>/dev/null || true
+  echo "--- OOM / SEGFAULT / GPU HANGS / THERMAL SHUTDOWN ---"
+  journalctl -b -1 --no-pager 2>/dev/null | grep -iE 'oom|killed process|segfault|gpu hang|thermal|critical temperature|battery.*low|powering off' | tail -n 40 || true
+  echo "--- CURRENT THERMAL & BATTERY ---"
+  cat /var/lib/ce-os/thermal-live.json 2>/dev/null || true
+} > "$OUT"
+ln -sf "$OUT" "${VAULT}/latest.log"
+echo "[device.crash.telemetry] Crash vault persisted -> ${VAULT}/latest.log"

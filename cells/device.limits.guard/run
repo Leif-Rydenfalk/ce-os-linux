@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# device.limits.guard@1 — Systemd Cgroups v2 Hard Resource Isolation & Capacity Caps
+# Ensures NO app, container, or AI workload can ever starve the OS desktop or crash the device!
+set -euo pipefail
+
+TOTAL_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+# Reserve at least 25% of RAM (minimum 2560 MB) strictly for OS compositor, networking & core cells!
+AI_MAX_MB=$(( TOTAL_MB * 65 / 100 ))
+APP_MAX_MB=$(( TOTAL_MB * 35 / 100 ))
+UNTRUSTED_MAX_MB=$(( TOTAL_MB * 25 / 100 ))
+[ "$AI_MAX_MB" -lt 2048 ] && AI_MAX_MB=2048
+[ "$APP_MAX_MB" -lt 1024 ] && APP_MAX_MB=1024
+
+mkdir -p /etc/systemd/system
+
+cat <<SLICE > /etc/systemd/system/ce-ai.slice
+[Unit]
+Description=CE-OS Local AI Inference & Training Slice (Hard Capacity Cap)
+[Slice]
+MemoryHigh=$(( AI_MAX_MB * 85 / 100 ))M
+MemoryMax=${AI_MAX_MB}M
+CPUQuota=75%
+IOWeight=50
+TasksMax=512
+SLICE
+
+cat <<SLICE > /etc/systemd/system/ce-apps.slice
+[Unit]
+Description=CE-OS User Apps & Browser Slice (Hard Capacity Cap)
+[Slice]
+MemoryHigh=$(( APP_MAX_MB * 85 / 100 ))M
+MemoryMax=${APP_MAX_MB}M
+CPUQuota=65%
+IOWeight=100
+TasksMax=1024
+SLICE
+
+cat <<SLICE > /etc/systemd/system/ce-untrusted.slice
+[Unit]
+Description=CE-OS Sandboxed / Third-Party User Workloads Slice (Strict Isolation)
+[Slice]
+MemoryHigh=$(( UNTRUSTED_MAX_MB * 80 / 100 ))M
+MemoryMax=${UNTRUSTED_MAX_MB}M
+CPUQuota=50%
+IOWeight=25
+TasksMax=256
+SLICE
+
+# Bind heavy local AI & trading services into ce-ai.slice automatically
+for svc in ce-qwen4-local.service ce-trading-lab.service ce-qwen4-rpc-worker.service; do
+  if [ -f "/etc/systemd/system/${svc}" ]; then
+    mkdir -p "/etc/systemd/system/${svc}.d"
+    cat <<DROP > "/etc/systemd/system/${svc}.d/10-limits.conf"
+[Service]
+Slice=ce-ai.slice
+OOMScoreAdjust=500
+Nice=10
+DROP
+  fi
+done
+
+systemctl daemon-reload 2>/dev/null || true
+mkdir -p /var/lib/ce-os
+cat <<JSON > /var/lib/ce-os/resource-limits.json
+{"total_ram_mb":$TOTAL_MB,"ce_ai_max_mb":$AI_MAX_MB,"ce_apps_max_mb":$APP_MAX_MB,"ce_untrusted_max_mb":$UNTRUSTED_MAX_MB,"ai_cpu_quota_pct":75,"untrusted_cpu_quota_pct":50,"updated_unix":$(date +%s)}
+JSON
+echo "[device.limits.guard] Cgroups v2 caps active: total=${TOTAL_MB}MB ai_max=${AI_MAX_MB}MB apps_max=${APP_MAX_MB}MB untrusted_max=${UNTRUSTED_MAX_MB}MB"

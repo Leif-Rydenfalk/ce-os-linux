@@ -26,5 +26,5 @@
     "ten-seed-mesh",
     "cloud-ota-fallback"
   ],
-  "description": "Continuous self-reproduction reconciler guaranteeing EVERY newly onboarded and existing ce-os device automatically receives, installs, verifies, and reconciles all CE-Net cells, drivers, resource limits, crash telemetry, COSMIC/iced native apps, and Bluetooth internet tethering."
+  "description": "Continuous self-reproduction reconciler guaranteeing EVERY newly onboarded and existing ce-os device automatically receives, installs, verifies, and reconciles all ce-net cells, drivers, resource limits, crash telemetry, COSMIC/iced native apps, and Bluetooth internet tethering."
 }

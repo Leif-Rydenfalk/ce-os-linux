@@ -104,7 +104,7 @@ resolve_xsession() {
     fi
   fi
   local cand
-  for cand in ce-os-observatory xfce; do
+  for cand in xfce ce-os-observatory; do
     if [ -f "${XSESSIONS_DIR}/${cand}.desktop" ]; then
       printf '%s\n' "$cand"
       return 0

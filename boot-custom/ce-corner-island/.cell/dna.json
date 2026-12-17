@@ -1,0 +1,18 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "ui.corner.island@1",
+  "name": "ce-corner-island",
+  "version": "1.0.0",
+  "ce_uri": "ce://ui/corner-island",
+  "toolkit": "iced@0.13",
+  "capabilities": [
+    "ui.corner.island",
+    "compute.throttle.live",
+    "search.global.quick"
+  ],
+  "entrypoint": "/usr/local/bin/ce-corner-island",
+  "anchor": "bottom-right",
+  "always_on_top": true,
+  "default_theme": "light",
+  "target_fps": "60-120"
+}

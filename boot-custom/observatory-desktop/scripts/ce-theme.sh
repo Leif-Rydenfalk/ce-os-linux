@@ -42,7 +42,17 @@ write_mode() {
     wall="$WALL_DARK"
   fi
 
-  mkdir -p "$CFG_DIR" "${HOME:-/root}/.config/gtk-3.0" "${HOME:-/root}/.config/xfce4/terminal"
+  mkdir -p \
+    "$CFG_DIR" \
+    "${HOME:-/root}/.config/cosmic/com.system76.CosmicTheme.Mode/v1" \
+    "${HOME:-/root}/.config/cosmic/com.system76.CosmicBg/v1" \
+    "${HOME:-/root}/.config/gtk-3.0"
+  local is_dark="false"
+  local color_scheme="prefer-light"
+  if [ "$mode" = "dark" ]; then
+    is_dark="true"
+    color_scheme="prefer-dark"
+  fi
   local now
   now="$(date -u +%s)"
   local tmp="${THEME_FILE}.tmp.$$"
@@ -50,12 +60,33 @@ write_mode() {
 {
   "schema": "ce-os/theme@1",
   "mode": "${mode}",
+  "desktop": "cosmic",
+  "cosmic_is_dark": ${is_dark},
+  "color_scheme": "${color_scheme}",
   "gtk_theme": "${gtk_theme}",
   "xfwm_theme": "${gtk_theme}",
   "updated_unix": ${now}
 }
 EOF
   mv -f "$tmp" "$THEME_FILE"
+
+  # Update native System76 COSMIC Light/Dark mode + wallpaper (instant Wayland COSMIC & iced theme sync!)
+  printf '%s\n' "$is_dark" > "${HOME:-/root}/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+  cat > "${HOME:-/root}/.config/cosmic/com.system76.CosmicBg/v1/all" <<EOF
+(
+    output: "all",
+    source: Path("${wall}"),
+    filter_by_theme: false,
+    rotation_frequency: 0,
+    filter_method: Lanczos,
+    scaling_mode: Zoom,
+    sampling_method: Alphanumeric,
+)
+EOF
+  if command -v gsettings >/dev/null 2>&1; then
+    gsettings set org.gnome.desktop.interface color-scheme "$color_scheme" 2>/dev/null || true
+    gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" 2>/dev/null || true
+  fi
 
   # Update GTK3 user settings.ini
   local gtk_ini="${HOME:-/root}/.config/gtk-3.0/settings.ini"
@@ -125,10 +156,11 @@ EOF
 EOF
   fi
 
-  # Update xfce4-terminal palette cleanly
+  # Update legacy xfce4-terminal palette ONLY if an xfce4 terminal config directory already exists
   local termrc="${HOME:-/root}/.config/xfce4/terminal/terminalrc"
-  if [ "$mode" = "dark" ]; then
-    cat >"$termrc" <<'EOF'
+  if [ -d "${HOME:-/root}/.config/xfce4/terminal" ]; then
+    if [ "$mode" = "dark" ]; then
+      cat >"$termrc" <<'EOF'
 [Configuration]
 FontName=DejaVu Sans Mono 10
 ColorForeground=#f2f3ef
@@ -140,8 +172,8 @@ ColorSelection=#f2f3ef
 MiscMenubarDefault=FALSE
 MiscBordersDefault=TRUE
 EOF
-  else
-    cat >"$termrc" <<'EOF'
+    else
+      cat >"$termrc" <<'EOF'
 [Configuration]
 FontName=DejaVu Sans Mono 10
 ColorForeground=#141915
@@ -153,6 +185,7 @@ ColorSelection=#141915
 MiscMenubarDefault=FALSE
 MiscBordersDefault=TRUE
 EOF
+    fi
   fi
 
   # Apply live to running XFCE session when DISPLAY + DBUS are active

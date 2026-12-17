@@ -1,0 +1,38 @@
+{
+  "cell_id": "ui.corner.island",
+  "version": "1.0.0",
+  "kind": "ui-daemon",
+  "owner": "ce-net",
+  "runtime": "rust-iced",
+  "entrypoint": "ce-corner-island",
+  "provides": [
+    "ui.corner.island@1",
+    "ui.compute.throttle-control@1",
+    "ui.search.quick@1"
+  ],
+  "consumes": [
+    "device.limits.guard@1",
+    "econ.compute.exchange@1",
+    "ce.thermald@1",
+    "ce.search@1",
+    "ai.kindly@1"
+  ],
+  "ui": {
+    "anchor": "bottom-right",
+    "always_on_top": true,
+    "theme_default": "light",
+    "supports_dark_mode": true,
+    "features": [
+      "live_heavy_compute_notification",
+      "realtime_money_and_value_earned_kes_usd",
+      "live_cgroup_throttle_slider_100_75_50_25_pause",
+      "one_click_stop_heavy_task",
+      "quick_global_search_apps_cells_files_kindly"
+    ]
+  },
+  "resource_dna": {
+    "tier": "always_on_ui",
+    "max_rss_mb": 32,
+    "scale_to_zero": false
+  }
+}
