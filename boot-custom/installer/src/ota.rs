@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -774,6 +774,184 @@ pub fn fetch_https_artifact(url: &str, dest: &Path) -> Result<()> {
     fetch_https_artifact_bounded(url, dest, MAX_OTA_ARTIFACT_BYTES)
 }
 
+/// CE-DISC-1 local-scope UDP multicast bus for emergent `ce://ota/cache` LAN peer discovery.
+/// Cache HTTP servers bind ephemeral `0.0.0.0:0` ports and announce their LAN IP + port here.
+pub const OTA_DISCOVERY_MCAST_GROUP: &str = "239.255.77.77";
+pub const OTA_DISCOVERY_MCAST_PORT: u16 = 5359;
+const OTA_DISCOVER_MAGIC: &[u8] = b"CE-OTA-DISCOVER/1";
+
+/// Detect the host's primary outbound LAN IPv4 address via the kernel routing table (zero packets sent).
+pub fn detect_lan_ipv4() -> String {
+    for probe in ["192.168.0.1:53", "10.0.0.1:53", "192.0.2.1:53"] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(SocketAddr::V4(v4)) = sock.local_addr() {
+                    let ip = *v4.ip();
+                    if !ip.is_unspecified() && !ip.is_loopback() {
+                        return ip.to_string();
+                    }
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+/// Strictly validate an `ip:port` or `host:port` string (blocks JSON blobs, URLs, whitespace, shell metachars).
+pub fn parse_valid_host_port(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| raw.trim().strip_prefix("https://"))
+        .unwrap_or(raw.trim());
+    let hp = trimmed.split('/').next().unwrap_or("");
+    let (host, port_s) = hp.rsplit_once(':')?;
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    let port: u16 = port_s.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(format!("{host}:{port}"))
+}
+
+/// Bind a UDP discovery responder for `ce-ota serve-cache` so LAN laptops emergently discover
+/// this node's ephemeral HTTP release-cache port without any hardcoded HTTP port.
+pub fn spawn_ota_cache_discovery_responder(
+    cache_port: u16,
+    advertise_ip: String,
+    node_id: String,
+    listen_addr: &str,
+    stop: Arc<AtomicBool>,
+) -> Result<(SocketAddr, std::thread::JoinHandle<()>)> {
+    let parsed: SocketAddr = listen_addr
+        .parse()
+        .with_context(|| format!("invalid OTA discovery listen address '{listen_addr}'"))?;
+    let sock = match parsed {
+        SocketAddr::V4(v4) if v4.ip().is_multicast() => {
+            let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, v4.port()))
+                .with_context(|| format!("failed to bind UDP multicast port {}", v4.port()))?;
+            let _ = s.join_multicast_v4(v4.ip(), &Ipv4Addr::UNSPECIFIED);
+            s
+        }
+        other => UdpSocket::bind(other)
+            .with_context(|| format!("failed to bind UDP discovery socket on {other}"))?,
+    };
+    sock.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let bound = sock.local_addr()?;
+
+    let payload = serde_json::json!({
+        "schema": "ce-ota-cache/v1",
+        "capability": "ota.cache",
+        "ce_uri": "ce://ota/cache",
+        "node_id": node_id,
+        "ip": advertise_ip,
+        "port": cache_port,
+    })
+    .to_string();
+
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 512];
+        while !stop.load(Ordering::Relaxed) {
+            match sock.recv_from(&mut buf) {
+                Ok((n, peer)) => {
+                    if n >= OTA_DISCOVER_MAGIC.len() && &buf[..OTA_DISCOVER_MAGIC.len()] == OTA_DISCOVER_MAGIC {
+                        let _ = sock.send_to(payload.as_bytes(), peer);
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok((bound, handle))
+}
+
+/// Emergent LAN peer discovery for `ce://ota/cache`:
+/// 1. Sends a `CE-OTA-DISCOVER/1` UDP probe to `probe_addr` (multicast or unicast) and collects replies.
+/// 2. Scans `registry_dir/ota.cache*.cell.json` for local/synced capability announcements.
+/// Returns strictly validated, deduplicated `host:port` endpoints (zero raw JSON / injection).
+pub fn discover_lan_ota_cache_peers(
+    registry_dir: &Path,
+    probe_addr: &str,
+    timeout: Duration,
+    include_self_loopback: bool,
+) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        let _ = sock.set_multicast_ttl_v4(1);
+        let _ = sock.set_multicast_loop_v4(include_self_loopback);
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(120)));
+        if sock.send_to(OTA_DISCOVER_MAGIC, probe_addr).is_ok() {
+            let deadline = std::time::Instant::now() + timeout;
+            let mut buf = [0u8; 1024];
+            while std::time::Instant::now() < deadline {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, src)) => {
+                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) {
+                            if v.get("schema").and_then(|s| s.as_str()) == Some("ce-ota-cache/v1") {
+                                let port = v.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+                                if port > 0 && port <= 65535 {
+                                    let advertised_ip = v
+                                        .get("ip")
+                                        .and_then(|s| s.as_str())
+                                        .and_then(|s| s.parse::<IpAddr>().ok())
+                                        .filter(|ip| !ip.is_unspecified() && (!ip.is_loopback() || include_self_loopback))
+                                        .unwrap_or_else(|| src.ip());
+                                    if !advertised_ip.is_loopback() || include_self_loopback {
+                                        if let Some(hp) = parse_valid_host_port(&format!("{advertised_ip}:{port}")) {
+                                            found.insert(hp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    // Also scan local/synced cell-registry announcements (`ota.cache*.cell.json`)
+    if let Ok(entries) = fs::read_dir(registry_dir) {
+        for ent in entries.flatten() {
+            let fname = ent.file_name().to_string_lossy().to_string();
+            if !fname.starts_with("ota.cache") || !fname.ends_with(".json") {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(ent.path()) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(ep) = v.get("endpoint").and_then(|s| s.as_str()) {
+                        if let Some(hp) = parse_valid_host_port(ep) {
+                            let is_loop = hp.starts_with("127.") || hp.starts_with("localhost:");
+                            if !is_loop || include_self_loopback {
+                                found.insert(hp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    found.into_iter().collect()
+}
+
 /// Built-in lightweight LAN `release-cache` HTTP peer mirror server (pure `std::net::TcpListener`).
 /// Serves `GET /release-cache/<64-hex-sha256>.bin` directly from `cache_dir`.
 ///
@@ -1017,9 +1195,11 @@ impl OtaEngine {
         let body = format!(
             "# [neon] author: neon — ce-ota GRUB A/B boot slot state\n\
              set ce_ota_slot={}\n\
+             set CE_OTA_ACTIVE_SLOT={}\n\
              set ce_ota_fallback={}\n\
              set ce_ota_state={}\n\
              set ce_ota_version=\"{}\"\n",
+            state.active_slot.as_str(),
             state.active_slot.as_str(),
             state.last_known_good.as_str(),
             state_str,
@@ -1207,13 +1387,23 @@ impl OtaEngine {
             }
             OtaTier::ShellFabric => {
                 // Tier 2: Atomic A/B symlink switch in /opt/ce-os/slots/{a,b} (zero reboot)
+                // CRITICAL [R2-P0-01]: Stage & execute payload installer BEFORE flipping slots/current,
+                // slot-state.json, channel_highwater, or ce-ota-slot.env so a failing installer NEVER poisons state!
                 let next_slot = state.active_slot.other();
                 let slot_dir = self.shell_slots_dir().join(next_slot.as_str());
                 fs::create_dir_all(&slot_dir)?;
-                fs::copy(&fetch.cached_path, slot_dir.join(&manifest.artifact_name))?;
+                let staged_artifact = slot_dir.join(&manifest.artifact_name);
+                fs::copy(&fetch.cached_path, &staged_artifact)?;
                 fs::write(
                     slot_dir.join("release-manifest.json"),
                     serde_json::to_string_pretty(manifest)?,
+                )?;
+
+                // Execute real tarball extraction & install BEFORE committing state or symlink
+                let installed_actions = self.install_verified_ota_payload(
+                    &staged_artifact,
+                    &manifest.artifact_name,
+                    &manifest.reload_services,
                 )?;
 
                 // Atomic POSIX symlink switch: /opt/ce-os/slots/current -> a|b
@@ -1243,12 +1433,6 @@ impl OtaEngine {
                 self.save_state(&state)?;
                 self.write_grub_slot_env(&state)?;
 
-                // Execute real tarball extraction & install when artifact is a verified .tar.gz/.tgz bundle
-                let installed_actions = self.install_verified_ota_payload(
-                    &slot_dir.join(&manifest.artifact_name),
-                    &manifest.artifact_name,
-                    &manifest.reload_services,
-                )?;
                 reload_actions.extend(installed_actions);
                 if reload_actions.is_empty() {
                     reload_actions.push("slot-switched:shell-fabric".to_string());
@@ -1270,10 +1454,6 @@ impl OtaEngine {
                     os_slot_dir.join("verified.sha256"),
                     format!("{}  {}\n", fetch.sha256, manifest.artifact_name),
                 )?;
-                atomic_symlink(
-                    &self.os_slots_dir().join("current"),
-                    Path::new(next_slot.as_str()),
-                )?;
                 let pkg_list = FULL_OS_LAYER_TOOLCHAIN_PACKAGES
                     .iter()
                     .map(|p| format!("\"{p}\""))
@@ -1291,12 +1471,18 @@ impl OtaEngine {
                     ),
                 )?;
 
+                // Execute payload install / live squashfs staging BEFORE flipping symlink or state
                 let installed_actions = self.install_verified_ota_payload(
                     &staged_artifact,
                     &manifest.artifact_name,
                     &manifest.reload_services,
                 )?;
                 reload_actions.extend(installed_actions);
+
+                atomic_symlink(
+                    &self.os_slots_dir().join("current"),
+                    Path::new(next_slot.as_str()),
+                )?;
 
                 if state.state == SlotHealthState::Confirmed {
                     state.last_known_good = state.active_slot;
@@ -1438,13 +1624,16 @@ impl OtaEngine {
             let _ = fs::remove_dir_all(&staging);
             run_result?;
         } else if artifact_name.ends_with(".squashfs") {
-            let live_dir = self.root.join("boot/ce-os/live");
-            if live_dir.is_dir() {
-                let tmp = live_dir.join(format!(".{artifact_name}.tmp.{}", std::process::id()));
-                let dst = live_dir.join(artifact_name);
-                fs::copy(artifact_path, &tmp)?;
-                fs::rename(&tmp, &dst)?;
-                actions.push(format!("staged-live-squashfs:{}", dst.display()));
+            // Mirror verified SquashFS into live boot directories (/live and /boot/ce-os/live) when present
+            for rel in ["live", "boot/ce-os/live"] {
+                let live_dir = self.root.join(rel);
+                if live_dir.is_dir() {
+                    let tmp = live_dir.join(format!(".{artifact_name}.tmp.{}", std::process::id()));
+                    let dst = live_dir.join(artifact_name);
+                    fs::copy(artifact_path, &tmp)?;
+                    fs::rename(&tmp, &dst)?;
+                    actions.push(format!("staged-live-squashfs:{}", dst.display()));
+                }
             }
         }
 
@@ -2057,8 +2246,8 @@ pub fn bootstrap_ota_in_rootfs(target_root: &Path) -> Result<()> {
         fs::write(
             &channels_conf,
             "# ce-os Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN OTA config\n\
-             # Cache peers are discovered emergently via ce://ota/cache (cell.registry / ce-scale) — zero hardcoded ports.\n\
-             MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json\n\
+             # Cache peers are discovered emergently via ce://ota/cache (UDP multicast + cell.registry) — zero hardcoded HTTP ports.\n\
+             MANIFEST_URLS=https://github.com/Leif-Rydenfalk/ce-os-linux/releases/download/ota-latest/latest-manifest.json https://ce-net.com/ota/latest-manifest.json\n\
              CE_OTA_SEED_COUNT=10\n",
         )?;
     }
@@ -2724,5 +2913,137 @@ mod tests {
     fn fetch_https_artifact_bounded_rejects_non_https() {
         let dest = std::env::temp_dir().join("ce-ota-nonhttps.tmp");
         assert!(fetch_https_artifact_bounded("http://example.com/a.bin", &dest, 1024).is_err());
+    }
+
+    #[test]
+    fn failing_shell_fabric_installer_does_not_poison_state_or_symlink() {
+        let work = std::env::temp_dir().join(format!("ce-ota-no-poison-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        let root = work.join("target-root");
+        let wan = work.join("wan");
+        let payload_src = work.join("payload-src");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&wan).unwrap();
+        fs::create_dir_all(payload_src.join("observatory-desktop")).unwrap();
+
+        fs::write(
+            payload_src.join("observatory-desktop/install-observatory-desktop-ota.sh"),
+            "#!/usr/bin/env bash\nexit 1\n",
+        )
+        .unwrap();
+        let tar_path = wan.join("ce-os-observatory-desktop.tar.gz");
+        assert!(std::process::Command::new("tar")
+            .args(["-C"])
+            .arg(&payload_src)
+            .args(["-czf"])
+            .arg(&tar_path)
+            .arg("observatory-desktop")
+            .status()
+            .unwrap()
+            .success());
+
+        let release_id = SovereignIdentity::generate();
+        let device_id = SovereignIdentity::generate();
+        let cap = device_id.mint_install_capability(3600);
+        let manifest = OtaReleaseManifest::sign_for_artifact(
+            &release_id.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-observatory-desktop",
+            "2026.12.17-r99",
+            &tar_path,
+            "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz",
+            vec![],
+        )
+        .unwrap();
+
+        let mut cache = LanReleaseCache::new(root.join("var/cache/ce-os/release-cache"));
+        cache.wan_staging_dir = Some(wan.clone());
+        let engine = OtaEngine::new(root.clone(), cache);
+        let before = engine.ensure_initialized().unwrap();
+
+        let res = engine.apply_release(
+            &manifest,
+            &[release_id.public_key_hex.clone()],
+            &cap,
+            &[device_id.public_key_hex.clone()],
+            &device_id.node_id,
+        );
+        assert!(res.is_err(), "failing installer must fail apply_release");
+
+        let after = engine.ensure_initialized().unwrap();
+        assert_eq!(after.active_slot, before.active_slot, "active_slot must NOT flip on installer failure");
+        assert_eq!(after.active_version, before.active_version, "active_version must NOT be poisoned");
+        assert_eq!(after.max_applied_version, before.max_applied_version, "highwater must NOT be poisoned");
+        assert!(after.channel_highwater.get("shell-fabric").is_none(), "channel_highwater must NOT be poisoned");
+        assert_eq!(
+            fs::read_link(engine.shell_slots_dir().join("current")).unwrap(),
+            PathBuf::from("a"),
+            "slots/current symlink must remain on slot a"
+        );
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn grub_configs_match_write_grub_slot_env_and_squashfs_stages_into_live_dir() {
+        let work = std::env::temp_dir().join(format!("ce-ota-grub-sync-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        let root = work.join("root");
+        fs::create_dir_all(root.join("live")).unwrap();
+
+        let cache = LanReleaseCache::new(root.join("var/cache/ce-os/release-cache"));
+        let engine = OtaEngine::new(root.clone(), cache);
+        let mut st = engine.ensure_initialized().unwrap();
+        st.active_slot = SlotId::B;
+        st.active_version = "2026.12.17-r12".into();
+        engine.write_grub_slot_env(&st).unwrap();
+
+        let env_txt = fs::read_to_string(engine.grub_slot_env_path()).unwrap();
+        assert!(env_txt.contains("set ce_ota_slot=b"));
+        assert!(env_txt.contains("set CE_OTA_ACTIVE_SLOT=b"));
+
+        let grub_installed = include_str!("../../grub/ce-os-theme/grub-ce-os.cfg");
+        let grub_stick = include_str!("../../grub/ce-os-theme/grub-stick-ce-os.cfg");
+        assert!(grub_installed.contains("ce.ota.slot=${ce_ota_slot}"));
+        assert!(grub_stick.contains("ce.ota.slot=${ce_ota_slot}"));
+
+        let sq_src = work.join("zzzzzzz-ce-os-custom.squashfs");
+        fs::write(&sq_src, b"SQSH-TEST-DATA").unwrap();
+        let actions = engine
+            .install_verified_ota_payload(&sq_src, "zzzzzzz-ce-os-custom.squashfs", &[])
+            .unwrap();
+        assert!(actions.iter().any(|a| a.contains("live/zzzzzzz-ce-os-custom.squashfs")));
+        assert_eq!(fs::read(root.join("live/zzzzzzz-ce-os-custom.squashfs")).unwrap(), b"SQSH-TEST-DATA");
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn emergent_udp_discovery_finds_ephemeral_serve_cache_port() {
+        let work = std::env::temp_dir().join(format!("ce-ota-disc-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        let reg = work.join("reg");
+        fs::create_dir_all(&reg).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (bound_udp, handle) = spawn_ota_cache_discovery_responder(
+            41234,
+            "127.0.0.1".into(),
+            "node:test-seed".into(),
+            "127.0.0.1:0",
+            Arc::clone(&stop),
+        )
+        .unwrap();
+
+        let peers = discover_lan_ota_cache_peers(
+            &reg,
+            &bound_udp.to_string(),
+            Duration::from_millis(600),
+            true,
+        );
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        assert_eq!(peers, vec!["127.0.0.1:41234".to_string()]);
+        assert!(parse_valid_host_port(r#"{"ok":true,"kind":"dns"}"#).is_none());
+        assert_eq!(parse_valid_host_port("http://192.168.1.42:41234/release-cache"), Some("192.168.1.42:41234".into()));
+        let _ = fs::remove_dir_all(&work);
     }
 }

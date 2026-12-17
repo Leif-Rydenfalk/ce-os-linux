@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# [neon] ce-workspace-launch — Pure Rust COSMIC Wayland + iced Native App Workspace Launcher
-# ZERO XFCE, ZERO wmctrl polling hacks, ZERO ce-ws-place.py, ZERO low-FPS Chrome HTML wrappers!
-# System76 COSMIC (`cosmic-comp`) natively auto-tiles the launched iced apps into a smooth
-# 60-120 FPS drag-reorderable grid on Wayland/Vulkan (NVIDIA GTX 1650 Ti accelerated).
+# [neon] ce-workspace-launch — Adaptive COSMIC Wayland + XFCE/X11 Workspace Launcher
+# - Runs ce-set-display-1080p synchronously BEFORE opening windows (eliminates first-login 4K HiDPI race).
+# - When native iced Rust apps (ce-ops, ce-chat, ce-market-app) are installed, launches them into COSMIC auto-tiling.
+# - Otherwise falls back cleanly to installed real desktop apps (ce-net-browser ce://ops/dashboard,
+#   xfce4-terminal --disable-server --class=ce-os-dev-term, ce-net-browser ce://comms/hub) placed via ce-ws-place.py
+#   so login NEVER lands on an empty 0-window desktop!
 #
-# Supports: --dry-run (prints launch plan), --force
+# Supports: --dry-run (prints resolved launch plan), --force
 set -uo pipefail
 
 DRY_RUN=0
@@ -22,8 +24,8 @@ if grep -Eq '(^| )ceinstall=1( |$)' /proc/cmdline 2>/dev/null; then
   exit 0
 fi
 
-STAMP="/run/user/$(id -u)/ce-cosmic-ws-launched.stamp"
-[ -d "/run/user/$(id -u)" ] || STAMP="/dev/shm/ce-cosmic-ws-launched-$(id -u).stamp"
+STAMP="/run/user/$(id -u)/ce-ws-launched.stamp"
+[ -d "/run/user/$(id -u)" ] || STAMP="/dev/shm/ce-ws-launched-$(id -u).stamp"
 if [ "$DRY_RUN" -eq 0 ] && [ "$FORCE" -eq 0 ] && [ -f "$STAMP" ]; then
   exit 0
 fi
@@ -35,15 +37,28 @@ export WGPU_BACKEND="${WGPU_BACKEND:-vulkan}"
 CE_OPS_BIN="${CE_OPS_BIN:-/usr/local/bin/ce-ops}"
 CE_CHAT_BIN="${CE_CHAT_BIN:-/usr/local/bin/ce-chat}"
 CE_MARKET_APP_BIN="${CE_MARKET_APP_BIN:-/usr/local/bin/ce-market-app}"
+CE_BROWSER="${CE_NET_BROWSER_BIN:-/usr/local/bin/ce-net-browser}"
+CE_TERM="${CE_LAUNCH_TERMINAL_BIN:-/usr/local/bin/ce-launch-terminal}"
+WS_PLACER="${CE_WS_PLACE_BIN:-/usr/local/bin/ce-ws-place.py}"
+
+HAS_NATIVE_ICED=0
+if [ -x "$CE_OPS_BIN" ] || [ -x "$CE_CHAT_BIN" ] || [ -x "$CE_MARKET_APP_BIN" ]; then
+  HAS_NATIVE_ICED=1
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf 'DESKTOP=cosmic-wayland\n'
-  printf 'TILING=cosmic-comp-native-autotile\n'
-  printf 'WMCTRL_HACKS=none\n'
-  printf 'HTML_WRAPPER=none\n'
-  printf 'TILE_1=%s\n' "$CE_OPS_BIN"
-  printf 'TILE_2=%s\n' "$CE_CHAT_BIN"
-  printf 'TILE_3=%s\n' "$CE_MARKET_APP_BIN"
+  if [ "$HAS_NATIVE_ICED" -eq 1 ]; then
+    printf 'MODE=cosmic-iced\n'
+    printf 'TILE_1=%s\n' "$CE_OPS_BIN"
+    printf 'TILE_2=%s\n' "$CE_CHAT_BIN"
+    printf 'TILE_3=%s\n' "$CE_MARKET_APP_BIN"
+  else
+    printf 'MODE=desktop-fallback\n'
+    printf 'WS0_OBS=%s ce://ops/dashboard\n' "$CE_BROWSER"
+    printf 'WS1_DEV=xfce4-terminal --disable-server --class=ce-os-dev-term\n'
+    printf 'WS2_COMMS=%s ce://comms/hub\n' "$CE_BROWSER"
+    printf 'WS_PLACER=%s\n' "$WS_PLACER"
+  fi
   exit 0
 fi
 
@@ -51,7 +66,7 @@ fi
 [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || exit 0
 touch "$STAMP" 2>/dev/null || true
 
-# Run HiDPI/1080p display detection synchronously BEFORE launching apps so first login gets exact scale (zero autostart race!)
+# Run HiDPI/1080p display detection synchronously BEFORE launching apps (zero autostart race!)
 if [ -n "${DISPLAY:-}" ] && [ -x /usr/local/bin/ce-set-display-1080p ]; then
   /usr/local/bin/ce-set-display-1080p || true
 fi
@@ -61,17 +76,41 @@ elif [ -r /run/ce-os/hidpi-scale.env ]; then
   . /run/ce-os/hidpi-scale.env || true
 fi
 
-# Launch native iced Rust apps cleanly — cosmic-comp auto-tiles them instantly with drag-reorder!
-if [ -x "$CE_OPS_BIN" ]; then
-  "$CE_OPS_BIN" >/dev/null 2>&1 &
-  sleep 0.2
+if [ "$HAS_NATIVE_ICED" -eq 1 ]; then
+  [ -x "$CE_OPS_BIN" ] && { "$CE_OPS_BIN" >/dev/null 2>&1 & }
+  [ -x "$CE_CHAT_BIN" ] && { "$CE_CHAT_BIN" >/dev/null 2>&1 & }
+  [ -x "$CE_MARKET_APP_BIN" ] && { "$CE_MARKET_APP_BIN" >/dev/null 2>&1 & }
+  exit 0
 fi
-if [ -x "$CE_CHAT_BIN" ]; then
-  "$CE_CHAT_BIN" >/dev/null 2>&1 &
-  sleep 0.2
+
+# Fallback to real installed apps (guaranteed non-empty desktop on XFCE / X11 / live installs!)
+if [ -x "$CE_BROWSER" ]; then
+  "$CE_BROWSER" "ce://ops/dashboard" >/dev/null 2>&1 &
+  OBS_PID=$!
+  if [ -x "$WS_PLACER" ] && [ -n "${DISPLAY:-}" ]; then
+    "$WS_PLACER" --ws 0 --pid "$OBS_PID" --match "observatory" --maximize --timeout 8 >/dev/null 2>&1 || true
+  fi
+elif [ -x /usr/local/bin/ce-launch-chrome ]; then
+  /usr/local/bin/ce-launch-chrome >/dev/null 2>&1 &
 fi
-if [ -x "$CE_MARKET_APP_BIN" ]; then
-  "$CE_MARKET_APP_BIN" >/dev/null 2>&1 &
+
+if command -v xfce4-terminal >/dev/null 2>&1; then
+  xfce4-terminal --disable-server --class=ce-os-dev-term --title="ce-os DEV" --maximize >/dev/null 2>&1 &
+  DEV_PID=$!
+  if [ -x "$WS_PLACER" ] && [ -n "${DISPLAY:-}" ]; then
+    "$WS_PLACER" --ws 1 --pid "$DEV_PID" --wm-class "ce-os-dev-term" --maximize --timeout 8 >/dev/null 2>&1 || true
+  fi
+elif [ -x "$CE_TERM" ]; then
+  "$CE_TERM" >/dev/null 2>&1 &
+fi
+
+if [ -x "$CE_BROWSER" ]; then
+  "$CE_BROWSER" "ce://comms/hub" >/dev/null 2>&1 &
+  COMMS_PID=$!
+  if [ -x "$WS_PLACER" ] && [ -n "${DISPLAY:-}" ]; then
+    "$WS_PLACER" --ws 2 --pid "$COMMS_PID" --match "comms" --maximize --timeout 8 >/dev/null 2>&1 || true
+    "$WS_PLACER" --switch 0 >/dev/null 2>&1 || true
+  fi
 fi
 
 exit 0

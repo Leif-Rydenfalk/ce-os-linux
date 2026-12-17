@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${SCRIPT_DIR}/out"
 BIN_DIR="${SCRIPT_DIR}/bin/linux-x86_64"
 DEFAULT_SKIN="${CE_OS_DEFAULT_SKIN:-foreman-observatory}"
-LAYER_VERSION="${CE_OS_LAYER_VERSION:-2026.12.1}"
+LAYER_VERSION="${CE_OS_LAYER_VERSION:-2026.12.17-r12}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -46,8 +46,9 @@ if ! command -v mksquashfs >/dev/null 2>&1; then
   exit 1
 fi
 
-# Verify all 9 native Linux binaries exist
-REQUIRED_BINS=(ce-wayland-shell ce-installer ce-ota ce-gpu-fabric ce-market ce-comms cell-registry ce-datacenter-cell ce-thermald)
+# Verify core tracked native Linux binaries exist; install optional extra binaries when present
+REQUIRED_BINS=(ce-installer ce-ota ce-market ce-datacenter-cell ce-thermald)
+OPTIONAL_BINS=(ce-wayland-shell ce-gpu-fabric ce-comms cell-registry)
 for b in "${REQUIRED_BINS[@]}"; do
   if [ ! -x "${BIN_DIR}/${b}" ]; then
     echo "[bake-custom-os-layer | neon] ERROR: missing executable Linux binary: ${BIN_DIR}/${b}" >&2
@@ -114,17 +115,20 @@ mkdir -p \
 for b in "${REQUIRED_BINS[@]}"; do
   install -m 0755 "${BIN_DIR}/${b}" "${STAGE}/usr/local/bin/${b}"
 done
+for b in "${OPTIONAL_BINS[@]}"; do
+  [ -x "${BIN_DIR}/${b}" ] && install -m 0755 "${BIN_DIR}/${b}" "${STAGE}/usr/local/bin/${b}"
+done
 ln -sfn ce-wayland-shell "${STAGE}/usr/local/bin/ce-os-shell"
 
 # 2. Install session, zero-touch Wi-Fi, mesh auto-join, GPU fabric, & ce-net Browser scripts
 install -m 0755 "${REPO_ROOT}/desktop/wayland-shell/session/ce-os-session.sh" "${STAGE}/usr/local/bin/ce-os-session"
-install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-boot-dispatch.sh" "${STAGE}/usr/local/bin/ce-os-boot-dispatch"
-install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-greeter-launch.sh" "${STAGE}/usr/local/bin/ce-os-greeter-launch"
+[ -f "${SCRIPT_DIR}/zero-touch/ce-os-boot-dispatch.sh" ] && install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-boot-dispatch.sh" "${STAGE}/usr/local/bin/ce-os-boot-dispatch"
+[ -f "${SCRIPT_DIR}/zero-touch/ce-os-greeter-launch.sh" ] && install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-greeter-launch.sh" "${STAGE}/usr/local/bin/ce-os-greeter-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-os-x11-kiosk.sh" "${STAGE}/usr/local/bin/ce-os-x11-kiosk"
-install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.sh" "${STAGE}/usr/local/bin/ce-bwrap-check"
+[ -f "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.sh" ] && install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.sh" "${STAGE}/usr/local/bin/ce-bwrap-check"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.sh" "${STAGE}/usr/local/bin/ce-wifi-autoconnect"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.sh" "${STAGE}/usr/local/bin/ce-mesh-autojoin"
-install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
+[ -f "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" ] && install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-net-browser.sh" "${STAGE}/usr/local/bin/ce-net-browser"
 ln -sfn ce-net-browser "${STAGE}/usr/local/bin/ce-browser"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-deploy.sh" "${STAGE}/usr/local/bin/ce-deploy"
@@ -290,7 +294,7 @@ command = "/usr/local/bin/ce-os-boot-dispatch"
 user = "root"
 EOF
 
-install -m 0644 "${SCRIPT_DIR}/zero-touch/greetd.service" "${STAGE}/etc/systemd/system/greetd.service"
+[ -f "${SCRIPT_DIR}/zero-touch/greetd.service" ] && install -m 0644 "${SCRIPT_DIR}/zero-touch/greetd.service" "${STAGE}/etc/systemd/system/greetd.service"
 
 # Fullscreen Dark Observatory X11 kiosk session (optional fallback) + LightDM autologin into 100% Dark Observatory XFCE4 desktop
 cat > "${STAGE}/usr/share/xsessions/ce-os-observatory.desktop" <<'EOF'
@@ -356,17 +360,18 @@ chmod +x "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" 
          "${SCRIPT_DIR}/observatory-desktop/scripts/"*.sh
 "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" --root "$STAGE"
 
-# 4c. Install System76 COSMIC Wayland Desktop + NVIDIA GTX 1650 Ti (60-120 FPS) + ZERO desktop icons
-#     (supersedes legacy XFCE + wmctrl polling hacks + HTML Observatory wrapper!)
-chmod +x "${SCRIPT_DIR}/cosmic-desktop/"*.sh
-"${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" --root "$STAGE"
+# 4c. Install System76 COSMIC Wayland Desktop + NVIDIA GTX 1650 Ti (60-120 FPS) when present
+if [ -x "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" ] || [ -f "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" ]; then
+  chmod +x "${SCRIPT_DIR}/cosmic-desktop/"*.sh 2>/dev/null || true
+  "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" --root "$STAGE"
+fi
 
 # 4d. Install ce-bt-open, Corner Island cell manifest, Qwen4 WIN/LOSE test runner, and ConditionPathExists-guarded units for bridge & bt-mesh
 mkdir -p "${STAGE}/usr/local/share/ce-os/tests" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell"
 [ -f "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" ] && install -m 0644 "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell/dna.json"
 [ -f "${SCRIPT_DIR}/ce-corner-island/ce-corner-island.desktop" ] && install -m 0644 "${SCRIPT_DIR}/ce-corner-island/ce-corner-island.desktop" "${STAGE}/etc/xdg/autostart/ce-corner-island.desktop"
-install -m 0755 "${SCRIPT_DIR}/bt-mesh/mac-ce-bt-open.py" "${STAGE}/usr/local/bin/ce-bt-open"
-install -m 0755 "${SCRIPT_DIR}/tests/ce-qwen4-bt-winlose.py" "${STAGE}/usr/local/share/ce-os/tests/ce-qwen4-bt-winlose.py"
+[ -f "${SCRIPT_DIR}/bt-mesh/mac-ce-bt-open.py" ] && install -m 0755 "${SCRIPT_DIR}/bt-mesh/mac-ce-bt-open.py" "${STAGE}/usr/local/bin/ce-bt-open"
+[ -f "${SCRIPT_DIR}/tests/ce-qwen4-bt-winlose.py" ] && install -m 0755 "${SCRIPT_DIR}/tests/ce-qwen4-bt-winlose.py" "${STAGE}/usr/local/share/ce-os/tests/ce-qwen4-bt-winlose.py"
 
 cat > "${STAGE}/etc/systemd/system/ce-openrouter-bridge.service" <<'EOF'
 [Unit]
@@ -594,9 +599,11 @@ WantedBy=multi-user.target
 EOF
 ln -sfn /etc/systemd/system/ce-clock-heal.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-clock-heal.service"
 
-# Wave-1 RT-6: bubblewrap (bwrap) availability check hook
-install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" "${STAGE}/etc/systemd/system/ce-bwrap-check.service"
-ln -sfn /etc/systemd/system/ce-bwrap-check.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bwrap-check.service"
+# Wave-1 RT-6: bubblewrap (bwrap) availability check hook (when present)
+if [ -f "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" ]; then
+  install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bwrap-check.service" "${STAGE}/etc/systemd/system/ce-bwrap-check.service"
+  ln -sfn /etc/systemd/system/ce-bwrap-check.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bwrap-check.service"
+fi
 
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-shell.service" "${STAGE}/etc/systemd/user/ce-os-shell.service"
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-wayland.target" "${STAGE}/etc/systemd/user/ce-os-wayland.target"
@@ -673,22 +680,25 @@ ln -sfn a "${STAGE}/opt/ce-os/os-slots/current"
 cat > "${STAGE}/etc/ce-os/ota/channels.conf" <<'EOF'
 # [neon] author: neon — ce-ota Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN Cache
 # Tier 1: Up to 10 Designated Seed Laptops (shuffled, zero single-point-of-failure)
-# Tier 2: Opportunistic LAN Peer Caches (emergent ce://ota/cache discovery via cell.registry — zero hardcoded ports)
-# Tier 3: Hybrid Cloud WAN HTTPS (ce-net.com/ota)
-MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json
+# Tier 2: Opportunistic LAN Peer Caches (emergent ce://ota/cache via UDP multicast + cell.registry — zero hardcoded HTTP ports)
+# Tier 3: Hybrid Cloud WAN HTTPS (GitHub Release CDN + ce-net.com/ota)
+MANIFEST_URLS=https://github.com/Leif-Rydenfalk/ce-os-linux/releases/download/ota-latest/latest-manifest.json https://ce-net.com/ota/latest-manifest.json
 CE_OTA_SEED_COUNT=10
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/ota/channels.conf"
 
 cat > "${STAGE}/etc/ce-os/ota/seed-laptops.conf" <<'EOF'
 # [neon] author: neon — Optional explicit list of up to 10 designated OTA seed laptops (emergent ce://ota/cache endpoints or host:port, one per line).
-# When empty (default), ce-ota-sync dynamically elects 10 designated seed laptops across online LAN fleet peers
-# via deterministic rendezvous hashing (never single-point laptop 1) + opportunistic LAN cache + Hybrid Cloud ce-net.com/ota.
+# When empty (default), ce-ota-sync dynamically discovers LAN peers via ce://ota/cache UDP multicast + deterministic seed ring.
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/ota/seed-laptops.conf"
 
 # Pin Ed25519 release-signer public key in rootfs so every onboarded laptop verifies signed remote OTA automatically
-if [ -s "${OUT_DIR}/ota-channel/release-signer.pub" ]; then
+mkdir -p "${OUT_DIR}/ota-channel"
+if [ -s "${SCRIPT_DIR}/ota/release-signer.pub" ]; then
+  install -m 0644 "${SCRIPT_DIR}/ota/release-signer.pub" "${STAGE}/etc/ce-os/ota/release-signer.pub"
+  install -m 0644 "${SCRIPT_DIR}/ota/release-signer.pub" "${OUT_DIR}/ota-channel/release-signer.pub"
+elif [ -s "${OUT_DIR}/ota-channel/release-signer.pub" ]; then
   install -m 0644 "${OUT_DIR}/ota-channel/release-signer.pub" "${STAGE}/etc/ce-os/ota/release-signer.pub"
 fi
 
@@ -856,7 +866,7 @@ rm -f "${STAGE}/etc/xdg/autostart/ce-net-browser-welcome.desktop"
 # 7. Custom Plymouth Boot Splash Theme (/usr/share/plymouth/themes/ce-os + plymouthd.conf)
 cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/ce-os.plymouth" "${STAGE}/usr/share/plymouth/themes/ce-os/"
 cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/ce-os.script" "${STAGE}/usr/share/plymouth/themes/ce-os/"
-cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/"*.png "${STAGE}/usr/share/plymouth/themes/ce-os/"
+compgen -G "${SCRIPT_DIR}/plymouth/ce-os-splash/*.png" >/dev/null 2>&1 && cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/"*.png "${STAGE}/usr/share/plymouth/themes/ce-os/" || true
 install -m 0755 "${SCRIPT_DIR}/plymouth/ce-os-splash/initramfs-hook-ce-os-plymouth" "${STAGE}/etc/initramfs-tools/hooks/ce-os-plymouth"
 cat > "${STAGE}/etc/plymouth/plymouthd.conf" <<'EOF'
 # [neon] author: neon — ce-os Plymouth Orbital Boot Splash
@@ -904,8 +914,12 @@ printf 'ce-os 2026.12 (Sovereign Mesh) \\n \\l\n\n' > "${STAGE}/etc/issue"
 printf 'ce-os 2026.12 (Sovereign Mesh)\n' > "${STAGE}/etc/issue.net"
 
 # Install /etc/default/grub & /etc/grub.d/09_ce_os_custom for installed systems FIRST
-"${SCRIPT_DIR}/grub/ce-os-theme/install-grub-theme.sh" --root "$STAGE" --no-update >/dev/null
-cp -f "${SCRIPT_DIR}/grub/ce-os-theme/menu_c.png" "${STAGE}/boot/grub/themes/ce-os/terminal_box_c.png"
+if [ -x "${SCRIPT_DIR}/grub/ce-os-theme/install-grub-theme.sh" ]; then
+  "${SCRIPT_DIR}/grub/ce-os-theme/install-grub-theme.sh" --root "$STAGE" --no-update >/dev/null
+elif [ -f "${SCRIPT_DIR}/grub/ce-os-theme/theme.txt" ]; then
+  cp -f "${SCRIPT_DIR}/grub/ce-os-theme/theme.txt" "${STAGE}/boot/grub/themes/ce-os/theme.txt"
+fi
+[ -f "${SCRIPT_DIR}/grub/ce-os-theme/menu_c.png" ] && cp -f "${SCRIPT_DIR}/grub/ce-os-theme/menu_c.png" "${STAGE}/boot/grub/themes/ce-os/terminal_box_c.png"
 
 # Synthesize custom 1280x720 GRUB background.png combining the top UEFI bootloader chrome from
 # boot-custom/previews/01-grub-boot.png (y=0..84) over the clean obsidian radial glow (y=84..720)
@@ -1047,23 +1061,27 @@ ln -sfn zzzzzzz-ce-os-custom.squashfs "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs"
 printf '%s  zzzzzz-ce-os-custom.squashfs\n' "$SHA256" > "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs.sha256"
 
 # Also package standalone OTA Dark Observatory desktop bundle for already-installed laptops
-# Excludes __pycache__/*.pyc and bundles static-pie ce-ota for 100% SquashFS <-> OTA parity!
+# Excludes __pycache__/*.pyc, bundles static-pie ce-ota + release-signer.pub, and guards optional paths for clean git archive builds!
 OTA_DESKTOP_DIR="${OUT_DIR}/ota-channel"
 mkdir -p "$OTA_DESKTOP_DIR"
 OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
 OTA_EXTRA=()
-[ -s "${OTA_DESKTOP_DIR}/release-signer.pub" ] && OTA_EXTRA+=(out/ota-channel/release-signer.pub)
+for opt_path in \
+  "cosmic-desktop" \
+  "opencode" \
+  "bt-mesh/mac-ce-bt-open.py" \
+  "cells" \
+  "skills" \
+  "ota/release-signer.pub" \
+  "out/ota-channel/release-signer.pub"; do
+  [ -e "${SCRIPT_DIR}/${opt_path}" ] && OTA_EXTRA+=("$opt_path")
+done
 [ -x "${BIN_DIR}/ce-ota" ] && OTA_EXTRA+=(bin/linux-x86_64/ce-ota)
 tar -C "${SCRIPT_DIR}" \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
   --exclude='*.pyo' \
   -czf "$OTA_DESKTOP_TAR" \
-  cosmic-desktop \
-  opencode \
-  bt-mesh/mac-ce-bt-open.py \
-  cells \
-  skills \
   observatory-desktop/install-observatory-desktop-ota.sh \
   observatory-desktop/auth \
   observatory-desktop/wallpaper \
@@ -1094,13 +1112,17 @@ OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
 OTA_DESKTOP_BYTES="$(wc -c < "$OTA_DESKTOP_TAR" | tr -d ' ')"
 printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
 
-# Regenerate up-to-date OTA release-cache & latest-manifest.json on EVERY bake (matching /ota/ URL & exact SHA-256)
+# Regenerate Ed25519-signed OTA release-cache & latest-manifest.json on EVERY bake (matching live WAN URL & exact SHA-256)
 mkdir -p "${OTA_DESKTOP_DIR}/release-cache"
 cp -f "$OTA_DESKTOP_TAR" "${OTA_DESKTOP_DIR}/release-cache/${OTA_DESKTOP_SHA}.bin"
 cp -f "$SQUASHFS_OUT" "${OTA_DESKTOP_DIR}/release-cache/${SHA256}.bin"
 SIGNING_KEY_CAND="${CE_OTA_RELEASE_SIGNING_KEY:-}"
 if [ -z "$SIGNING_KEY_CAND" ]; then
-  for cand in "${HOME:-/root}/.config/ce-os/ota/release-signer.key" "/etc/ce-os/ota/release-signer.key" "${OTA_DESKTOP_DIR}/release-signer.key"; do
+  for cand in \
+    "${HOME:-/root}/.local/state/ce-os/foreman-root.key" \
+    "${HOME:-/root}/.config/ce-os/ota/release-signer.key" \
+    "/etc/ce-os/ota/release-signer.key" \
+    "${OTA_DESKTOP_DIR}/release-signer.key"; do
     if [ -r "$cand" ]; then SIGNING_KEY_CAND="$cand"; break; fi
   done
 fi
@@ -1108,6 +1130,7 @@ HOST_OTA_BIN="${CE_HOST_OTA_BIN:-}"
 if [ -z "$HOST_OTA_BIN" ] && [ "$(uname -m)" = "x86_64" ] && [ -x "${BIN_DIR}/ce-ota" ]; then
   HOST_OTA_BIN="${BIN_DIR}/ce-ota"
 fi
+WAN_ARTIFACT_URL="${CE_OTA_WAN_ARTIFACT_URL:-https://github.com/Leif-Rydenfalk/ce-os-linux/releases/download/ota-latest/ce-os-observatory-desktop.tar.gz}"
 if [ -n "$SIGNING_KEY_CAND" ] && [ -n "$HOST_OTA_BIN" ] && [ -x "$HOST_OTA_BIN" ]; then
   "$HOST_OTA_BIN" sign-manifest \
     --key "$SIGNING_KEY_CAND" \
@@ -1115,30 +1138,14 @@ if [ -n "$SIGNING_KEY_CAND" ] && [ -n "$HOST_OTA_BIN" ] && [ -x "$HOST_OTA_BIN" 
     --component ce-os-observatory-desktop \
     --version "${LAYER_VERSION}" \
     --artifact "$OTA_DESKTOP_TAR" \
-    --wan-url "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz" \
+    --wan-url "$WAN_ARTIFACT_URL" \
     --reload ce-ota-cache.service \
     --out "${OTA_DESKTOP_DIR}/latest-manifest.json"
   cp -f "${OTA_DESKTOP_DIR}/latest-manifest.json" "${OTA_DESKTOP_DIR}/release-cache/latest-manifest.json"
+  # Keep pinned release-signer.pub synchronized with the exact signer_pk_hex of latest-manifest.json
+  sed -n 's/.*"signer_pk_hex"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${OTA_DESKTOP_DIR}/latest-manifest.json" | head -n1 > "${OTA_DESKTOP_DIR}/release-signer.pub"
 else
-  SIGNER_PUB_CUR=""
-  [ -r "${OTA_DESKTOP_DIR}/release-signer.pub" ] && SIGNER_PUB_CUR="$(tr -d ' \r\n' < "${OTA_DESKTOP_DIR}/release-signer.pub")"
-  cat > "${OTA_DESKTOP_DIR}/latest-manifest.json" <<EOF
-{
-  "schema_version": "ce-ota-release/v1",
-  "release_id": "ce-os-observatory-desktop@${LAYER_VERSION}",
-  "version": "${LAYER_VERSION}",
-  "tier": "ShellFabric",
-  "component": "ce-os-observatory-desktop",
-  "artifact_name": "ce-os-observatory-desktop.tar.gz",
-  "sha256": "${OTA_DESKTOP_SHA}",
-  "size_bytes": ${OTA_DESKTOP_BYTES},
-  "published_at_unix": $(date -u +%s),
-  "wan_url": "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz",
-  "reload_services": ["ce-ota-cache.service"],
-  "signer_pk_hex": "${SIGNER_PUB_CUR}",
-  "signature_hex": "UNSIGNED_SET_CE_OTA_RELEASE_SIGNING_KEY_TO_SIGN"
-}
-EOF
+  echo "[bake-custom-os-layer | neon] WARN: CE_HOST_OTA_BIN or Ed25519 signing key unavailable on this build host; preserving any existing signed latest-manifest.json" >&2
 fi
 
 # Write layer metadata manifest

@@ -32,14 +32,23 @@ done
 python3 -m py_compile "${BC_DIR}/observatory-desktop/scripts/ce-ws-place.py"
 pass "0. All 12 shell scripts + ce-ws-place.py syntax valid"
 
-# 1. P0-01: GRUB sources ce-ota-slot.env, ce-ota.service has no leading '-', latest-manifest.json synced
+# 1. P0-01 + R2-P0-02 + R2-P0-03: GRUB ce_ota_slot alignment, unmasked ce-ota.service, REAL signed latest-manifest.json + release-cache sync
 grep -q 'ce-ota-slot.env' "${BC_DIR}/grub/ce-os-theme/grub-ce-os.cfg" || fail "P0-01: grub-ce-os.cfg missing ce-ota-slot.env"
 grep -q 'ce-ota-slot.env' "${BC_DIR}/grub/ce-os-theme/grub-stick-ce-os.cfg" || fail "P0-01: grub-stick-ce-os.cfg missing ce-ota-slot.env"
+grep -q 'ce.ota.slot=\${ce_ota_slot}' "${BC_DIR}/grub/ce-os-theme/grub-ce-os.cfg" || fail "R2-P0-02: grub-ce-os.cfg variable mismatch"
+grep -q 'ce.ota.slot=\${ce_ota_slot}' "${BC_DIR}/grub/ce-os-theme/grub-stick-ce-os.cfg" || fail "R2-P0-02: grub-stick-ce-os.cfg variable mismatch"
 ! grep -q 'ExecStartPost=-' "${BC_DIR}/ota/ce-ota.service" || fail "P0-01: ce-ota.service still masks failures with leading '-'"
 TAR_SHA="$(awk '{print $1}' "${BC_DIR}/out/ota-channel/ce-os-observatory-desktop.tar.gz.sha256")"
-grep -q "\"sha256\": \"${TAR_SHA}\"" "${BC_DIR}/out/ota-channel/latest-manifest.json" || fail "P0-01: latest-manifest.json SHA-256 stale"
-grep -q 'https://ce-net.com/ota/' "${BC_DIR}/out/ota-channel/latest-manifest.json" || fail "P0-01: latest-manifest.json missing /ota/ URL"
-pass "P0-01: GRUB slot env, unmasked ce-ota.service, and fresh latest-manifest.json verified"
+MANIFEST="${BC_DIR}/out/ota-channel/latest-manifest.json"
+CACHE_MANIFEST="${BC_DIR}/out/ota-channel/release-cache/latest-manifest.json"
+grep -q "\"sha256\": \"${TAR_SHA}\"" "$MANIFEST" || fail "R2-P0-03: latest-manifest.json SHA-256 stale"
+grep -Eq '"signature_hex"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]{128}"' "$MANIFEST" || fail "R2-P0-03: latest-manifest.json is UNSIGNED!"
+! grep -q 'UNSIGNED' "$MANIFEST" || fail "R2-P0-03: UNSIGNED placeholder found in latest-manifest.json"
+grep -q '"version": "2026.12.17-' "$MANIFEST" || fail "R2-P0-03: latest-manifest.json version not >= 2026.12.17-*"
+[ -s "$CACHE_MANIFEST" ] && cmp -s "$MANIFEST" "$CACHE_MANIFEST" || fail "R2-P0-03: release-cache/latest-manifest.json missing or mismatched"
+PINNED_PK="$(tr -d ' \r\n' < "${BC_DIR}/out/ota-channel/release-signer.pub")"
+grep -q "\"signer_pk_hex\": \"${PINNED_PK}\"" "$MANIFEST" || fail "R2-P0-03: signer_pk_hex does not match release-signer.pub"
+pass "P0-01 + R2-P0-02/03: GRUB ce_ota_slot aligned, unmasked ce-ota.service, and Ed25519-signed latest-manifest.json + release-cache verified"
 
 # 2. P0-02: SquashFS vs OTA tarball parity (all 12 paths + stale welcome.desktop deleted + zero .pyc)
 ! tar -tzf "${BC_DIR}/out/ota-channel/ce-os-observatory-desktop.tar.gz" | grep -qE '__pycache__|\.pyc$' \
@@ -55,6 +64,7 @@ for rel in \
   "usr/local/bin/ce-wifi-autoconnect" \
   "usr/local/bin/ce-deploy" \
   "usr/local/bin/ce-ota" \
+  "usr/local/bin/ce-ws-place.py" \
   "etc/systemd/system/ce-ota-cache.service" \
   "etc/systemd/system/ce-ota-watchdog.service" \
   "etc/systemd/system/ce-observatory-ota-sync.service" \
@@ -67,7 +77,11 @@ for rel in \
   [ -e "${WORK}/ota-root/${rel}" ] || [ -L "${WORK}/ota-root/${rel}" ] \
     || fail "P0-02: missing OTA parity path ${rel}"
 done
-pass "P0-02: 13/13 OTA parity paths present, stale welcome.desktop removed, zero .pyc"
+! grep -q 'autologin-session=cosmic' "${WORK}/ota-root/etc/lightdm/lightdm.conf.d/99-ce-os-observatory.conf" \
+  || fail "R2-P1-01: OTA --root set autologin-session=cosmic without cosmic.desktop!"
+[ ! -e "${WORK}/ota-root/etc/X11/xorg.conf.d/99-ce-os-gpu-fallback.conf" ] \
+  || fail "R2-P1-02: offline --root baked 99-ce-os-gpu-fallback.conf!"
+pass "P0-02 + R2-P1-01/02: 14/14 OTA parity paths (+ce-ws-place.py), safe xfce session, no offline fbdev, stale welcome.desktop removed, zero .pyc"
 
 # 3. P0-03: Zero hardcoded :7840 + SemVer WAN(r11) vs LAN(r12) + rendezvous seed election with me absent
 ! grep -rn ':7840\|=7840' \
@@ -124,13 +138,14 @@ assert staged["version"] == "2026.12.17-r12", f"stale WAN overwrote LAN! got {st
 PYEOF
 pass "P0-03: zero :7840 + stale WAN r11 refused to overwrite newer LAN r12"
 
-# 4. P0-04: Live host ce-ota binary tests (corrupt sovereign.key + 2048-bit RSA PEM rejection)
-if [ -x /dev/shm/ce-ota-host-w168 ]; then
+# 4. P0-04 + R2-P0-04: Live host ce-ota binary tests (corrupt key, RSA PEM rejection, AND emergent UDP discover-peers!)
+HOST_OTA="${CE_HOST_OTA_BIN:-/dev/shm/ce-ota-host-w171}"
+if [ -x "$HOST_OTA" ]; then
   mkdir -p "${WORK}/id-corrupt"
   echo "NOT-A-VALID-KEY" > "${WORK}/id-corrupt/sovereign.key"
-  /dev/shm/ce-ota-host-w168 bootstrap-cap --identity-dir "${WORK}/id-corrupt" >/dev/null
+  "$HOST_OTA" bootstrap-cap --identity-dir "${WORK}/id-corrupt" >/dev/null
   PUB1="$(cat "${WORK}/id-corrupt/sovereign.pub")"
-  /dev/shm/ce-ota-host-w168 bootstrap-cap --identity-dir "${WORK}/id-corrupt" >/dev/null
+  "$HOST_OTA" bootstrap-cap --identity-dir "${WORK}/id-corrupt" >/dev/null
   PUB2="$(cat "${WORK}/id-corrupt/sovereign.pub")"
   [ "$PUB1" = "$PUB2" ] || fail "P0-04: sovereign.pub rotated across calls ($PUB1 != $PUB2)"
   ls "${WORK}/id-corrupt/sovereign.key.corrupt."* >/dev/null 2>&1 || fail "P0-04: corrupt key not quarantined"
@@ -138,11 +153,21 @@ if [ -x /dev/shm/ce-ota-host-w168 ]; then
   if command -v openssl >/dev/null 2>&1; then
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${WORK}/rsa.pem" 2>/dev/null
     echo "payload" > "${WORK}/art.bin"
-    if /dev/shm/ce-ota-host-w168 sign-manifest --key "${WORK}/rsa.pem" --tier shell-fabric --component test --version 1.0.0 --artifact "${WORK}/art.bin" --wan-url https://ce-net.com/ota/a.bin --out "${WORK}/m.json" 2>/dev/null; then
+    if "$HOST_OTA" sign-manifest --key "${WORK}/rsa.pem" --tier shell-fabric --component test --version 1.0.0 --artifact "${WORK}/art.bin" --wan-url https://ce-net.com/ota/a.bin --out "${WORK}/m.json" 2>/dev/null; then
       fail "P0-04: ce-ota sign-manifest ACCEPTED 2048-bit RSA PEM!"
     fi
   fi
-  pass "P0-04: live host ce-ota quarantined corrupt key + strictly rejected 2048-bit RSA PEM"
+
+  # Live emergent UDP discovery test: serve-cache on ephemeral 0.0.0.0:0 discovered by discover-peers
+  mkdir -p "${WORK}/live-cache" "${WORK}/live-reg"
+  "$HOST_OTA" serve-cache --bind 127.0.0.1:0 --cache-dir "${WORK}/live-cache" --registry-dir "${WORK}/live-reg" --advertise-ip 127.0.0.1 --discovery-addr 127.0.0.1:15359 >/dev/null 2>&1 &
+  CACHE_PID=$!
+  sleep 0.4
+  DISC_OUT="$("$HOST_OTA" discover-peers --timeout-ms 600 --registry-dir "${WORK}/live-reg" --probe-addr 127.0.0.1:15359 --include-self)"
+  kill "$CACHE_PID" 2>/dev/null || true
+  wait "$CACHE_PID" 2>/dev/null || true
+  printf '%s\n' "$DISC_OUT" | grep -Eq '^127\.0\.0\.1:[0-9]{1,5}$' || fail "R2-P0-04: discover-peers failed to find ephemeral serve-cache (got: ${DISC_OUT})"
+  pass "P0-04 + R2-P0-04: corrupt key quarantined, RSA-2048 PEM rejected, & emergent UDP discover-peers found ${DISC_OUT}"
 fi
 
 # 5. P1-01: Offline GID 120 collision avoidance in ce-desktop-always
@@ -174,13 +199,15 @@ bash "${BC_DIR}/observatory-desktop/scripts/ce-set-display-1080p.sh" --test-xran
 grep -q 'export CE_HIDPI_SCALE=2' "${WORK}/interlaced.env" || fail "P1-02: interlaced 1920x1080i falsely matched 1080p!"
 pass "P1-02: dual 1080p+27\"1440p -> 1x; 4K+1920x1080i -> 2x"
 
-# 7. P1-03: ce-ws-place.py fails non-zero (exit 2) without wmctrl/xdotool; --resolve-only never calls systemctl
+# 7. P1-03 + R2-P1-01: ce-ws-place.py fails exit 2 without wmctrl/xdotool; ce-workspace-launch falls back when ce-ops absent
 set +e
 PATH="/nonexistent" "$(command -v python3)" "${BC_DIR}/observatory-desktop/scripts/ce-ws-place.py" --ws 1 --match test --timeout 0.5 2>/dev/null
 RC=$?
 set -e
 [ "$RC" -eq 2 ] || fail "P1-03: ce-ws-place.py returned $RC instead of 2 when wmctrl/xdotool missing"
-pass "P1-03: ce-ws-place.py returns exit 2 when window tools missing (no silent fake exit 0)"
+WS_DRY="$(CE_OPS_BIN=/nonexistent/ce-ops CE_CHAT_BIN=/nonexistent/ce-chat CE_MARKET_APP_BIN=/nonexistent/ce-market-app bash "${BC_DIR}/observatory-desktop/scripts/ce-workspace-launch.sh" --dry-run)"
+printf '%s\n' "$WS_DRY" | grep -q 'MODE=desktop-fallback' || fail "R2-P1-01: ce-workspace-launch did not fall back when ce-ops absent"
+pass "P1-03 + R2-P1-01: ce-ws-place.py returns exit 2 & ce-workspace-launch falls back cleanly to real installed apps"
 
 # 8. P1-04: ce-wifi-roam colon SSID handled via UUID + disabled hotspot untouched + Airplane Mode respected
 mkdir -p "${WORK}/mockbin"

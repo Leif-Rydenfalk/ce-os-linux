@@ -78,7 +78,7 @@ if [ -r "$CHANNELS_CONF" ]; then
 fi
 
 if [ -z "$MANIFEST_URLS" ]; then
-  MANIFEST_URLS="https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json"
+  MANIFEST_URLS="https://github.com/Leif-Rydenfalk/ce-os-linux/releases/download/ota-latest/latest-manifest.json https://ce-net.com/ota/latest-manifest.json"
 fi
 
 # 2. Build 2 LAN tiers: up to 10 Designated Seed Laptops + Opportunistic LAN Cache Peers
@@ -88,18 +88,23 @@ IS_DESIGNATED_SEED=0
 
 normalize_hp() {
   local hp="$1"
+  # Strictly reject whitespace, JSON braces, quotes, or control characters (prevents JSON/arg injection!)
+  case "$hp" in
+    ""|*"{"*|*"}"*|*"\""*|*" "*|*$'\t'*|*$'\n'*) return 0 ;;
+  esac
   hp="${hp#http://}"
   hp="${hp#https://}"
   hp="${hp%%/*}"
-  case "$hp" in
-    "") return 0 ;;
-    *:*) printf '%s' "$hp" ;;
-    *)
-      if [ -n "$LAN_PORT" ]; then
-        printf '%s:%s' "$hp" "$LAN_PORT"
-      fi
-      ;;
-  esac
+  if [[ "$hp" =~ ^[A-Za-z0-9._-]+:[0-9]{1,5}$ ]]; then
+    local port="${hp##*:}"
+    if [ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] 2>/dev/null; then
+      printf '%s' "$hp"
+    fi
+  elif [[ "$hp" =~ ^[A-Za-z0-9._-]+$ ]] && [ -n "$LAN_PORT" ] && [[ "$LAN_PORT" =~ ^[0-9]{1,5}$ ]]; then
+    if [ "$LAN_PORT" -ge 1 ] 2>/dev/null && [ "$LAN_PORT" -le 65535 ] 2>/dev/null; then
+      printf '%s:%s' "$hp" "$LAN_PORT"
+    fi
+  fi
 }
 
 add_unique_seed() {
@@ -155,16 +160,11 @@ if [ -r "${R}/etc/ce-os/ota/lan-peers" ]; then
   done < "${R}/etc/ce-os/ota/lan-peers"
 fi
 
-# Emergent cell.registry lookup for ota.cache peers (ce://ota/cache)
-if [ -z "$R" ]; then
-  if command -v ce >/dev/null 2>&1; then
-    ep="$(timeout 2 ce cell resolve ota.cache 2>/dev/null || true)"
-    [ -n "$ep" ] && add_unique_seed "$ep"
-  fi
-  if command -v ce-scale >/dev/null 2>&1; then
-    ep="$(timeout 2 ce-scale resolve ota.cache 2>/dev/null || true)"
-    [ -n "$ep" ] && add_unique_seed "$ep"
-  fi
+# Emergent LAN UDP multicast + local cell.registry discovery for ce://ota/cache peers
+if [ -x "$OTA_BIN" ]; then
+  while IFS= read -r disc_hp; do
+    [ -n "$disc_hp" ] && add_unique_seed "$disc_hp"
+  done < <("$OTA_BIN" discover-peers --timeout-ms 1200 --registry-dir "$REGISTRY_DIR" 2>/dev/null || true)
 fi
 
 # 2c. Dynamic LAN fleet discovery via ce-scale status:

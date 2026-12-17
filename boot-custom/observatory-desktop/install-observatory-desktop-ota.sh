@@ -125,6 +125,7 @@ install -m 0644 "${SCRIPT_DIR}/scripts/ce-os-gpu-env.conf" "${R}/etc/environment
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-gpu-run.sh" "${R}/usr/local/bin/ce-gpu-run"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-set-display-1080p.sh" "${R}/usr/local/bin/ce-set-display-1080p"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-workspace-launch.sh" "${R}/usr/local/bin/ce-workspace-launch"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-ws-place.py" "${R}/usr/local/bin/ce-ws-place.py"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-qwen4.sh" "${R}/usr/local/bin/ce-launch-qwen4"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-comms.sh" "${R}/usr/local/bin/ce-launch-comms"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-games.sh" "${R}/usr/local/bin/ce-launch-games"
@@ -268,8 +269,8 @@ fi
 if [ ! -f "${R}/etc/ce-os/ota/channels.conf" ]; then
   cat > "${R}/etc/ce-os/ota/channels.conf" <<'EOF'
 # ce-os Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN OTA config
-# LAN cache peers are discovered emergently via ce://ota/cache (zero hardcoded ports).
-MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json
+# LAN cache peers are discovered emergently via ce://ota/cache (UDP multicast + cell.registry — zero hardcoded HTTP ports).
+MANIFEST_URLS=https://github.com/Leif-Rydenfalk/ce-os-linux/releases/download/ota-latest/latest-manifest.json https://ce-net.com/ota/latest-manifest.json
 CE_OTA_SEED_COUNT=10
 EOF
   chmod 0644 "${R}/etc/ce-os/ota/channels.conf"
@@ -278,8 +279,12 @@ if [ ! -f "${R}/etc/ce-os/ota/seed-laptops.conf" ]; then
   printf '# Optional explicit list of up to 10 designated OTA seed laptops (emergent ce://ota/cache endpoints or host:port)\n' > "${R}/etc/ce-os/ota/seed-laptops.conf"
   chmod 0644 "${R}/etc/ce-os/ota/seed-laptops.conf"
 fi
-if [ ! -s "${R}/etc/ce-os/ota/release-signer.pub" ] && [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
-  install -m 0644 "${PARENT_DIR}/out/ota-channel/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
+if [ ! -s "${R}/etc/ce-os/ota/release-signer.pub" ]; then
+  if [ -s "${PARENT_DIR}/ota/release-signer.pub" ]; then
+    install -m 0644 "${PARENT_DIR}/ota/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
+  elif [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
+    install -m 0644 "${PARENT_DIR}/out/ota-channel/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
+  fi
 fi
 
 # 10. If installing onto a live system (no --root), refresh icon caches, reconcile desktop autologin, enable/start ALL OTA & Wi-Fi units, apply to all existing users, and reload desktop

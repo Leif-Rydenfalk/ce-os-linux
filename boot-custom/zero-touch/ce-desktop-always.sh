@@ -9,13 +9,14 @@ set -euo pipefail
 ROOT=""
 CMDLINE_FILE="/proc/cmdline"
 DRI_DIR="/dev/dri"
+DRI_DIR_EXPLICIT=0
 QUIET=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) ROOT="${2:?missing path for --root}"; shift 2 ;;
     --cmdline) CMDLINE_FILE="${2:?missing path for --cmdline}"; shift 2 ;;
-    --dri-dir) DRI_DIR="${2:?missing path for --dri-dir}"; shift 2 ;;
+    --dri-dir) DRI_DIR="${2:?missing path for --dri-dir}"; DRI_DIR_EXPLICIT=1; shift 2 ;;
     --quiet) QUIET=1; shift ;;
     -h|--help)
       echo "Usage: $0 [--root <target-root>] [--cmdline <file>] [--dri-dir <dir>] [--quiet]"
@@ -117,7 +118,7 @@ resolve_xsession() {
       return 0
     fi
   fi
-  printf '%s\n' "cosmic"
+  printf '%s\n' "xfce"
 }
 
 TARGET_USER="$(resolve_desktop_user || true)"
@@ -251,6 +252,12 @@ fi
 
 # 4. Safe GPU / DRM modeset fallback for old or broken laptop GPUs
 # Healthy GPUs with /dev/dri/card* keep 100% native Mesa/Vulkan hardware acceleration!
+# Skip GPU probing in offline --root mode unless --dri-dir was explicitly passed (prevents headless CI hosts
+# without /dev/dri/card* from accidentally baking Driver "fbdev" into an offline rootfs image!).
+if [ -n "$R" ] && [ "$DRI_DIR_EXPLICIT" -eq 0 ]; then
+  exit 0
+fi
+
 # Wait for udev DRM probe settle (i915/amdgpu/nouveau can finish 1-3s after systemd-udevd)
 # before concluding HAS_DRM_CARD=0 so we NEVER mistakenly write Driver "fbdev" on healthy laptops!
 HAS_DRM_CARD=0

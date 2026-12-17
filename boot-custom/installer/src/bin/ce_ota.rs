@@ -12,9 +12,10 @@
 use anyhow::{anyhow, Context, Result};
 use ce_installer::cap::{now_unix, CapabilityToken};
 use ce_installer::ota::{
-    bootstrap_device_ota_cap, evaluate_watchdog, load_signing_key_file, serve_release_cache_http,
+    bootstrap_device_ota_cap, detect_lan_ipv4, discover_lan_ota_cache_peers, evaluate_watchdog,
+    load_signing_key_file, serve_release_cache_http, spawn_ota_cache_discovery_responder,
     HealthProbe, HealthSnapshot, LanReleaseCache, LiveSystemHealthProbe, OtaEngine,
-    OtaReleaseManifest, OtaTier,
+    OtaReleaseManifest, OtaTier, OTA_DISCOVERY_MCAST_GROUP, OTA_DISCOVERY_MCAST_PORT,
 };
 use std::env;
 use std::fs;
@@ -37,7 +38,8 @@ fn print_usage() {
                         [--lan-peer host:port]... [--wan-root <dir>] [--allow-rollback]\n\
            ce-ota watchdog [--target-root /] [--force-now-unix <ts>] [--simulate-healthy | --simulate-unhealthy]\n\
            ce-ota rollback --cap <cap.json> --cap-root-pk <hex> --node-id <id> [--target-root /] [--reason <msg>]\n\
-           ce-ota serve-cache --bind <0.0.0.0:0> --cache-dir <dir> [--registry-dir <dir>]\n\
+           ce-ota serve-cache --bind <0.0.0.0:0> --cache-dir <dir> [--registry-dir <dir>] [--advertise-ip <ip>]\n\
+           ce-ota discover-peers [--timeout-ms 1200] [--registry-dir <dir>] [--probe-addr <ip:port>] [--include-self]\n\
            ce-ota bootstrap-cap [--identity-dir /etc/ce-os/identity]\n"
     );
 }
@@ -313,6 +315,8 @@ fn main() -> Result<()> {
                 std::env::var("CE_CELL_REGISTRY_DIR")
                     .unwrap_or_else(|_| "/run/ce-os/cell-registry".to_string()),
             );
+            let mut advertise_ip: Option<String> = None;
+            let mut discovery_addr = format!("{OTA_DISCOVERY_MCAST_GROUP}:{OTA_DISCOVERY_MCAST_PORT}");
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -323,6 +327,12 @@ fn main() -> Result<()> {
                     "--registry-dir" => {
                         registry_dir = PathBuf::from(next_arg(&args, &mut i, "--registry-dir")?)
                     }
+                    "--advertise-ip" => {
+                        advertise_ip = Some(next_arg(&args, &mut i, "--advertise-ip")?)
+                    }
+                    "--discovery-addr" => {
+                        discovery_addr = next_arg(&args, &mut i, "--discovery-addr")?
+                    }
                     other => return Err(anyhow!("unknown flag for serve-cache: {other}")),
                 }
                 i += 1;
@@ -332,15 +342,23 @@ fn main() -> Result<()> {
                 .with_context(|| format!("failed to bind release-cache mirror on {bind}"))?;
             let actual_addr = listener.local_addr()?;
             let actual_port = actual_addr.port();
+            let lan_ip = advertise_ip.unwrap_or_else(detect_lan_ipv4);
+            let node_id = fs::read_to_string("/etc/ce-os/identity/node-id")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "node:local-ota-cache".to_string());
 
-            // Announce emergent ce://ota/cache capability into local cell.registry (zero hardcoded ports)
             let _ = fs::create_dir_all(&registry_dir);
             let ann = serde_json::json!({
                 "schema": "ce-cell-registry/v1",
                 "capability": "ota.cache",
-                "cell_uri": "ce://ota/cache",
-                "endpoint": format!("http://127.0.0.1:{actual_port}"),
+                "ce_uri": "ce://ota/cache",
+                "endpoint": format!("http://{lan_ip}:{actual_port}"),
+                "local_endpoint": format!("http://127.0.0.1:{actual_port}"),
+                "lan_ip": lan_ip,
                 "port": actual_port,
+                "node_id": node_id,
                 "pid": std::process::id(),
                 "announced_unix": now_unix(),
                 "cache_dir": cache_dir.display().to_string(),
@@ -350,15 +368,61 @@ fn main() -> Result<()> {
                 serde_json::to_string_pretty(&ann).unwrap_or_default(),
             );
 
-            println!(
-                "[neon][ce-ota] Serving LAN release-cache mirror on http://{}/release-cache/ (port={}, registry={}, cache={})",
-                actual_addr,
+            let stop = Arc::new(AtomicBool::new(false));
+            let _disc = spawn_ota_cache_discovery_responder(
                 actual_port,
+                lan_ip.clone(),
+                node_id,
+                &discovery_addr,
+                Arc::clone(&stop),
+            );
+
+            println!(
+                "[neon][ce-ota] Serving LAN release-cache mirror on http://{}/release-cache/ (lan={}:{}, discovery={}, registry={}, cache={})",
+                actual_addr,
+                lan_ip,
+                actual_port,
+                discovery_addr,
                 registry_dir.display(),
                 cache_dir.display()
             );
-            let stop = Arc::new(AtomicBool::new(false));
             serve_release_cache_http(listener, cache_dir, stop)?;
+        }
+
+        "discover-peers" => {
+            let mut timeout_ms: u64 = 1200;
+            let mut registry_dir = PathBuf::from(
+                std::env::var("CE_CELL_REGISTRY_DIR")
+                    .unwrap_or_else(|_| "/run/ce-os/cell-registry".to_string()),
+            );
+            let mut probe_addr = format!("{OTA_DISCOVERY_MCAST_GROUP}:{OTA_DISCOVERY_MCAST_PORT}");
+            let mut include_self = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--timeout-ms" => {
+                        timeout_ms = next_arg(&args, &mut i, "--timeout-ms")?.parse()?
+                    }
+                    "--registry-dir" => {
+                        registry_dir = PathBuf::from(next_arg(&args, &mut i, "--registry-dir")?)
+                    }
+                    "--probe-addr" => {
+                        probe_addr = next_arg(&args, &mut i, "--probe-addr")?
+                    }
+                    "--include-self" => include_self = true,
+                    other => return Err(anyhow!("unknown flag for discover-peers: {other}")),
+                }
+                i += 1;
+            }
+            let peers = discover_lan_ota_cache_peers(
+                &registry_dir,
+                &probe_addr,
+                std::time::Duration::from_millis(timeout_ms.clamp(100, 10_000)),
+                include_self,
+            );
+            for p in peers {
+                println!("{p}");
+            }
         }
 
         other => {
