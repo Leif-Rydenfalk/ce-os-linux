@@ -51,10 +51,26 @@ START_TS = time.time()
 # verified anything in them. Every API row says so (`sample`), and counts come only from what people really did here.
 SAMPLE_LISTINGS = {
     "lst_laptop_t480", "lst_laptop_lat5400", "lst_clothes_kitenge", "lst_clothes_sneakers", "lst_ride_boda",
-    "lst_ride_container", "lst_job_mpesa", "lst_job_swahili", "lst_school_lab",
+    "lst_ride_container", "lst_job_mpesa", "lst_job_swahili", "lst_school_lab", "lst_music_harmony",
 }
-SAMPLE_CIVIC = {"civ_school_01": 18, "civ_road_02": 19, "civ_water_03": 34, "civ_clinic_04": 14}  # seeded count, not people
+SAMPLE_CIVIC = eco.SEEDED_CHECKS
 SAMPLE_UNITS = {"u_001", "u_002", "u_003", "u_004", "u_005"}
+
+
+SAMPLE_ROWS = {
+    "fm_seed_01", "app_mpesa_calc", "rew_01", "rew_02", "shop_kilimani", "shop_cbd", "shop_mombasa", "shop_kisumu",
+    "kit_kibera_01", "kit_nakuru_02", "log_boda_01", "log_sgr_02", "cmp_rust_01", "cmp_lean_02", "cmp_qa_03",
+}
+# Pages made from what strangers type. `sandbox` gives them an origin of their own, so even a page that slips past the
+# review cannot read this site's storage or call its API as this site.
+SITE_CSP = "sandbox allow-popups allow-top-navigation-by-user-activation; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+APP_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+
+
+def flagged(row):
+    d = dict(row)
+    d["sample"] = d.get("id") in SAMPLE_ROWS
+    return d
 
 
 def public_listing(row, orders_by_listing):
@@ -406,9 +422,6 @@ def collect_hardware_triage():
         "passport_short": f"CE-{passport_sha256[:12].upper()}",
         "mesh_peers": [
             {"id": host_id, "role": "Local ce-os Cell Host", "ram_gb": round(ram_total_mb / 1024, 1), "status": "online"},
-            {"id": "edge-arm64-01", "role": "Public Edge & Play/Music Hub (ARM64)", "ram_gb": 32.0, "status": "online"},
-            {"id": "kvm-build-x86", "role": "x86_64 KVM + GPU Build & Emulation Node", "ram_gb": 16.0, "status": "online"},
-            {"id": "nairobi-hub-01", "role": "Nairobi Micro-Factory PXE & Parts Graph", "ram_gb": 64.0, "status": "mesh-ready"},
         ],
     }
 
@@ -564,6 +577,8 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             counts = dict(conn.execute("SELECT listing_id, COUNT(*) FROM orders GROUP BY listing_id").fetchall())
             conn.close()
             items = [public_listing(r, counts) for r in rows if r["title"] != "Nairobi Open Venture — Nairobi Open Venture"]
+            seen = set()  # the same post sent twice is one post
+            items = [x for x in items if not ((x["title"], x["seller"]) in seen or seen.add((x["title"], x["seller"])))]
             items.sort(key=lambda x: (x["sample"], -x["orders_count"], -int(x["created_at"])))
             if cat and cat != "all":
                 items = [x for x in items if x["category"] == cat]
@@ -602,14 +617,18 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/sites/"):
             slug = path[len("/sites/"):].strip("/")
             conn = get_db()
-            row = conn.execute("SELECT site_html FROM foreman_requests WHERE site_slug=? ORDER BY created_at DESC LIMIT 1", (slug,)).fetchone()
+            row = conn.execute("SELECT * FROM foreman_requests WHERE site_slug=? ORDER BY created_at DESC LIMIT 1", (slug,)).fetchone()
             conn.close()
             if not row:
                 self.send_json({"ok": False, "error": "site_not_found", "slug": slug}, 404)
                 return
-            raw = row["site_html"].encode("utf-8")
+            # Drawn fresh from the fields, never from stored HTML: pages stored before 2026-12-17 carried inline script.
+            fields = {**dict(row), "suggested_starter_offer_kes": row["starter_offer_kes"], "sample": row["id"] in SAMPLE_ROWS}
+            raw = eco.foreman_router.generate_business_site_html(fields).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", SITE_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -627,7 +646,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             raw = row["html_content"].encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", row["csp_header"])
+            self.send_header("Content-Security-Policy", APP_CSP)
             self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -637,7 +656,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
         # --- Foreman Business Intake & Generated Sites ---
         if path == "/api/foreman/requests":
             conn = get_db()
-            rows = [dict(r) for r in conn.execute("SELECT id,business_name,founder_name,location,contact,idea,source_cell,foreman_lane,opportunity_kind,starter_offer_kes,decision,site_slug,playbook_json,status,created_at FROM foreman_requests ORDER BY created_at DESC LIMIT 30").fetchall()]
+            rows = [flagged(r) for r in conn.execute("SELECT id,business_name,founder_name,location,idea,source_cell,foreman_lane,opportunity_kind,starter_offer_kes,decision,site_slug,playbook_json,status,created_at FROM foreman_requests ORDER BY created_at DESC LIMIT 30").fetchall()]
             conn.close()
             self.send_json({"ok": True, "requests": rows})
             return
@@ -667,14 +686,14 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/apps":
             conn = get_db()
-            rows = [dict(r) for r in conn.execute("SELECT id,space_slug,title,author,price_kes,review_status,review_notes,installs,created_at FROM trana_mini_apps ORDER BY created_at DESC LIMIT 30").fetchall()]
+            rows = [flagged(r) for r in conn.execute("SELECT id,space_slug,title,author,price_kes,review_status,review_notes,installs,created_at FROM trana_mini_apps ORDER BY created_at DESC LIMIT 30").fetchall()]
             conn.close()
             self.send_json({"ok": True, "apps": rows})
             return
 
         if path == "/api/alice/rewards":
             conn = get_db()
-            rows = [dict(r) for r in conn.execute("SELECT * FROM alice_rewards ORDER BY created_at DESC LIMIT 30").fetchall()]
+            rows = [flagged(r) for r in conn.execute("SELECT * FROM alice_rewards ORDER BY created_at DESC LIMIT 30").fetchall()]
             conn.close()
             self.send_json({"ok": True, "rewards": rows, "total_paid_kes": sum(r["payout_kes"] for r in rows)})
             return
@@ -688,21 +707,21 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/factory/federation":
             conn = get_db()
-            shops = [dict(r) for r in conn.execute("SELECT * FROM federated_shops ORDER BY city, shop_name").fetchall()]
+            shops = [flagged(r) for r in conn.execute("SELECT * FROM federated_shops ORDER BY city, shop_name").fetchall()]
             conn.close()
             self.send_json({"ok": True, "shops": shops, "total_teardown_clips": sum(s["teardown_clips"] for s in shops)})
             return
 
         if path == "/api/schools/kits":
             conn = get_db()
-            kits = [dict(r) for r in conn.execute("SELECT * FROM school_kits ORDER BY created_at DESC").fetchall()]
+            kits = [flagged(r) for r in conn.execute("SELECT * FROM school_kits ORDER BY created_at DESC").fetchall()]
             conn.close()
             self.send_json({"ok": True, "kits": kits})
             return
 
         if path == "/api/logistics/jobs":
             conn = get_db()
-            jobs = [dict(r) for r in conn.execute("SELECT * FROM logistics_jobs ORDER BY created_at DESC LIMIT 30").fetchall()]
+            jobs = [flagged(r) for r in conn.execute("SELECT * FROM logistics_jobs ORDER BY created_at DESC LIMIT 30").fetchall()]
             conn.close()
             self.send_json({"ok": True, "jobs": jobs})
             return
@@ -748,7 +767,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/exchange/bounties":
             conn = get_db()
-            rows = [dict(r) for r in conn.execute("SELECT * FROM compute_bounties ORDER BY created_at DESC LIMIT 30").fetchall()]
+            rows = [flagged(r) for r in conn.execute("SELECT * FROM compute_bounties ORDER BY created_at DESC LIMIT 30").fetchall()]
             conn.close()
             self.send_json({"ok": True, "bounties": rows})
             return
@@ -1160,12 +1179,11 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 conn.close()
                 self.send_json({"ok": False, "error": "bounty_not_found"}, 404)
                 return
-            proof = hashlib.sha256(f"{bid}|{pod}|{now}".encode()).hexdigest()[:20]
             owner_kes = int(round(int(row["payout_kes"]) * 0.95))
-            conn.execute("UPDATE compute_bounties SET assigned_pod=?, proof_sha256=?, status='settled_mpesa' WHERE id=?", (pod, proof, bid))
+            conn.execute("UPDATE compute_bounties SET assigned_pod=?, proof_sha256=?, status='claimed_unpaid' WHERE id=?", (pod, "", bid))
             conn.commit()
             conn.close()
-            self.send_json({"ok": True, "bounty_id": bid, "pod_id": pod, "proof_sha256": proof, "pod_owner_payout_kes": owner_kes, "status": "settled_mpesa"})
+            self.send_json({"ok": True, "bounty_id": bid, "pod_id": pod, "pod_owner_payout_kes": owner_kes, "status": "claimed_unpaid", "sample": bid in SAMPLE_ROWS})
             return
 
         self.send_json({"ok": False, "error": "not_found"}, 404)

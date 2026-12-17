@@ -341,6 +341,10 @@ def submit_foreman_intake(conn, body: dict, data_dir: str) -> dict:
     }
 
 
+# Checks the seed rows were born with; nobody made them.
+SEEDED_CHECKS = {"civ_school_01": 18, "civ_road_02": 19, "civ_water_03": 34, "civ_clinic_04": 14}
+
+
 def run_civic_audit(conn) -> dict:
     """Idea 6: Autonomous Anti-Corruption Auditor scanning all public infrastructure projects."""
     rows = [dict(r) for r in conn.execute("SELECT * FROM civic_projects ORDER BY updated_at DESC").fetchall()]
@@ -349,7 +353,7 @@ def run_civic_audit(conn) -> dict:
     for r in rows:
         bud = max(1, int(r["budget_kes"]))
         disb = int(r["disbursed_kes"])
-        ver = int(r["verifications"])
+        ver = max(0, int(r["verifications"]) - SEEDED_CHECKS.get(r["id"], 0))  # only checks people really made
         disb_ratio = disb / bud
         # Flag if >50% disbursed with <15 independent citizen verifications, or if disbursed > budget!
         risk = "LOW"

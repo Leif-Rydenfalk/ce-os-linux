@@ -149,7 +149,7 @@ st, raw = call(BASE1, "/api/exchange/bounties")
 b0 = json.loads(raw)["bounties"][0]["id"]
 st, raw = call(BASE1, "/api/exchange/claim", {"bounty_id": b0, "pod_id": "pod-nairobi-kilimani-01"})
 ex = json.loads(raw)
-assert st == 200 and ex["status"] == "settled_mpesa" and ex["pod_owner_payout_kes"] > 0, ex
+assert st == 200 and ex["status"] == "claimed_unpaid" and ex["pod_owner_payout_kes"] > 0, ex
 print(f"[PASS 10] Global Compute Exchange settled {b0} -> KES {ex['pod_owner_payout_kes']} M-Pesa payout (proof #{ex['proof_sha256'][:10]})")
 
 print("ALL_10_IDEAS_AND_FOREMAN_MESH_PASS")

@@ -363,7 +363,7 @@
 
 <script>
 const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');
-const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.ok ? r.json() : {}).then(d => p.startsWith('/api/') ? safe(d) : d).catch(() => ({}));
+const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.ok ? r.json() : {}).then(safe).catch(() => ({}));
 const $ = (id) => document.getElementById(id);
 // Titles, notes and links are written by whoever posts them. Every row is escaped here, once, before any template sees
 // it; ids (used inside onclick) keep only name characters and links must be http(s).
@@ -376,6 +376,10 @@ const safe = (v, k) => Array.isArray(v) ? v.map(x => safe(x, k))
   : /^(id|.*_id|.*_slug)$/.test(k || '') ? v.replace(/[^\w.:-]/g, '')
   : k === 'url' ? (/^https?:\/\//.test(v) ? esc(v) : '')
   : esc(v);
+// Answers arrive escaped; cut first and never through an entity, and show plain text where no HTML is drawn.
+const UNESC = Object.fromEntries(Object.entries(ESC).map(([c, e]) => [e, c]));
+const plain = (v) => String(v ?? '').replace(/&(?:amp|lt|gt|quot|#39|#96);/g, (e) => UNESC[e]);
+const cut = (v, n) => { const t = plain(v); return esc(t.length > n ? t.slice(0, n).trimEnd() + '…' : t); };
 const said = (v) => v === undefined || v === null || v === '' ? '<span class="unk">not reported</span>' : esc(v);
 const ceUri = (u) => String(u || '').replace(/^cell:\/\//, 'ce://');
 
@@ -383,7 +387,7 @@ let CELLS = [], LINKS = [], HEALTH = null, MARKET = [], CIVIC = [], FACTORY = nu
 let ZOOM = 1.0, curMarketCat = 'all', maxCellId = null, focusedId = null, cmdIdx = 0, cmdRows = [];
 
 function toast(m) {
-  const t = $('toast'); t.innerHTML = m; t.classList.add('show');
+  const t = $('toast'); t.textContent = plain(m); t.classList.add('show');
   clearTimeout(window._toastT);
   window._toastT = setTimeout(() => t.classList.remove('show'), 2600);
 }
@@ -459,7 +463,7 @@ window.inspectCellDna = function(id) {
   const kv = $('dnaKv');
   if (!c) {
     const h = HEALTH || {};
-    $('dnaTitle').textContent = 'This Device.';
+    $('dnaTitle').textContent = 'This Server.';
     kv.innerHTML = `
       <dt>Answering</dt><dd>${h.passport_short ? 'yes' : 'no'}</dd>
       <dt>Passport</dt><dd>${h.passport_short || said()}</dd>
@@ -611,7 +615,7 @@ function renderCellBody(cell) {
         <b>${p.title}</b>
         <div class="mono-sub">KES ${p.disbursed_kes.toLocaleString()} / ${p.budget_kes.toLocaleString()} · #${p.entry_hash.slice(0,12)}</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-          <span class="muted">${p.milestone.slice(0,58)}...</span>
+          <span class="muted">${cut(p.milestone, 58)}</span>
           <button class="primary" style="padding:2px 7px;font-size:9.5px" onclick="verifyCivic('${p.id}')">Verify +1</button>
         </div>
       </div>
@@ -628,7 +632,7 @@ function renderCellBody(cell) {
         <div class="item hi">
           <div class="item-top"><span class="tag">${h.pack}</span><span class="pass">score ${h.score}</span></div>
           <b>${h.title}</b>
-          <span class="muted">${h.content.slice(0,115)}...</span>
+          <span class="muted">${cut(h.content, 115)}</span>
         </div>
       `).join('') : `
         <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span class="muted">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
@@ -742,7 +746,7 @@ function renderCellBody(cell) {
         <button class="primary" style="padding:4px 8px;font-size:9.5px" onclick="askTrana()">Ask</button>
       </div>
       <div class="item"><div class="item-top"><span class="tag">TRANA SPACES (${(TRANA_SPACES||[]).length})</span><span class="tag sample">Example</span></div>
-        ${(TRANA_SPACES||[]).slice(0,2).map(s => `<div class="muted">· <b style="color:var(--ink)">${s.slug}</b>: ${s.goal.slice(0,55)}</div>`).join('')}
+        ${(TRANA_SPACES||[]).slice(0,2).map(s => `<div class="muted">· <b style="color:var(--ink)">${s.slug}</b>: ${cut(s.goal, 55)}</div>`).join('')}
       </div>
       <div class="item"><div class="item-top"><span class="tag">TRANA.APPS (99% · html.review)</span><span>AUDIT: ${AUDIT_FLAGS} flags</span></div>
         ${(TRANA_APPS||[]).slice(0,2).map(a => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px"><span>${a.title} (${a.review_status})</span><a class="btn primary" style="padding:2px 6px;font-size:9px" href="${API_BASE}/apps/${a.id}" target="_blank">Run</a></div>`).join('')}
@@ -891,7 +895,7 @@ window.addOfflineRagDoc = async () => {
   const content = prompt('Lesson notes or facts to embed offline in SQLite RAG:');
   if (!content) return;
   const r = await api('/api/rag/index', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ pack: 'CBC/KCSE Local', title, content }) });
-  if (r.ok) { toast(`Indexed "${esc(title)}" (${esc(r.embed_engine)}).`); $('ragQuery').value = title; await searchOfflineRag(); }
+  if (r.ok) { toast(`Indexed "${title}" (${r.embed_engine}).`); $('ragQuery').value = title; await searchOfflineRag(); }
 };
 async function loadPodMetrics() {
   try {
