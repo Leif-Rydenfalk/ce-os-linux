@@ -56,11 +56,16 @@ for b in "${REQUIRED_BINS[@]}"; do
   fi
 done
 
-STAGE="${CE_BAKE_STAGE_DIR:-${OUT_DIR}/rootfs-stage}"
 GRUB_BUNDLE="${OUT_DIR}/grub-bundle"
-trap 'rm -rf "$STAGE"' EXIT
-rm -rf "$STAGE" "$GRUB_BUNDLE"
-mkdir -p "$OUT_DIR" "$STAGE" "$GRUB_BUNDLE/boot/grub/themes/ce-os" "$GRUB_BUNDLE/boot/grub/fonts"
+mkdir -p "$OUT_DIR"
+# The stage is always a folder this run made, so removing it on exit can touch nothing else.
+STAGE="$(mktemp -d "${OUT_DIR}/rootfs-stage.XXXXXX")"
+chmod 0755 "$STAGE"
+trap 'rm -rf -- "$STAGE"' EXIT
+if [ -e "$GRUB_BUNDLE" ]; then
+  mv -- "$GRUB_BUNDLE" "$(mktemp -d "${OUT_DIR}/old-grub-bundle.XXXXXX")/"
+fi
+mkdir -p "$GRUB_BUNDLE/boot/grub/themes/ce-os" "$GRUB_BUNDLE/boot/grub/fonts"
 
 echo "[bake-custom-os-layer | neon] Staging rootfs in ${STAGE} (default skin=${DEFAULT_SKIN}) ..."
 
@@ -172,6 +177,9 @@ for fleet_cell in \
   fi
 done
 chmod +x "${STAGE}/opt/ce-os/cells/"*/{run,status,stop} 2>/dev/null || true
+# Build-host leftovers (Python caches, the Mac-only sender binary) do not belong in the OS
+find "${STAGE}/opt/ce-os/cells" \( -name '*.pyc' -o -name mac-bt-send \) -type f -delete
+find "${STAGE}/opt/ce-os/cells" -name __pycache__ -type d -empty -delete
 
 # 2c-ii. Install COSMIC desktop scripts, OpenCode config & system-wide Bluetooth PAC proxy fallback
 if [ -d "${SCRIPT_DIR}/cosmic-desktop" ]; then
