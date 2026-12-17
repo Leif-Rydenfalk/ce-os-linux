@@ -1,0 +1,49 @@
+# [neon] Native Windows 10/11 ce-os desktop app & 1-click setup/joiner
+# Cross-compiles cleanly from Linux to x86_64-pc-windows-gnu (PE32+ x86-64).
+[package]
+name = "ce-os-windows"
+version = "0.1.0"
+edition = "2021"
+description = "Native Windows 10/11 ce-os desktop app (Win11 Fluent Light-Theme + ce-net Digital Twin) and 1-click mesh joiner"
+license = "MIT"
+authors = ["ce-net"]
+
+[lib]
+name = "ce_os_windows"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-os-windows"
+path = "src/bin/ce_os_windows.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "ce-net-setup"
+path = "src/bin/ce_net_setup.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:iced"]
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+iced = { version = "0.13", optional = true, default-features = false, features = ["tiny-skia", "tokio", "canvas", "advanced", "fira-sans"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"
