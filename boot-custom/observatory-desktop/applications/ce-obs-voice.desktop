@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Voice
+GenericName=Voice control for OpenClaw, pi and the desktop
+Comment=Speak to open apps, type, scroll, or ask OpenClaw and pi. Speech stays on this computer.
+Exec=voice-control bar
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=false

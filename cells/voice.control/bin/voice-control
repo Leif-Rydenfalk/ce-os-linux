@@ -1,0 +1,8 @@
+#!/bin/sh
+# ce-dotcell-shim: voice.control
+# The bar runs on the system python (GTK); everything else on the cell's venv (speech).
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+venv="${VOICE_CONTROL_HOME:-$HOME/.local/share/voice-control}/venv/bin/python"
+py=python3
+[ "$1" != bar ] && [ -x "$venv" ] && py="$venv"
+PYTHONPATH="$root" exec "$py" -P -m voice_control "$@"

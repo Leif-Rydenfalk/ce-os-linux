@@ -1,0 +1,6 @@
+{
+  "install": "sh install.sh",
+  "run": "bin/voice-control serve (started by the first call)",
+  "health": "bin/voice-control health",
+  "stop": "exits by itself when idle"
+}

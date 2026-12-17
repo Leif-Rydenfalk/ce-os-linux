@@ -1,0 +1,31 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "voice.control@1",
+  "cell_id": "voice.control",
+  "name": "voice.control",
+  "display_name": "Voice",
+  "version": "0.1.0",
+  "kind": "ui-tool",
+  "owner": "ce-net",
+  "runtime": "python",
+  "entrypoint": "bin/voice-control",
+  "provides": [
+    "voice.control@1",
+    "stt.local@1"
+  ],
+  "consumes": [
+    "agent.pi",
+    "agent.openclaw"
+  ],
+  "auth": {
+    "transport": "unix socket, mode 0600: the signed-in user only",
+    "network": "none; not on a ce-wire door yet"
+  },
+  "resource_dna": {
+    "tier": "on-demand",
+    "memory_mb_warm": 950,
+    "disk_mb": 850,
+    "unload_after_idle_s": 180,
+    "exit_after_idle_s": 600
+  }
+}

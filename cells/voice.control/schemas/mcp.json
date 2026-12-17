@@ -1,0 +1,55 @@
+{
+  "status": "schema only; no MCP server yet",
+  "tools": [
+    {
+      "name": "voice_health",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "voice_warm",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "voice_transcribe",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "str (audio file on this device)"
+          }
+        }
+      }
+    },
+    {
+      "name": "voice_route",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "str"
+          }
+        }
+      }
+    },
+    {
+      "name": "voice_run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "str"
+          },
+          "confirm": {
+            "description": "bool (only the person's own tap sets it)"
+          }
+        }
+      }
+    }
+  ]
+}

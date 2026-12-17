@@ -1,0 +1,48 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "voice.control",
+    "version": "0.1.0",
+    "description": "Not served over HTTP: one JSON line per request on $XDG_RUNTIME_DIR/voice-control.sock"
+  },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "health": {
+        "type": "object",
+        "properties": {}
+      },
+      "warm": {
+        "type": "object",
+        "properties": {}
+      },
+      "transcribe": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "str (audio file on this device)"
+          }
+        }
+      },
+      "route": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "str"
+          }
+        }
+      },
+      "run": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "str"
+          },
+          "confirm": {
+            "description": "bool (only the person's own tap sets it)"
+          }
+        }
+      }
+    }
+  }
+}

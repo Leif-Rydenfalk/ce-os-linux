@@ -1,0 +1,65 @@
+{
+  "status": "local socket only; op table for the ce-wire port",
+  "api": "voice.control",
+  "ops": [
+    {
+      "name": "health",
+      "request": {},
+      "response": {
+        "ok": "bool",
+        "state": "warm|idle",
+        "tier": "str",
+        "model_installed": "bool",
+        "requests": "int",
+        "idle_s": "int",
+        "rss_mb": "int"
+      },
+      "right": "voice.control:health"
+    },
+    {
+      "name": "warm",
+      "request": {},
+      "response": {
+        "ok": "bool"
+      },
+      "right": "voice.control:warm"
+    },
+    {
+      "name": "transcribe",
+      "request": {
+        "path": "str (audio file on this device)"
+      },
+      "response": {
+        "ok": "bool",
+        "text": "str",
+        "ms": "int"
+      },
+      "right": "voice.control:transcribe"
+    },
+    {
+      "name": "route",
+      "request": {
+        "text": "str"
+      },
+      "response": {
+        "ok": "bool",
+        "route": "{kind,arg,risky,heard}"
+      },
+      "right": "voice.control:route"
+    },
+    {
+      "name": "run",
+      "request": {
+        "text": "str",
+        "confirm": "bool (only the person's own tap sets it)"
+      },
+      "response": {
+        "ok": "bool",
+        "text": "str",
+        "needs_confirm": "bool?",
+        "route": "object"
+      },
+      "right": "voice.control:run"
+    }
+  ]
+}
