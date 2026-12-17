@@ -14,6 +14,8 @@ Everything is a navigable, linkable, persistent Cell in SQLite:
 Zero external dependencies (Python 3 stdlib + SQLite) so it boots in <300ms and uses <25MB RAM.
 """
 import hashlib
+import threading
+import hmac
 import http.server
 import json
 import os
@@ -510,7 +512,80 @@ def query_local_llm(prompt, mode="general"):
     return {"ok": True, "engine": "ce-os-offline-agent", "reply": reply}
 
 
+# POST is closed by default. A visitor may call only these (rate limited); everything else changes operator state or
+# drives the pod and needs the operator token (Authorization: Bearer ...). No token configured means nobody passes.
+PUBLIC_POSTS = frozenset((
+    "/api/ai/chat", "/api/trana/ask", "/api/rag/search", "/api/foreman/intake", "/api/market/order",
+    "/v1/chat/completions", "/v1/completions", "/v1/embeddings",
+))
+MAX_POST_BYTES = 1024 * 1024
+RATE_WINDOW_S = 60.0
+RATE_PER_CLIENT = 20
+RATE_ALL_CLIENTS = 200
+RATE_DENIED_PER_CLIENT = 30
+_RATE_LOCK = threading.Lock()
+_HITS = {}
+
+
+def load_admin_token():
+    token = (os.environ.get("CE_OS_ADMIN_TOKEN") or "").strip()
+    if token:
+        return token
+    try:
+        ce_key = shutil.which("ce-key") or os.path.expanduser("~/.local/bin/ce-key")  # a service PATH is short
+        return subprocess.check_output([ce_key, "get", "CE_OS_ADMIN_TOKEN"], timeout=10, text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+ADMIN_TOKEN = ""  # set in main()
+
+
+def rate_ok(key, limit):
+    now = time.monotonic()
+    with _RATE_LOCK:
+        if len(_HITS) > 4096:  # forget idle clients so the table cannot grow without end
+            for k in [k for k, v in _HITS.items() if not v or v[-1] < now - RATE_WINDOW_S]:
+                del _HITS[k]
+        hits = _HITS.setdefault(key, [])
+        hits[:] = [t for t in hits if t >= now - RATE_WINDOW_S]
+        if len(hits) >= limit:
+            return False
+        hits.append(now)
+        return True
+
+
 class CeOsHandler(http.server.BaseHTTPRequestHandler):
+    timeout = 20
+
+    def is_operator(self):
+        auth = (self.headers.get("Authorization") or "").strip()
+        if not ADMIN_TOKEN or not auth.lower().startswith("bearer "):
+            return False
+        return hmac.compare_digest(auth[7:].strip().encode("utf-8"), ADMIN_TOKEN.encode("utf-8"))
+
+    def client_id(self):
+        # The server listens on loopback behind Cloudflare and the play-hub proxy, which pass the visitor's address on.
+        return (self.headers.get("CF-Connecting-IP") or self.client_address[0]).strip()[:64]
+
+    def refuse(self, code, error):
+        self.send_json({"ok": False, "error": error}, code)
+
+    def gate_post(self, path):
+        """True if this POST may run; otherwise the refusal has been sent."""
+        if self.is_operator():
+            return True
+        client = self.client_id()
+        if path not in PUBLIC_POSTS:
+            if not rate_ok("denied:" + client, RATE_DENIED_PER_CLIENT):
+                self.refuse(429, "rate_limited")
+            else:
+                self.refuse(401, "operator_sign_in_required")
+            return False
+        if not (rate_ok("client:" + client, RATE_PER_CLIENT) and rate_ok("all", RATE_ALL_CLIENTS)):
+            self.refuse(429, "rate_limited")
+            return False
+        return True
     def log_message(self, fmt, *args):
         sys.stderr.write(f"[ce-os] {self.address_string()} - {fmt % args}\n")
 
@@ -522,12 +597,6 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(raw)
-
-    def read_json(self):
-        n = int(self.headers.get("Content-Length", "0") or 0)
-        if n <= 0:
-            return {}
-        return json.loads(self.rfile.read(n).decode("utf-8"))
 
     def _strip_prefix(self, path):
         for pfx in ("/play-api/os", "/os"):
@@ -773,6 +842,9 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         if path == "/api/pods/discover":
+            if qs and not self.is_operator():  # a chosen target makes this server send packets there
+                self.refuse(401, "operator_sign_in_required")
+                return
             target = (qs.get("target") or ["255.255.255.255:29950"])[0]
             ms = (qs.get("timeout_ms") or ["300"])[0]
             pods_dir = os.path.join(REPO_ROOT, "pods")
@@ -814,7 +886,20 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = self._strip_prefix(parsed.path)
         try:
-            body = self.read_json()
+            n = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > MAX_POST_BYTES:
+            self.close_connection = True
+            self.refuse(413, "bad_or_too_large_body")
+            return
+        raw_body = self.rfile.read(n) if n else b""  # read before refusing, so the caller gets the answer, not a reset
+        if not self.gate_post(path):
+            return
+        try:
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
         except Exception as e:
             self.send_json({"ok": False, "error": f"bad_json: {e}"}, 400)
             return
@@ -965,7 +1050,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             try:
                 raw_in = json.dumps(body).encode("utf-8")
                 hdrs = {"Content-Type": "application/json"}
-                if self.headers.get("Authorization"):
+                if self.headers.get("Authorization") and not self.is_operator():
                     hdrs["Authorization"] = self.headers.get("Authorization")
                 req = urllib.request.Request(
                     f"http://{ollama_host}:8081{path}",
@@ -1221,6 +1306,10 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    global ADMIN_TOKEN
+    ADMIN_TOKEN = load_admin_token()
+    if not ADMIN_TOKEN:
+        print("CE-OS: no operator token (CE_OS_ADMIN_TOKEN); operator POSTs are refused", flush=True)
     init_db()
     srv = http.server.ThreadingHTTPServer((HOST, PORT), CeOsHandler)
     print(f"CE-OS READY on http://{HOST}:{PORT} (boot_ms={int((time.time()-START_TS)*1000)})", flush=True)
