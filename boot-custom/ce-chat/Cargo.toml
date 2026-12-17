@@ -1,0 +1,28 @@
+# [neon] ce-chat — Native Rust Kindly: ce-net Messenger, Identity Profile, Social Feed, Offline Tasks & AI App Builder
+[package]
+name = "ce-chat"
+version = "0.4.0"
+edition = "2021"
+description = "[neon] Kindly — Native Rust ce-net Ed25519 Messenger, Identity, Social Feed, Tasks, Downloads & Cloudflare App Builder"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-chat"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

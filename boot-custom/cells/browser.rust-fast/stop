@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pkill -f 'verso|servo|blitz-shell' 2>/dev/null || true
+printf '{"ok":true,"cap":"browser.rust-fast","stopped":true}\n'

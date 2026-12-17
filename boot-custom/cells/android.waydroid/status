@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+installed=false; binder=false; container_active=false; nested=""
+command -v waydroid >/dev/null 2>&1 && installed=true
+([ -e /dev/binder ] || [ -e /dev/binderfs/binder ] || grep -qw binder /proc/filesystems 2>/dev/null) && binder=true
+(systemctl is-active --quiet waydroid-container.service 2>/dev/null) && container_active=true
+for wl in weston cage sway; do
+  if command -v "$wl" >/dev/null 2>&1; then nested="$wl"; break; fi
+done
+printf '{"ok":true,"cap":"android.waydroid","ce_uri":"ce://android/waydroid","installed":%s,"binder_ready":%s,"container_active":%s,"nested_wayland":"%s"}\n' \
+  "$installed" "$binder" "$container_active" "${nested:-none}"

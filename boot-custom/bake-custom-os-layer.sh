@@ -126,10 +126,51 @@ install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.sh" "${STAGE}/usr/
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.sh" "${STAGE}/usr/local/bin/ce-mesh-autojoin"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-gpu-fabric-launch.sh" "${STAGE}/usr/local/bin/ce-gpu-fabric-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-net-browser.sh" "${STAGE}/usr/local/bin/ce-net-browser"
+ln -sfn ce-net-browser "${STAGE}/usr/local/bin/ce-browser"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-deploy.sh" "${STAGE}/usr/local/bin/ce-deploy"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-cell-launch.sh" "${STAGE}/usr/local/bin/ce-cell-launch"
 install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-crash-report.sh" "${STAGE}/usr/local/bin/ce-crash-report"
 install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/ce-os/pi-system-prompt.md"
 install -m 0644 "${SCRIPT_DIR}/zero-touch/pi-system-prompt.md" "${STAGE}/etc/skel/.pi/agent/APPEND_SYSTEM.md"
+
+# 2b. Install canonical skills (forbidding raw-IP ce://web/ links + Kindly vs Leif identity)
+if [ -d "${SCRIPT_DIR}/skills" ]; then
+  mkdir -p "${STAGE}/etc/skel/.agents/skills" "${STAGE}/usr/local/share/ce-os/skills"
+  cp -a "${SCRIPT_DIR}/skills/." "${STAGE}/etc/skel/.agents/skills/"
+  cp -a "${SCRIPT_DIR}/skills/." "${STAGE}/usr/local/share/ce-os/skills/"
+fi
+
+# 2c. Install instant-launch laptop .cell/ capabilities (Personal Cloud, Rust Build Farm, Fast Rust Browser, Waydroid)
+if [ -d "${SCRIPT_DIR}/cells" ]; then
+  mkdir -p "${STAGE}/opt/ce-os/cells"
+  cp -a "${SCRIPT_DIR}/cells/." "${STAGE}/opt/ce-os/cells/"
+  chmod +x "${STAGE}/opt/ce-os/cells/"*/{run,status,stop} 2>/dev/null || true
+fi
+
+# 2d. Install optional prebuilt native binaries (ce-resolve, ce-agent, ce-grid-daemon, ce-ops, ce-chat, ce-market-app)
+for opt_bin in ce-resolve ce-agent ce-grid-daemon ce-ops ce-chat ce-market-app; do
+  if [ -x "${BIN_DIR}/${opt_bin}" ]; then
+    install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
+  fi
+done
+if [ -x "${STAGE}/usr/local/bin/ce-resolve" ]; then
+  mkdir -p "${STAGE}/opt/ce-os/cells/net.uri.resolve"
+  ln -sfn /usr/local/bin/ce-resolve "${STAGE}/opt/ce-os/cells/net.uri.resolve/run"
+fi
+if [ -f "${SCRIPT_DIR}/grid-daemon/ce-grid-daemon.service" ]; then
+  mkdir -p "${STAGE}/etc/systemd/user" "${STAGE}/etc/xdg/autostart"
+  install -m 0644 "${SCRIPT_DIR}/grid-daemon/ce-grid-daemon.service" "${STAGE}/etc/systemd/user/ce-grid-daemon.service"
+  cat > "${STAGE}/etc/xdg/autostart/ce-grid-daemon.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ce-grid-daemon
+Comment=Smooth Native Rust X11 Auto-Tiling & Grid Manager (ce://wm/grid)
+Exec=/usr/local/bin/ce-grid-daemon run
+Terminal=false
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+EOF
+fi
 
 # 3. Install all 7 hot-switchable OS skins (foreman-observatory default) + canonical Dark Observatory tokens
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/skins/"*.toml "${STAGE}/usr/local/share/ce-os/skins/"

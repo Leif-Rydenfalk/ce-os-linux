@@ -1,0 +1,13 @@
+/* XPM */
+static char * left_active[] = {
+"3 8 2 1",
+"T	c #c47608",
+"B	c #ffffff",
+"TBB",
+"TBB",
+"TBB",
+"TBB",
+"TBB",
+"TBB",
+"TBB",
+"TBB"};

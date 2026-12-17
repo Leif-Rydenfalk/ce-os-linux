@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:android.waydroid@1.0.0",
+  "name": "android.waydroid",
+  "display_name": "Waydroid Android Phone Emulator Cell",
+  "ce_uri": "ce://android/waydroid",
+  "license": "GPL-3.0",
+  "open_source": true,
+  "capabilities": ["android.waydroid", "mobile.emulator", "android.apk"],
+  "entrypoint": "/opt/ce-os/cells/android.waydroid/run",
+  "status_cmd": "/opt/ce-os/cells/android.waydroid/status",
+  "stop_cmd": "/opt/ce-os/cells/android.waydroid/stop",
+  "stack": "waydroid-nested-wayland",
+  "author": "neon"
+}

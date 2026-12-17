@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# [neon] Instant-launch Local Rust Build Farm cell (`build.rust-farm` -> `ce://build/rust-farm`)
+set -euo pipefail
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${CE_BUILD_FARM_STATE_DIR:-${HOME:-/root}/.local/state/ce-os/build.rust-farm}"
+REG_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+mkdir -p "$STATE_DIR" "$REG_DIR" 2>/dev/null || true
+
+if [ -r "${STATE_DIR}/pid" ] && kill -0 "$(cat "${STATE_DIR}/pid" 2>/dev/null || echo 0)" 2>/dev/null; then
+  "${SELF_DIR}/status"
+  exit 0
+fi
+
+nohup env CE_CELL_REGISTRY_DIR="$REG_DIR" CE_BUILD_FARM_STATE_DIR="$STATE_DIR" \
+  python3 "${SELF_DIR}/farm_daemon.py" >"${STATE_DIR}/farm.log" 2>&1 &
+for _ in $(seq 1 30); do
+  [ -r "${STATE_DIR}/endpoint" ] && break
+  sleep 0.1
+done
+"${SELF_DIR}/status"

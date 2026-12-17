@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+STATE_DIR="${CE_WAYDROID_STATE_DIR:-${HOME:-/root}/.local/state/ce-os/android.waydroid}"
+command -v waydroid >/dev/null 2>&1 && waydroid session stop >/dev/null 2>&1 || true
+if [ -r "${STATE_DIR}/nested_wl.pid" ]; then
+  kill "$(cat "${STATE_DIR}/nested_wl.pid")" 2>/dev/null || true
+  rm -f "${STATE_DIR}/nested_wl.pid"
+fi
+printf '{"ok":true,"cap":"android.waydroid","stopped":true}\n'

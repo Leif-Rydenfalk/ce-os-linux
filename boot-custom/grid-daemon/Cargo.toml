@@ -1,0 +1,22 @@
+# [neon] ce-grid-daemon — Smooth Native Rust X11 Event-Driven Tiling & Grid Manager (ce://wm/grid)
+[package]
+name = "ce-grid-daemon"
+version = "0.2.0"
+edition = "2021"
+description = "[neon] Smooth native Rust X11 tiling/grid manager that auto-arranges instantly when windows open or close"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-grid-daemon"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

@@ -16,6 +16,8 @@ fi
 RAW_TARGET="${1:-ce://market}"
 case "$RAW_TARGET" in
   cell://*) RAW_TARGET="ce://${RAW_TARGET#cell://}" ;;
+  CELL://*) RAW_TARGET="ce://${RAW_TARGET#CELL://}" ;;
+  CE://*)   RAW_TARGET="ce://${RAW_TARGET#CE://}" ;;
 esac
 
 REGISTRY_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
@@ -31,6 +33,101 @@ log_event() {
   shift
   printf '%s [%s] target=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$level" "$RAW_TARGET" "$*" >>"$LOG_FILE" 2>/dev/null || true
 }
+
+# Reject or auto-canonicalize broken raw-IP ce://web/<ip>:<port>/ links!
+# AIs & apps MUST host via `ce-deploy --name <slug>` and open clean `ce://site/<slug>` URIs.
+canonicalize_raw_ip_target() {
+  local target="$1"
+  command -v python3 >/dev/null 2>&1 || { printf '%s' "$target"; return 0; }
+  python3 - "$REGISTRY_DIR" "$target" <<'PYEOF'
+import glob, ipaddress, json, os, re, sys
+
+reg_dir, raw = sys.argv[1], sys.argv[2].strip()
+if not raw.startswith("ce://web/"):
+    print(raw)
+    sys.exit(0)
+
+base, q = (raw.split("?", 1) + [""])[:2]
+rest = base[len("ce://web/"):]
+for pfx in ("http://", "https://"):
+    if rest.startswith(pfx):
+        rest = rest[len(pfx):]
+auth, path = (rest.split("/", 1) + [""])[:2]
+host_port = auth.rsplit("@", 1)[-1]
+host = host_port[1:host_port.index("]")] if host_port.startswith("[") and "]" in host_port else host_port.split(":", 1)[0]
+host_lo = host.strip().lower()
+
+is_raw_ip = host_lo in ("localhost", "0.0.0.0") or host_lo.endswith(".localhost")
+if not is_raw_ip:
+    try:
+        ipaddress.ip_address(host_lo)
+        is_raw_ip = True
+    except ValueError:
+        is_raw_ip = False
+
+if not is_raw_ip:
+    print(raw)
+    sys.exit(0)
+
+# 1. Direct /sites/<slug> recovery -> ce://site/<slug>
+m = re.match(r"^sites/([a-z0-9][a-z0-9-]{0,47})(?:/(.*))?$", path.strip("/"))
+if m:
+    slug, tail = m.group(1), (m.group(2) or "").strip("/")
+    out = f"ce://site/{slug}" + (f"/{tail}" if tail else "")
+    if q:
+        out += f"?{q}"
+    print(out)
+    sys.exit(0)
+
+# 2. Reverse-map against live cell-registry endpoints
+needle = f"http://{auth}/{path}".rstrip("/")
+origin = f"http://{auth}"
+for p in sorted(glob.glob(os.path.join(reg_dir, "*.json"))):
+    try:
+        d = json.load(open(p, "r", encoding="utf-8"))
+    except Exception:
+        continue
+    if not isinstance(d, dict):
+        continue
+    ce_uri = (d.get("ce_uri") or d.get("cell_uri") or "").strip().rstrip("/")
+    if not ce_uri or ce_uri.startswith("ce://web/"):
+        continue
+    for k in ("endpoint", "local_endpoint", "door_addr"):
+        ep = (d.get(k) or "").strip().rstrip("/")
+        if not ep:
+            continue
+        if not ep.startswith(("http://", "https://")) and ":" in ep:
+            ep = "http://" + ep
+        if needle == ep:
+            print(ce_uri + (f"?{q}" if q else ""))
+            sys.exit(0)
+        if needle.startswith(ep + "/"):
+            suf = needle[len(ep) + 1:]
+            print(f"{ce_uri}/{suf}" + (f"?{q}" if q else ""))
+            sys.exit(0)
+        if ep == origin:
+            out = f"{ce_uri}/{path}" if path else ce_uri
+            print(out + (f"?{q}" if q else ""))
+            sys.exit(0)
+
+sys.stderr.write(
+    f"[ce-net-browser] REFUSED broken raw-IP URI '{raw}'. "
+    "Host apps with `ce-deploy <dir> --name <slug>` and open clean `ce://site/<slug>` via net.uri.resolve.\n"
+)
+sys.exit(4)
+PYEOF
+}
+
+if [[ "$RAW_TARGET" == ce://web/* ]]; then
+  CANON_TARGET="$(canonicalize_raw_ip_target "$RAW_TARGET")" || {
+    log_event "FAIL" "resolved=REFUSED reason=raw_ip_ce_web_uri"
+    exit 4
+  }
+  if [ "$CANON_TARGET" != "$RAW_TARGET" ]; then
+    log_event "REWRITE" "canonical=${CANON_TARGET}"
+    RAW_TARGET="$CANON_TARGET"
+  fi
+fi
 
 http_alive() {
   local url="$1"
@@ -190,9 +287,17 @@ resolve_uri() {
     return 0
   fi
 
-  # 2. Installed net.uri.resolve cell (peer-synced LAN/mesh sites)
+  # 2. Installed net.uri.resolve cell or /usr/local/bin/ce-resolve (peer-synced LAN/mesh sites)
+  local resolver_bin=""
   if [ -x /opt/ce-os/cells/net.uri.resolve/run ]; then
-    ep="$(/opt/ce-os/cells/net.uri.resolve/run "$u" 2>/dev/null | grep -Eo 'https?://[^"[:space:]]+' | head -n1 || true)"
+    resolver_bin="/opt/ce-os/cells/net.uri.resolve/run"
+  elif [ -x /usr/local/bin/ce-resolve ]; then
+    resolver_bin="/usr/local/bin/ce-resolve"
+  elif command -v ce-resolve >/dev/null 2>&1; then
+    resolver_bin="$(command -v ce-resolve)"
+  fi
+  if [ -n "$resolver_bin" ]; then
+    ep="$(CE_CELL_REGISTRY_DIR="$REGISTRY_DIR" "$resolver_bin" "$u" 2>/dev/null | grep -Eo 'https?://[^"[:space:]]+' | head -n1 || true)"
     if [ -n "$ep" ] && http_alive "$ep"; then
       printf '%s' "$ep"
       return 0

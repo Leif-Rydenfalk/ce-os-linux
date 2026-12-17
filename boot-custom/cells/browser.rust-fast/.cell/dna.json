@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:browser.rust-fast@1.0.0",
+  "name": "browser.rust-fast",
+  "display_name": "Fast Rust Browser (Verso / Servo / Blitz)",
+  "ce_uri": "ce://browser/rust",
+  "license": "MPL-2.0",
+  "open_source": true,
+  "capabilities": ["browser.rust-fast", "browser.verso", "browser.servo", "browser.blitz"],
+  "entrypoint": "/opt/ce-os/cells/browser.rust-fast/run",
+  "status_cmd": "/opt/ce-os/cells/browser.rust-fast/status",
+  "stop_cmd": "/opt/ce-os/cells/browser.rust-fast/stop",
+  "stack": "rust-verso-servo-blitz",
+  "author": "neon"
+}

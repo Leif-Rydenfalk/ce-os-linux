@@ -1,0 +1,11 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ui.conversations@0.2.0",
+  "name": "ce-chat",
+  "display_name": "Kindly · ce-net Messages",
+  "ce_uri": "ce://chat",
+  "capabilities": ["ui.conversations", "ai.kindly", "messaging.ed25519", "downloads.inbox", "apps.builder"],
+  "entrypoint": "/usr/local/bin/ce-chat",
+  "stack": "rust-egui-eframe",
+  "author": "neon"
+}

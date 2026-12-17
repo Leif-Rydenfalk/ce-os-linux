@@ -1,0 +1,12 @@
+[Unit]
+Description=ce-grid-daemon Native Rust X11 Auto-Tiling & Grid Manager (ce://wm/grid)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-grid-daemon run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

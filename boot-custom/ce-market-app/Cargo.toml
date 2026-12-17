@@ -1,0 +1,25 @@
+# [neon] ce-market-app — Native Rust Open-Source .cell Capability Marketplace & Compute Pool
+[package]
+name = "ce-market-app"
+version = "0.1.0"
+edition = "2021"
+description = "[neon] Native Rust Dark Observatory Open-Source .cell Marketplace, Cluster Apps & Economy Pool for ce-os / ce-net"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-market-app"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

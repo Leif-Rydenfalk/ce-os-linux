@@ -1,0 +1,26 @@
+# [neon] ce-ops — Native Rust Dark Observatory Ops Home, Deep GPU/VRAM/AI Telemetry,
+# 8-Metric Benchmark Suite, Real Ed25519 Economy & M-Pesa Wallet, OS Optimizer & Interactive Help
+[package]
+name = "ce-ops"
+version = "0.2.0"
+edition = "2021"
+description = "[neon] Native Rust ce-os Ops Dashboard, AI/VRAM/Cluster Benchmarks, Economy & Tutorial Hub"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-ops"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

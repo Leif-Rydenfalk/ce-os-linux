@@ -1,0 +1,10 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ui.ops.dashboard@0.2.0",
+  "name": "ce-ops",
+  "ce_uri": "ce://ops",
+  "capabilities": ["ui.ops.dashboard", "bench.hardware", "bench.ai", "economy.wallet", "os.optimize", "docs.tutorial"],
+  "entrypoint": "/usr/local/bin/ce-ops",
+  "stack": "rust-egui-eframe",
+  "author": "neon"
+}

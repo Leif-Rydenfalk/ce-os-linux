@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:build.rust-farm@1.0.0",
+  "name": "build.rust-farm",
+  "display_name": "Local Rust Build Farm Cell",
+  "ce_uri": "ce://build/rust-farm",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": ["build.rust-farm", "build.cargo", "cache.sccache"],
+  "entrypoint": "/opt/ce-os/cells/build.rust-farm/run",
+  "status_cmd": "/opt/ce-os/cells/build.rust-farm/status",
+  "stop_cmd": "/opt/ce-os/cells/build.rust-farm/stop",
+  "stack": "rust-cargo-sccache",
+  "author": "neon"
+}

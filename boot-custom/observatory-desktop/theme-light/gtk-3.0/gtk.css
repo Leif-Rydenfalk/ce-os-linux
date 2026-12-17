@@ -1,0 +1,137 @@
+/* [neon] CE-Daylight GTK3 Light Theme (ce-os default)
+ * Ground #f7f8f6 | Surface #ffffff | Well #eef1ec | Border #d6dcd3
+ * Ink #141915 | Soft #465047 | Accent #c47608 | Live #1b8744 | Danger #c8372d | Radius 3px
+ */
+
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained.css");
+
+@define-color theme_bg_color #f7f8f6;
+@define-color theme_fg_color #141915;
+@define-color theme_base_color #ffffff;
+@define-color theme_text_color #141915;
+@define-color theme_selected_bg_color #c47608;
+@define-color theme_selected_fg_color #ffffff;
+@define-color insensitive_bg_color #eef1ec;
+@define-color insensitive_fg_color #7b857c;
+@define-color insensitive_base_color #f7f8f6;
+@define-color theme_unfocused_bg_color #f7f8f6;
+@define-color theme_unfocused_fg_color #465047;
+@define-color theme_unfocused_base_color #ffffff;
+@define-color theme_unfocused_text_color #333c34;
+@define-color theme_unfocused_selected_bg_color #fde8be;
+@define-color theme_unfocused_selected_fg_color #8a4f04;
+@define-color borders rgba(20, 25, 21, 0.14);
+@define-color unfocused_borders rgba(20, 25, 21, 0.09);
+@define-color warning_color #c47608;
+@define-color error_color #c8372d;
+@define-color success_color #1b8744;
+@define-color wm_title #141915;
+@define-color wm_unfocused_title #6b756c;
+@define-color wm_bg #ffffff;
+@define-color wm_border rgba(196, 118, 8, 0.55);
+
+* {
+  -GtkDialog-action-area-border: 6;
+  outline-color: rgba(196, 118, 8, 0.65);
+  outline-style: solid;
+  outline-offset: -2px;
+  outline-width: 1px;
+}
+
+window,
+.background {
+  background-color: #f7f8f6;
+  color: #141915;
+}
+
+window:backdrop,
+.background:backdrop {
+  background-color: #f7f8f6;
+  color: #465047;
+}
+
+headerbar,
+.titlebar {
+  background-image: none;
+  background-color: #ffffff;
+  color: #141915;
+  border-bottom: 1px solid #d6dcd3;
+  box-shadow: none;
+  border-radius: 3px 3px 0 0;
+  min-height: 36px;
+}
+
+menubar,
+.menubar,
+toolbar,
+.toolbar {
+  background-image: none;
+  background-color: #ffffff;
+  color: #141915;
+  border-bottom: 1px solid #d6dcd3;
+  box-shadow: none;
+}
+
+menu,
+.menu,
+.context-menu,
+popover,
+popover.background {
+  background-color: #ffffff;
+  color: #141915;
+  border: 1px solid #d6dcd3;
+  border-radius: 3px;
+  box-shadow: 0 8px 24px rgba(20, 25, 21, 0.12);
+  padding: 4px;
+}
+
+menu menuitem,
+.menu menuitem {
+  border-radius: 2px;
+  padding: 6px 10px;
+  color: #141915;
+}
+
+menu menuitem:hover,
+.menu menuitem:hover {
+  background-color: #fef3dc;
+  color: #8a4f04;
+}
+
+button {
+  background-image: none;
+  background-color: #ffffff;
+  color: #141915;
+  border: 1px solid #cdd5c9;
+  border-radius: 3px;
+  box-shadow: none;
+}
+
+button:hover {
+  background-color: #fef5e4;
+  border-color: #c47608;
+  color: #8a4f04;
+}
+
+button.suggested-action {
+  background-color: #c47608;
+  color: #ffffff;
+  border-color: #a66204;
+}
+
+entry {
+  background-color: #ffffff;
+  color: #141915;
+  border: 1px solid #cdd5c9;
+  border-radius: 3px;
+}
+
+entry:focus {
+  border-color: #c47608;
+}
+
+.xfce4-panel.background {
+  background-color: rgba(250, 251, 249, 0.97);
+  color: #141915;
+  border-bottom: 1px solid #d6dcd3;
+}

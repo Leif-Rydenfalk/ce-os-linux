@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+found_verso=false; found_servo=false; found_blitz=false
+(command -v verso >/dev/null 2>&1 || [ -x /opt/ce-os/browsers/verso/verso ]) && found_verso=true
+(command -v servo >/dev/null 2>&1 || [ -x /opt/ce-os/browsers/servo/servo ]) && found_servo=true
+(command -v blitz >/dev/null 2>&1 || command -v blitz-shell >/dev/null 2>&1 || [ -x /opt/ce-os/browsers/blitz/blitz ]) && found_blitz=true
+printf '{"ok":true,"cap":"browser.rust-fast","ce_uri":"ce://browser/rust","engines":{"verso":%s,"servo":%s,"blitz":%s}}\n' \
+  "$found_verso" "$found_servo" "$found_blitz"

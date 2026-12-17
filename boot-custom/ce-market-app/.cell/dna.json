@@ -1,0 +1,11 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ui.market.native@0.1.0",
+  "name": "ce-market-app",
+  "display_name": "ce-net Marketplace",
+  "ce_uri": "ce://market/app",
+  "capabilities": ["ui.market", "market.catalog", "cells.install", "cells.publish"],
+  "entrypoint": "/usr/local/bin/ce-market-app",
+  "stack": "rust-egui-eframe",
+  "author": "neon"
+}

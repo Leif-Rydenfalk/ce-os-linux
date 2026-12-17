@@ -13,9 +13,11 @@
 set -uo pipefail
 
 ASSET_ROOT="${CE_OBSERVATORY_ASSETS:-/usr/local/share/ce-os/observatory-desktop}"
-WALLPAPER="/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
+WALLPAPER_LIGHT="/usr/share/backgrounds/ce-os/ce-os-daylight-planetary.png"
+WALLPAPER_DARK="/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
+WALLPAPER="$WALLPAPER_LIGHT"
 APP_DIR="/usr/share/applications"
-STAMP_VERSION="observatory-desktop-v4-2026.12.16"
+STAMP_VERSION="observatory-desktop-v5-light-default-2026.12.17"
 
 ALL_USERS=0
 TARGET_USER=""
@@ -110,23 +112,41 @@ Hidden=true
 NoDisplay=true
 EOF
 
-  # 1. GTK3 Dark Observatory settings.ini (do NOT double-import gtk.css here; gtk-theme-name already loads it!)
-  if [ -r "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" ]; then
-    sed "s|^gtk-font-name=.*|gtk-font-name=${SANS_FONT} 10|" \
-      "${ASSET_ROOT}/theme/gtk-3.0/settings.ini" > "${cfg}/gtk-3.0/settings.ini"
+  # 1. Theme mode (Light CE-Daylight default; honors ~/.config/ce-os/theme.json if user chose dark)
+  local theme_mode="light"
+  if [ -r "${cfg}/ce-os/theme.json" ] && grep -Eqi '"mode"[[:space:]]*:[[:space:]]*"dark"' "${cfg}/ce-os/theme.json"; then
+    theme_mode="dark"
   fi
-  cat > "${cfg}/gtk-3.0/gtk.css" <<'EOF'
-/* ce-os Dark Observatory user CSS overrides (USER priority; base theme loaded via gtk-theme-name=CE-Observatory) */
+  local gtk_theme="CE-Daylight"
+  local theme_src="${ASSET_ROOT}/theme-light"
+  if [ "$theme_mode" = "dark" ]; then
+    gtk_theme="CE-Observatory"
+    theme_src="${ASSET_ROOT}/theme"
+  fi
+  if [ ! -f "${cfg}/ce-os/theme.json" ]; then
+    cat > "${cfg}/ce-os/theme.json" <<EOF
+{
+  "schema": "ce-os/theme@1",
+  "mode": "${theme_mode}",
+  "gtk_theme": "${gtk_theme}",
+  "xfwm_theme": "${gtk_theme}",
+  "updated_unix": $(date -u +%s)
+}
+EOF
+  fi
+  if [ -r "${theme_src}/gtk-3.0/settings.ini" ]; then
+    sed "s|^gtk-font-name=.*|gtk-font-name=${SANS_FONT} 10|" \
+      "${theme_src}/gtk-3.0/settings.ini" > "${cfg}/gtk-3.0/settings.ini"
+  fi
+  if [ "$theme_mode" = "dark" ]; then
+    cat > "${cfg}/gtk-3.0/gtk.css" <<'EOF'
+/* ce-os Dark Observatory user CSS overrides */
 .xfce4-panel.background {
   background-color: rgba(10, 12, 10, 0.96);
   border: 1px solid rgba(245, 165, 36, 0.34);
   box-shadow: inset 0 1px 0 rgba(245, 165, 36, 0.55);
 }
-.xfce4-panel.background button {
-  padding: 0 6px;
-  min-width: 0;
-  min-height: 0;
-}
+.xfce4-panel.background button { padding: 0 6px; min-width: 0; min-height: 0; }
 .xfce4-panel.background #applicationmenu-button,
 .xfce4-panel.background #whiskermenu-button {
   background-color: #141614;
@@ -137,6 +157,27 @@ EOF
   margin: 2px 6px 2px 4px;
 }
 EOF
+  else
+    cat > "${cfg}/gtk-3.0/gtk.css" <<'EOF'
+/* ce-os Daylight Light Theme user CSS overrides (default) */
+.xfce4-panel.background {
+  background-color: rgba(250, 251, 249, 0.97);
+  border: 1px solid rgba(20, 25, 21, 0.14);
+  box-shadow: inset 0 -1px 0 rgba(196, 118, 8, 0.35);
+  color: #141915;
+}
+.xfce4-panel.background button { padding: 0 6px; min-width: 0; min-height: 0; color: #141915; }
+.xfce4-panel.background #applicationmenu-button,
+.xfce4-panel.background #whiskermenu-button {
+  background-color: #ffffff;
+  border: 1px solid rgba(196, 118, 8, 0.55);
+  color: #b46906;
+  font-weight: 700;
+  padding: 0 9px;
+  margin: 2px 6px 2px 4px;
+}
+EOF
+  fi
 
   # 2. XFCE4 xfconf channel XMLs (xsettings, xfwm4, xfce4-panel, xfce4-desktop, xfce4-notifyd)
   if [ -d "${ASSET_ROOT}/xfce4/xfconf" ]; then
@@ -240,11 +281,23 @@ apply_live_x11() {
       sleep 0.25
     fi
 
-    xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "CE-Observatory" 2>/dev/null || true
+    local live_mode="light"
+    local live_theme="CE-Daylight"
+    local live_panel_dark="false"
+    WALLPAPER="$WALLPAPER_LIGHT"
+    if [ -r "${HOME:-/root}/.config/ce-os/theme.json" ] && grep -Eqi '"mode"[[:space:]]*:[[:space:]]*"dark"' "${HOME:-/root}/.config/ce-os/theme.json"; then
+      live_mode="dark"
+      live_theme="CE-Observatory"
+      live_panel_dark="true"
+      WALLPAPER="$WALLPAPER_DARK"
+    fi
+    xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "$live_theme" 2>/dev/null || true
     xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "CE-Observatory" 2>/dev/null || true
     xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s "${SANS_FONT} 10" 2>/dev/null || true
     xfconf-query -c xsettings -p /Gtk/MonospaceFontName -n -t string -s "${MONO_FONT} 10" 2>/dev/null || true
-    xfconf-query -c xfwm4 -p /general/theme -n -t string -s "CE-Observatory" 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/theme -n -t string -s "$live_theme" 2>/dev/null || true
+    xfconf-query -c xfce4-notifyd -p /theme -n -t string -s "$live_theme" 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/dark-mode -n -t bool -s "$live_panel_dark" 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/title_font -n -t string -s "${SANS_FONT} Bold 9" 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_frame_shadow -n -t bool -s false 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_dock_shadow -n -t bool -s false 2>/dev/null || true

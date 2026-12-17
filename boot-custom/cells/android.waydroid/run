@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# [neon] Instant-launch Waydroid Android Phone Emulator cell (`android.waydroid` -> `ce://android/waydroid`)
+set -euo pipefail
+REG_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+STATE_DIR="${CE_WAYDROID_STATE_DIR:-${HOME:-/root}/.local/state/ce-os/android.waydroid}"
+mkdir -p "$REG_DIR" "$STATE_DIR" 2>/dev/null || true
+
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then
+  DRY_RUN=1
+  shift
+fi
+ACTION="${1:-ui}"
+ARG2="${2:-}"
+
+waydroid_installed=false
+binder_ready=false
+nested_wl=""
+command -v waydroid >/dev/null 2>&1 && waydroid_installed=true
+([ -e /dev/binder ] || [ -e /dev/binderfs/binder ] || grep -qw binder /proc/filesystems 2>/dev/null) && binder_ready=true
+for wl in weston cage sway; do
+  if command -v "$wl" >/dev/null 2>&1; then
+    nested_wl="$wl"
+    break
+  fi
+done
+
+cat > "${REG_DIR}/android.waydroid.cell.json" 2>/dev/null <<EOF || true
+{"schema":"ce-cell-registry/v1","cell":"android.waydroid","capability":"android.waydroid","ce_uri":"ce://android/waydroid","installed":${waydroid_installed},"binder_ready":${binder_ready},"nested_wayland":"${nested_wl:-none}","status":"live"}
+EOF
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '{"ok":true,"cap":"android.waydroid","ce_uri":"ce://android/waydroid","installed":%s,"binder_ready":%s,"nested_wayland":"%s","action":"%s"}\n' \
+    "$waydroid_installed" "$binder_ready" "${nested_wl:-none}" "$ACTION"
+  exit 0
+fi
+
+if [ "$waydroid_installed" != "true" ]; then
+  echo "[android.waydroid] Waydroid is not installed yet. Run: sudo apt-get install -y waydroid weston && sudo waydroid init" >&2
+  exit 3
+fi
+
+case "$ACTION" in
+  install-apk)
+    [ -n "$ARG2" ] || { echo "usage: run install-apk <file.apk>" >&2; exit 2; }
+    exec waydroid app install "$ARG2"
+    ;;
+  launch-app)
+    [ -n "$ARG2" ] || { echo "usage: run launch-app <package.name>" >&2; exit 2; }
+    exec waydroid app launch "$ARG2"
+    ;;
+  ui|start|"")
+    sudo -n systemctl start waydroid-container.service 2>/dev/null || sudo -n waydroid container start 2>/dev/null || true
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+      waydroid session start >/dev/null 2>&1 &
+      sleep 1
+      exec waydroid show-full-ui
+    elif [ "$nested_wl" = "weston" ]; then
+      WL_SOCK="ce-waydroid-$$"
+      weston --socket="$WL_SOCK" --width=430 --height=860 >/dev/null 2>&1 &
+      WPID=$!
+      printf '%s\n' "$WPID" > "${STATE_DIR}/nested_wl.pid"
+      sleep 1
+      WAYLAND_DISPLAY="$WL_SOCK" waydroid session start >/dev/null 2>&1 &
+      sleep 1
+      WAYLAND_DISPLAY="$WL_SOCK" exec waydroid show-full-ui
+    elif [ "$nested_wl" = "cage" ]; then
+      exec cage -- waydroid show-full-ui
+    else
+      echo "[android.waydroid] X11 session detected and no nested Wayland compositor (weston/cage) installed. Install weston or cage." >&2
+      exit 4
+    fi
+    ;;
+  *)
+    echo "usage: run [ui | install-apk <apk> | launch-app <pkg> | --dry-run]" >&2
+    exit 2
+    ;;
+esac

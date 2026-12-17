@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Switch Light/Dark Theme
+Comment=Toggle ce-os OS-wide Light (CE-Daylight) and Dark (CE-Observatory) theme live
+Exec=/usr/local/bin/ce-theme toggle
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;System;
+StartupNotify=false

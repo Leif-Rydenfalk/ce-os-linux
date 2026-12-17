@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# [neon] Instant-launch Fast Rust Browser Cell (`browser.rust-fast` -> `ce://browser/rust`)
+# Priority: Verso -> Servo -> Blitz -> fast lightweight Chromium/Firefox fallback.
+# Always resolves ce:// URIs via net.uri.resolve and REFUSES raw-IP ce://web/<ip>:<port>/ links!
+set -euo pipefail
+REG_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then
+  DRY_RUN=1
+  shift
+fi
+TARGET="${1:-ce://market}"
+
+pick_engine() {
+  local cand
+  for cand in \
+    "${CE_RUST_BROWSER_BIN:-}" \
+    "$(command -v verso 2>/dev/null || true)" \
+    "/opt/ce-os/browsers/verso/verso" \
+    "$(command -v servo 2>/dev/null || true)" \
+    "/opt/ce-os/browsers/servo/servo" \
+    "$(command -v blitz 2>/dev/null || true)" \
+    "$(command -v blitz-shell 2>/dev/null || true)" \
+    "/opt/ce-os/browsers/blitz/blitz"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  for fb in chromium chromium-browser google-chrome-stable google-chrome firefox; do
+    if command -v "$fb" >/dev/null 2>&1; then
+      command -v "$fb"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Resolve target strictly through ce-net-browser --resolve-only (which enforces zero raw-IP ce://web/)
+BROWSER_RESOLVER="${CE_NET_BROWSER_BIN:-}"
+if [ -z "$BROWSER_RESOLVER" ]; then
+  for b in /usr/local/bin/ce-net-browser /usr/local/bin/ce-browser "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../zero-touch" 2>/dev/null && pwd)/ce-net-browser.sh"; do
+    if [ -x "$b" ]; then
+      BROWSER_RESOLVER="$b"
+      break
+    fi
+  done
+fi
+
+RESOLVED="$TARGET"
+if [[ "$TARGET" == ce://* || "$TARGET" == cell://* ]]; then
+  if [ -n "$BROWSER_RESOLVER" ]; then
+    RESOLVED="$(CE_CELL_REGISTRY_DIR="$REG_DIR" "$BROWSER_RESOLVER" --resolve-only "$TARGET")"
+  elif command -v ce-resolve >/dev/null 2>&1; then
+    RESOLVED="$(CE_CELL_REGISTRY_DIR="$REG_DIR" ce-resolve "$TARGET")"
+  else
+    echo "[browser.rust-fast] ERROR: net.uri.resolve not available to resolve ${TARGET}" >&2
+    exit 2
+  fi
+fi
+
+ENGINE="$(pick_engine || true)"
+mkdir -p "$REG_DIR" 2>/dev/null || true
+cat > "${REG_DIR}/browser.rust-fast.cell.json" 2>/dev/null <<EOF || true
+{"schema":"ce-cell-registry/v1","cell":"browser.rust-fast","capability":"browser.rust-fast","ce_uri":"ce://browser/rust","engine":"${ENGINE:-none}","status":"live"}
+EOF
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '{"ok":true,"cap":"browser.rust-fast","ce_uri":"ce://browser/rust","engine":"%s","target":"%s","resolved":"%s"}\n' \
+    "${ENGINE:-none}" "$TARGET" "$RESOLVED"
+  exit 0
+fi
+
+if [ -z "$ENGINE" ]; then
+  echo "[browser.rust-fast] No Rust browser binary (verso/servo/blitz) or fallback browser installed yet. Resolved: ${RESOLVED}" >&2
+  exit 3
+fi
+
+base="$(basename "$ENGINE")"
+case "$base" in
+  verso|servo|blitz|blitz-shell)
+    exec "$ENGINE" "$RESOLVED"
+    ;;
+  chromium|chromium-browser|google-chrome|google-chrome-stable)
+    exec "$ENGINE" --ozone-platform-hint=auto --no-first-run --app="$RESOLVED"
+    ;;
+  *)
+    exec "$ENGINE" "$RESOLVED"
+    ;;
+esac

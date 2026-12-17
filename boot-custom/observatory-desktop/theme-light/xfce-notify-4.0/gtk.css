@@ -1,0 +1,14 @@
+/* ce-net CE-Daylight xfce4-notifyd theme (#ffffff surface, #c47608 amber accent) */
+#XfceNotifyWindow {
+  background-color: #ffffff;
+  color: #141915;
+  border: 1px solid #c47608;
+  border-radius: 4px;
+}
+#XfceNotifyWindow label#summary {
+  color: #141915;
+  font-weight: 700;
+}
+#XfceNotifyWindow label#body {
+  color: #465047;
+}

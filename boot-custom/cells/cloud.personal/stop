@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+STATE_DIR="${CE_CLOUD_STATE_DIR:-${HOME:-/root}/.local/state/ce-os/cloud.personal}"
+if [ -r "${STATE_DIR}/container_id" ]; then
+  cid="$(cat "${STATE_DIR}/container_id")"
+  (podman stop "$cid" || docker stop "$cid") >/dev/null 2>&1 || true
+  rm -f "${STATE_DIR}/container_id"
+fi
+if [ -r "${STATE_DIR}/pid" ]; then
+  pid="$(cat "${STATE_DIR}/pid")"
+  kill "$pid" 2>/dev/null || true
+  rm -f "${STATE_DIR}/pid"
+fi
+rm -f "${STATE_DIR}/endpoint"
+printf '{"ok":true,"cap":"cloud.personal","stopped":true}\n'

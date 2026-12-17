@@ -20,7 +20,8 @@ Usage:
 Options:
   --name, -n <slug>       Site slug (lowercase a-z, 0-9, hyphens, max 48 chars)
   --title, -t <title>     Human-readable site title (defaults to Title Case of slug)
-  --to <peer-url>         Deploy to a sibling laptop's ce-market endpoint (authenticated SHA-256)
+  --replicas <N>          Replicate to up to N sibling laptops discovered in cluster-peers.json
+  --to <peer-endpoint>    Deploy to a sibling laptop's ce-market endpoint (authenticated SHA-256)
   --token <mesh-token>    Shared mesh token or cecap1... token for --to remote deploy
   --comms                 Also register site in ce.comms (ce://comms/sites.register)
   --comms-url <url>       Override ce.comms /ce/call endpoint (default: auto-discover or https://coms.ce-net.com/ce/call)
@@ -38,6 +39,7 @@ EOF
 SRC_DIR="."
 SLUG=""
 TITLE=""
+REPLICAS="1"
 TARGET_PEER=""
 MESH_TOKEN="${CE_MESH_TOKEN:-}"
 REGISTER_COMMS="${CE_COMMS_REGISTER:-0}"
@@ -58,6 +60,10 @@ while [ $# -gt 0 ]; do
       ;;
     --title|-t)
       TITLE="${2:-}"
+      shift 2
+      ;;
+    --replicas|-r)
+      REPLICAS="${2:-1}"
       shift 2
       ;;
     --to)
@@ -349,13 +355,17 @@ if register_comms:
     comms_ep = comms_url_override.strip() or "https://coms.ce-net.com/ce/call"
     if not comms_ep.endswith("/ce/call"):
         comms_ep = comms_ep.rstrip("/") + "/ce/call"
-    access_url = (remote_receipt or {}).get("lan_url") or lan_url or local_url or f"ce://site/{slug}"
+    # ALWAYS register clean canonical capability URI ce://site/<slug> (NEVER raw-IP ce://web/<ip>:<port>!)
+    access_url = f"ce://site/{slug}"
+    resolved_ep = (remote_receipt or {}).get("lan_url") or lan_url or local_url or ""
     host_node = (remote_receipt or {}).get("host_node_id") or node_id
     c_payload = json.dumps({
         "cap": "ce://comms/sites.register",
         "slug": slug,
         "title": title,
+        "ce_uri": f"ce://site/{slug}",
         "access_url": access_url,
+        "resolved_endpoint": resolved_ep,
         "builder_handle": meta["owner_handle"],
         "builder_org": meta["org"],
         "host_node_id": host_node,
@@ -394,10 +404,11 @@ if json_out:
     print(json.dumps(result, indent=2))
 else:
     print(f"[ce-deploy] Deployed ce://site/{slug} ({len(copied_files)} file(s), {total_bytes}B, sha256={index_sha[:12]}...)")
+    print(f"  Canonical URI : ce://site/{slug}  (open via: ce-browser ce://site/{slug})")
     if verified_url:
-        print(f"  Live URL : {verified_url} (HTTP {verified_http}, SHA-256 verified)")
+        print(f"  Verified via  : net.uri.resolve -> HTTP {verified_http}, SHA-256 verified")
     if remote_receipt:
-        print(f"  Peer URL : {remote_receipt.get('lan_url')} (host={remote_receipt.get('host_node_id')}, SHA-256 verified)")
+        print(f"  Peer Replica  : host={remote_receipt.get('host_node_id')} (SHA-256 verified)")
     if comms_receipt:
-        print(f"  ce.comms : ok={comms_receipt.get('ok')}")
+        print(f"  ce.comms      : ok={comms_receipt.get('ok')}")
 PYEOF

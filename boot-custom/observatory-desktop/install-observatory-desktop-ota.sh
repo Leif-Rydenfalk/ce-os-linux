@@ -24,6 +24,7 @@ R="${TARGET_ROOT}"
 mkdir -p \
   "${R}/usr/local/bin" \
   "${R}/usr/local/share/ce-os/observatory-desktop/theme/gtk-3.0" \
+  "${R}/usr/local/share/ce-os/observatory-desktop/theme-light/gtk-3.0" \
   "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/xfconf" \
   "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/terminal" \
   "${R}/usr/local/share/ce-os/observatory-desktop/applications" \
@@ -31,6 +32,9 @@ mkdir -p \
   "${R}/usr/share/themes/CE-Observatory/gtk-3.0" \
   "${R}/usr/share/themes/CE-Observatory/xfce-notify-4.0" \
   "${R}/usr/share/themes/CE-Observatory/xfwm4" \
+  "${R}/usr/share/themes/CE-Daylight/gtk-3.0" \
+  "${R}/usr/share/themes/CE-Daylight/xfce-notify-4.0" \
+  "${R}/usr/share/themes/CE-Daylight/xfwm4" \
   "${R}/usr/share/icons/CE-Observatory/scalable/apps" \
   "${R}/usr/share/icons/CE-Observatory/scalable/places" \
   "${R}/usr/share/icons/CE-Observatory/scalable/devices" \
@@ -49,15 +53,18 @@ mkdir -p \
   "${R}/etc/skel/.config/xfce4/terminal" \
   "${R}/etc/skel/Desktop"
 
-# 1. Planetary 1920x1080 Dark Observatory wallpaper
+# 1. Planetary 1920x1080 wallpapers (Light CE-Daylight default + Dark CE-Observatory switcher)
 install -m 0644 "${SCRIPT_DIR}/wallpaper/ce-os-observatory-planetary.png" \
   "${R}/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
+if [ -r "${SCRIPT_DIR}/wallpaper/ce-os-daylight-planetary.png" ]; then
+  install -m 0644 "${SCRIPT_DIR}/wallpaper/ce-os-daylight-planetary.png" \
+    "${R}/usr/share/backgrounds/ce-os/ce-os-daylight-planetary.png"
+fi
 
-# 2. Custom CE-Observatory GTK3 + Xfwm4 theme
-# CRITICAL: NEVER place settings.ini (containing gtk-theme-name=CE-Observatory) inside
-# /usr/share/themes/CE-Observatory/gtk-3.0/ — GTK3 reloads gtk-theme-name recursively and hangs!
-# Actively remove any stale theme-dir settings.ini from older OTA installs.
-rm -f "${R}/usr/share/themes/CE-Observatory/gtk-3.0/settings.ini"
+# 2. Custom CE-Observatory (Dark) + CE-Daylight (Light Default) GTK3 + Xfwm4 themes
+# CRITICAL: NEVER place settings.ini inside /usr/share/themes/<theme>/gtk-3.0/!
+rm -f "${R}/usr/share/themes/CE-Observatory/gtk-3.0/settings.ini" \
+      "${R}/usr/share/themes/CE-Daylight/gtk-3.0/settings.ini"
 install -m 0644 "${SCRIPT_DIR}/theme/index.theme" "${R}/usr/share/themes/CE-Observatory/index.theme"
 install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/gtk.css" "${R}/usr/share/themes/CE-Observatory/gtk-3.0/gtk.css"
 if [ -r "${SCRIPT_DIR}/theme/xfce-notify-4.0/gtk.css" ]; then
@@ -66,6 +73,17 @@ fi
 install -m 0644 "${SCRIPT_DIR}/theme/xfwm4/themerc" "${R}/usr/share/themes/CE-Observatory/xfwm4/themerc"
 cp -f "${SCRIPT_DIR}/theme/xfwm4/"*.xpm "${R}/usr/share/themes/CE-Observatory/xfwm4/"
 chmod 0644 "${R}/usr/share/themes/CE-Observatory/xfwm4/"*.xpm
+
+if [ -d "${SCRIPT_DIR}/theme-light" ]; then
+  install -m 0644 "${SCRIPT_DIR}/theme-light/index.theme" "${R}/usr/share/themes/CE-Daylight/index.theme"
+  install -m 0644 "${SCRIPT_DIR}/theme-light/gtk-3.0/gtk.css" "${R}/usr/share/themes/CE-Daylight/gtk-3.0/gtk.css"
+  if [ -r "${SCRIPT_DIR}/theme-light/xfce-notify-4.0/gtk.css" ]; then
+    install -m 0644 "${SCRIPT_DIR}/theme-light/xfce-notify-4.0/gtk.css" "${R}/usr/share/themes/CE-Daylight/xfce-notify-4.0/gtk.css"
+  fi
+  install -m 0644 "${SCRIPT_DIR}/theme-light/xfwm4/themerc" "${R}/usr/share/themes/CE-Daylight/xfwm4/themerc"
+  cp -f "${SCRIPT_DIR}/theme-light/xfwm4/"*.xpm "${R}/usr/share/themes/CE-Daylight/xfwm4/"
+  chmod 0644 "${R}/usr/share/themes/CE-Daylight/xfwm4/"*.xpm
+fi
 
 # 3. Custom Dark Observatory Icon Theme (replaces stock blue Adwaita folders) + hicolor SVGs
 if [ -d "${SCRIPT_DIR}/icon-theme/CE-Observatory" ]; then
@@ -87,6 +105,9 @@ NoDisplay=true
 EOF
 cp -f "${SCRIPT_DIR}/applications/"*.desktop "${R}/usr/local/share/ce-os/observatory-desktop/applications/"
 install -m 0644 "${SCRIPT_DIR}/theme/gtk-3.0/settings.ini" "${R}/usr/local/share/ce-os/observatory-desktop/theme/gtk-3.0/settings.ini"
+if [ -r "${SCRIPT_DIR}/theme-light/gtk-3.0/settings.ini" ]; then
+  install -m 0644 "${SCRIPT_DIR}/theme-light/gtk-3.0/settings.ini" "${R}/usr/local/share/ce-os/observatory-desktop/theme-light/gtk-3.0/settings.ini"
+fi
 cp -f "${SCRIPT_DIR}/xfce4/xfconf/"*.xml "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/xfconf/"
 install -m 0644 "${SCRIPT_DIR}/xfce4/whiskermenu-1.rc" "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/whiskermenu-1.rc"
 install -m 0644 "${SCRIPT_DIR}/xfce4/terminal/terminalrc" "${R}/usr/local/share/ce-os/observatory-desktop/xfce4/terminal/terminalrc"
@@ -112,8 +133,22 @@ install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-chrome.sh" "${R}/usr/local/bin/
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-vscode.sh" "${R}/usr/local/bin/ce-launch-vscode"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-terminal.sh" "${R}/usr/local/bin/ce-launch-terminal"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" "${R}/usr/local/bin/ce-apply-observatory-desktop"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-theme.sh" "${R}/usr/local/bin/ce-theme"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-approve.sh" "${R}/usr/local/bin/ce-approve"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-auth-policy.sh" "${R}/usr/local/bin/ce-auth-policy"
+
+# 7a. Default OS theme policy (Light / CE-Daylight default, live-switchable to Dark via ce-theme)
+if [ ! -f "${R}/etc/ce-os/theme.json" ]; then
+  cat > "${R}/etc/ce-os/theme.json" <<'EOF'
+{
+  "schema": "ce-os/theme@1",
+  "mode": "light",
+  "gtk_theme": "CE-Daylight",
+  "xfwm_theme": "CE-Daylight"
+}
+EOF
+  chmod 0644 "${R}/etc/ce-os/theme.json"
+fi
 
 # 7b. Passwordless auto-login + 1-Click Approval Button Auth Policy (strictly optional password)
 if [ ! -f "${R}/etc/ce-os/auth-policy.json" ] && [ -r "${SCRIPT_DIR}/auth/auth-policy.json" ]; then

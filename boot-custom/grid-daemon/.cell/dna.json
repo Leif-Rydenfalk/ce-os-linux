@@ -1,0 +1,13 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ui.grid.tiling@0.2.0",
+  "name": "ce-grid-daemon",
+  "display_name": "ce-grid-daemon · Native Rust X11 Tiling Manager",
+  "ce_uri": "ce://wm/grid",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": ["ui.grid.tiling", "wm.x11.grid", "wm.auto-arrange"],
+  "entrypoint": "/usr/local/bin/ce-grid-daemon",
+  "stack": "rust-native-x11",
+  "author": "neon"
+}

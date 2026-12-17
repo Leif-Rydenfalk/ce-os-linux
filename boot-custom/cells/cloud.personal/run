@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# [neon] Instant-launch Free Personal Cloud Container cell (`cloud.personal` -> `ce://cloud/personal`)
+set -euo pipefail
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATA_DIR="${CE_PERSONAL_CLOUD_DIR:-${HOME:-/root}/PersonalCloud}"
+STATE_DIR="${CE_CLOUD_STATE_DIR:-${HOME:-/root}/.local/state/ce-os/cloud.personal}"
+REG_DIR="${CE_CELL_REGISTRY_DIR:-/run/ce-os/cell-registry}"
+mkdir -p "$DATA_DIR" "$STATE_DIR" "$REG_DIR" 2>/dev/null || true
+
+# If already alive, print existing status immediately (instant idempotent launch!)
+if [ -r "${STATE_DIR}/pid" ] && kill -0 "$(cat "${STATE_DIR}/pid" 2>/dev/null || echo 0)" 2>/dev/null; then
+  "${SELF_DIR}/status"
+  exit 0
+fi
+
+# Optional rootless Podman/Docker container mode when CE_CLOUD_ENGINE=container and image is cached
+if [ "${CE_CLOUD_ENGINE:-auto}" = "container" ]; then
+  for rt in podman docker; do
+    if command -v "$rt" >/dev/null 2>&1; then
+      if "$rt" image exists filebrowser/filebrowser >/dev/null 2>&1 || "$rt" image inspect filebrowser/filebrowser >/dev/null 2>&1; then
+        cid="$("$rt" run -d --rm --name ce-personal-cloud -p 127.0.0.1::80 -v "${DATA_DIR}:/srv:Z" filebrowser/filebrowser 2>/dev/null || true)"
+        if [ -n "$cid" ]; then
+          port="$("$rt" port "$cid" 80/tcp | awk -F: '{print $NF}' | head -n1)"
+          printf '%s\n' "$cid" > "${STATE_DIR}/container_id"
+          printf 'http://127.0.0.1:%s\n' "$port" > "${STATE_DIR}/endpoint"
+          cat > "${REG_DIR}/cloud.personal.cell.json" <<EOF
+{"schema":"ce-cell-registry/v1","cell":"cloud.personal","capability":"cloud.personal","ce_uri":"ce://cloud/personal","endpoint":"http://127.0.0.1:${port}","local_endpoint":"http://127.0.0.1:${port}","runtime":"${rt}","container_id":"${cid}","status":"live"}
+EOF
+          "${SELF_DIR}/status"
+          exit 0
+        fi
+      fi
+    fi
+  done
+fi
+
+# Zero-dependency instant-launch Personal Cloud daemon (works 100% offline on both laptops!)
+nohup env CE_PERSONAL_CLOUD_DIR="$DATA_DIR" CE_CELL_REGISTRY_DIR="$REG_DIR" CE_CLOUD_STATE_DIR="$STATE_DIR" \
+  python3 "${SELF_DIR}/cloud_server.py" >"${STATE_DIR}/cloud.log" 2>&1 &
+for _ in $(seq 1 30); do
+  if [ -r "${STATE_DIR}/endpoint" ]; then
+    break
+  fi
+  sleep 0.1
+done
+"${SELF_DIR}/status"

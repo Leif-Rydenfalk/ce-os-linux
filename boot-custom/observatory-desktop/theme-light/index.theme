@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=CE-Daylight
+Comment=ce-net Light Theme Default (#f7f8f6 ground, #ffffff surface, #c47608 amber accent, #1b8744 live green, 3px corners)
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=CE-Daylight
+MetacityTheme=CE-Daylight
+IconTheme=CE-Observatory
+CursorTheme=Adwaita
+ButtonLayout=menu:minimize,maximize,close

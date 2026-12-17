@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:cloud.personal@1.0.0",
+  "name": "cloud.personal",
+  "display_name": "Free Personal Cloud Container",
+  "ce_uri": "ce://cloud/personal",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": ["cloud.personal", "storage.files", "storage.notes", "sync.peer"],
+  "entrypoint": "/opt/ce-os/cells/cloud.personal/run",
+  "status_cmd": "/opt/ce-os/cells/cloud.personal/status",
+  "stop_cmd": "/opt/ce-os/cells/cloud.personal/stop",
+  "stack": "podman-or-native-python",
+  "author": "neon"
+}

@@ -121,9 +121,9 @@ try:
     r_bad = subprocess.run([deploy_bin, str(src_site), "--name", "../evil"], env=env_a, capture_output=True, text=True)
     assert r_bad.returncode != 0, "path traversal slug must fail"
 
-    # 3. Test real local + cross-laptop ce-deploy (laptop-a -> laptop-b) with SHA-256 verification
+    # 3. Test real local + cross-laptop ce-deploy (laptop-a -> laptop-b) with SHA-256 verification + --replicas flag
     r_dep = subprocess.run(
-        [deploy_bin, str(src_site), "--name", "kofi-solar", "--to", f"http://127.0.0.1:{port_b}", "--token", MESH_TOKEN, "--json"],
+        [deploy_bin, str(src_site), "--name", "kofi-solar", "--replicas", "2", "--to", f"http://127.0.0.1:{port_b}", "--token", MESH_TOKEN, "--json"],
         env=env_a, capture_output=True, text=True
     )
     assert r_dep.returncode == 0, f"ce-deploy failed: {r_dep.stderr}\n{r_dep.stdout}"
@@ -175,6 +175,14 @@ try:
     r_404 = subprocess.run([browser_bin, "--resolve-only", "ce://site/missing-404"], env=env_a, capture_output=True, text=True, timeout=6)
     assert r_404.returncode != 0, f"ce://site/missing-404 MUST NOT silently resolve (got {r_404.stdout!r})"
 
+    # 6b. Raw-IP ce://web/<ip>:<port>/ elimination tests:
+    # Unregistered raw-IP ce://web/ MUST be REFUSED (exit 4)!
+    r_raw_bad = subprocess.run([browser_bin, "--resolve-only", "ce://web/192.168.88.55:9999/"], env=env_a, capture_output=True, text=True, timeout=6)
+    assert r_raw_bad.returncode == 4 and "REFUSED" in r_raw_bad.stderr, f"unregistered raw-IP ce://web/ must fail exit 4: rc={r_raw_bad.returncode} out={r_raw_bad.stdout!r} err={r_raw_bad.stderr!r}"
+    # Raw-IP ce://web/<ip>:<port>/sites/kofi-solar/ MUST auto-canonicalize to ce://site/kofi-solar and resolve cleanly!
+    r_raw_fix = subprocess.run([browser_bin, "--resolve-only", f"ce://web/127.0.0.1:{port_a}/sites/kofi-solar/?ref=qr"], env=env_a, capture_output=True, text=True, timeout=6)
+    assert r_raw_fix.returncode == 0 and r_raw_fix.stdout.strip() == f"http://127.0.0.1:{port_a}/sites/kofi-solar/?ref=qr", f"raw-IP site rewrite failed: {r_raw_fix.stdout!r} {r_raw_fix.stderr!r}"
+
     # 7. Stale rotated port recovery on site.kofi-solar.cell.json
     site_reg = reg_a / "site.kofi-solar.cell.json"
     d = json.loads(site_reg.read_text())
@@ -184,7 +192,7 @@ try:
     r_stale = subprocess.run([browser_bin, "--resolve-only", "ce://site/kofi-solar"], env=env_a, capture_output=True, text=True, timeout=6)
     assert r_stale.returncode == 0 and r_stale.stdout.strip() == f"http://127.0.0.1:{port_a}/sites/kofi-solar/", f"stale port recovery failed: {r_stale.stdout} {r_stale.stderr}"
 
-    print(f"PASS: all {len(expect_ok)} hosted URI resolutions + 2 anti-hijack guards + stale-port recovery + local & cross-laptop ce-deploy verified!")
+    print(f"PASS: all {len(expect_ok)} hosted URI resolutions + raw-IP elimination + 2 anti-hijack guards + stale-port recovery + local & cross-laptop ce-deploy verified!")
 finally:
     srv_a.shutdown(); srv_a.server_close()
     srv_b.shutdown(); srv_b.server_close()
