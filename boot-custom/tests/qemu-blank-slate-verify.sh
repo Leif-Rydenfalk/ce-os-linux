@@ -131,7 +131,7 @@ echo "LOGINCTL_BEGIN"
 loginctl list-sessions --no-legend 2>/dev/null || true
 echo "LOGINCTL_END"
 echo "DESKTOP_PROCS_BEGIN"
-ps -ef | grep -E 'Xorg|xfce4-session|xfwm4|xfce4-panel|cosmic|lightdm|ce-market|ce-bt-mesh|ce-openrouter' | grep -v grep | head -n 25
+ps -ef | grep -E 'Xorg|greeter|xfce4-session|xfwm4|xfce4-panel|cosmic|lightdm|ce-market|ce-bt-mesh|ce-openrouter' | grep -v grep | head -n 25
 echo "DESKTOP_PROCS_END"
 echo "X11_WINDOWS_BEGIN"
 su - defab -c 'DISPLAY=:0 xwininfo -root -tree 2>/dev/null || true' | head -n 25
@@ -164,6 +164,9 @@ echo "RUNNING_SELF_REPRODUCE_END"
 echo "SELF_REPRODUCE_STATE=$(cat /var/lib/ce-os/self-reproduce-state.json 2>/dev/null || echo missing)"
 echo "LIMITS_GUARD=$(cat /var/lib/ce-os/resource-limits.json 2>/dev/null | tr '\n' ' ' || echo missing)"
 echo "CRASH_VAULT=$(ls -1 /var/lib/ce-os/crash-vault 2>/dev/null | tr '\n' ' ' || echo missing)"
+chvt 7 2>/dev/null || true
+sleep 20
+echo "GREETER_PROCS=$(pgrep -af greeter | tr '\n' ' ')"
 echo "=== CE_QEMU_AUDIT_COMPLETE ==="
 AUDIT
 chmod 0755 /usr/local/bin/ce-qemu-audit
