@@ -1,0 +1,12 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "net.bluetooth.mesh",
+  "name": "ce-bt-mesh",
+  "version": "0.1.0",
+  "ce_uri": "ce://bt/mesh",
+  "capabilities": ["net.bluetooth.mesh", "net.scale.bluetooth", "bt.site.host"],
+  "entrypoint": "/usr/local/bin/ce-bt-mesh",
+  "bt_service_uuid": "ce5ca1e0-0001-4000-8000-00805f9b34fb",
+  "bt_rfcomm_channel": 17,
+  "ephemeral_bind": true
+}

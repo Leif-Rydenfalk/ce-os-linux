@@ -1,0 +1,22 @@
+# [neon] ce-bt-mesh — Pure-Rust ce-scale Bluetooth RFCOMM/BNEP Transport & ce:// Site Host Cell
+[package]
+name = "ce-bt-mesh"
+version = "0.1.0"
+edition = "2021"
+description = "[neon] Pure-Rust ce-scale Bluetooth transport (BlueZ RFCOMM/BNEP + CEBT1 framed bridge) for hosting clean ce://site/<slug> capability domains to Mac & peer laptops"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-bt-mesh"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"
