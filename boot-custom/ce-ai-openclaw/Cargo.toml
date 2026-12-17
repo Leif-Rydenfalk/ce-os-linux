@@ -1,0 +1,32 @@
+# [neon] ce-ai-openclaw — Dedicated OS Tab "AI" (OpenClaw 1-Click Onboarding + Plain Simple Rust UI + Instant M-Pesa QR/STK Top-Up)
+[package]
+name = "ce-ai-openclaw"
+version = "1.0.0"
+edition = "2021"
+description = "[neon] Native iced Rust AI tab for ce-os: OpenClaw 1-click onboarding, Local->Mesh->Cloud model routing & real pay.mpesa QR/STK top-up"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[lib]
+name = "ce_ai_openclaw"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-ai-openclaw"
+path = "src/main.rs"
+
+[features]
+default = ["wgpu"]
+wgpu = ["iced/wgpu"]
+
+[dependencies]
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "advanced", "canvas", "fira-sans"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

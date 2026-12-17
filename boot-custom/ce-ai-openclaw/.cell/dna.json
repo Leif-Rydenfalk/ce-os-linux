@@ -1,0 +1,40 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "ai.openclaw.tab@1",
+  "cell_id": "ai.openclaw.tab",
+  "name": "ce-ai-openclaw",
+  "display_name": "AI · OpenClaw (Local, Mesh & Frontier)",
+  "version": "1.0.0",
+  "kind": "ui-tab",
+  "owner": "ce-net",
+  "runtime": "rust-iced",
+  "ce_uri": "ce://ai/openclaw",
+  "entrypoint": "/usr/local/bin/ce-ai-openclaw",
+  "provides": [
+    "ai.openclaw.tab@1",
+    "ui.ai.openclaw@1",
+    "ai.router.local-mesh-cloud@1",
+    "pay.mpesa.qr-topup-ui@1"
+  ],
+  "consumes": [
+    "pay.mpesa@1",
+    "ai.llm.openrouter-bridge@1",
+    "net.uri.resolve@1",
+    "search.find@1",
+    "device.limits.guard@1"
+  ],
+  "ui": {
+    "os_tab": "AI",
+    "alongside_tabs": ["Ops", "Dev", "Comms", "Mesh"],
+    "theme_default": "light",
+    "supports_dark_mode": true,
+    "one_click_onboarding": true,
+    "mpesa_qr_stk_topup": true
+  },
+  "models": {
+    "fallback_order": ["local", "mesh", "cloud"],
+    "local_default": "qwen4-35b-a3b",
+    "local_fast": ["smollm2-1.7b", "qwen3-1.7b", "qwen2.5-coder-3b", "qwen3.5-4b"],
+    "local_and_mesh_free": true
+  }
+}

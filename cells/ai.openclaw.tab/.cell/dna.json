@@ -1,0 +1,31 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "ai.openclaw.tab@1",
+  "cell_id": "ai.openclaw.tab",
+  "name": "ai.openclaw.tab",
+  "display_name": "AI · OpenClaw Tab",
+  "version": "1.0.0",
+  "kind": "ui-tab",
+  "owner": "ce-net",
+  "runtime": "rust-iced",
+  "ce_uri": "ce://ai/openclaw",
+  "entrypoint": "/usr/local/bin/ce-ai-openclaw",
+  "provides": [
+    "ai.openclaw.tab@1",
+    "ui.ai.openclaw@1",
+    "ai.router.local-mesh-cloud@1",
+    "pay.mpesa.qr-topup-ui@1"
+  ],
+  "consumes": [
+    "pay.mpesa@1",
+    "ai.llm.openrouter-bridge@1",
+    "net.uri.resolve@1",
+    "search.find@1"
+  ],
+  "ui": {
+    "os_tab": "AI",
+    "alongside_tabs": ["Ops", "Dev", "Comms", "Mesh"],
+    "theme_default": "light",
+    "supports_dark_mode": true
+  }
+}

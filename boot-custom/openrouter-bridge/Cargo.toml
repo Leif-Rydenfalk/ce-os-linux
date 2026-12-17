@@ -1,0 +1,23 @@
+# [neon] ce-openrouter-bridge — Pure-Rust Local Qwen4-35B -> OpenRouter Local Bridge Cell
+[package]
+name = "ce-openrouter-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "[neon] Local OpenAI-compatible bridge (ce://llm/openrouter-bridge) routing local Qwen4-35B first with automatic OpenRouter fallback for unrestricted opencode & Kindly"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-openrouter-bridge"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

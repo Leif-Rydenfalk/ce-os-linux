@@ -1,0 +1,11 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "llm.openrouter.bridge",
+  "name": "ce-openrouter-bridge",
+  "version": "0.1.0",
+  "ce_uri": "ce://llm/openrouter-bridge",
+  "capabilities": ["llm.openrouter.bridge", "llm.qwen4.router"],
+  "entrypoint": "/usr/local/bin/ce-openrouter-bridge",
+  "default_model": "qwen/qwen4-35b-a3b",
+  "ephemeral_bind": true
+}

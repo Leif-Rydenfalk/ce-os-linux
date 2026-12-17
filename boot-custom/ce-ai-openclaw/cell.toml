@@ -1,0 +1,21 @@
+# [neon] ai.openclaw.tab@1 — Dedicated ce-os AI Tab (OpenClaw + Local/Mesh/Cloud + Real M-Pesa QR/STK Top-Up)
+[cell]
+api = "ai.openclaw.tab"
+kind = "ui"
+crate = "ce-ai-openclaw"
+entrypoint = "/usr/local/bin/ce-ai-openclaw"
+ce_uri = "ce://ai/openclaw"
+owner = "ce-net"
+depends_on = ["pay.mpesa", "ai.llm.openrouter-bridge", "net.uri.resolve"]
+
+[ui]
+os_tab = "AI"
+alongside = ["Ops", "Dev", "Comms", "Mesh"]
+default_theme = "light"
+supports_dark_mode = true
+toolkit = "iced@0.13"
+
+[limits]
+disk_bytes = 67108864
+memory_bytes = 268435456
+
