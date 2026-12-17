@@ -1103,6 +1103,25 @@ PYEOF
 SQUASHFS_OUT="${OUT_DIR}/zzzzzzz-ce-os-custom.squashfs"
 echo "[bake-custom-os-layer | neon] Building ${SQUASHFS_OUT} with mksquashfs (zstd, deterministic) ..."
 rm -f "$SQUASHFS_OUT" "${SQUASHFS_OUT}.sha256" "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs" "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs.sha256"
+# Never list an app or start a service whose program is not in the image; say which ones are missing
+MISSING_LIST="${OUT_DIR}/missing-apps.txt"
+: > "$MISSING_LIST"
+while IFS= read -r entry; do
+  for prog in $(sed -n 's/^Exec[A-Za-z]*=[-+!@:]*\(\/usr\/local\/bin\/[^ ]*\).*/\1/p' "$entry"); do
+    if [ ! -e "${STAGE}${prog}" ] && [ ! -L "${STAGE}${prog}" ]; then
+      echo "${prog##*/} ${entry#"$STAGE"}" >> "$MISSING_LIST"
+      name="${entry##*/}"
+      rm -f -- "$entry"
+      find "${STAGE}/etc/systemd" -name "$name" -type l -delete
+      break
+    fi
+  done
+done < <(find "${STAGE}/etc/systemd" "${STAGE}/etc/xdg/autostart" "${STAGE}/usr/share/applications" -type f \( -name '*.service' -o -name '*.desktop' \))
+if [ -s "$MISSING_LIST" ]; then
+  echo "[bake-custom-os-layer | neon] WARN: left out, program not built:" >&2
+  cat "$MISSING_LIST" >&2
+fi
+
 mksquashfs "$STAGE" "$SQUASHFS_OUT" \
   -noappend -all-root -comp zstd -Xcompression-level 15 -no-progress -processors 2 >/dev/null
 
