@@ -47,6 +47,35 @@ DB_PATH = os.path.join(DATA_DIR, "ce_os.db")
 START_TS = time.time()
 
 
+# Rows this server seeds itself so a fresh install is not empty. They are examples: nobody sold, delivered, funded or
+# verified anything in them. Every API row says so (`sample`), and counts come only from what people really did here.
+SAMPLE_LISTINGS = {
+    "lst_laptop_t480", "lst_laptop_lat5400", "lst_clothes_kitenge", "lst_clothes_sneakers", "lst_ride_boda",
+    "lst_ride_container", "lst_job_mpesa", "lst_job_swahili", "lst_school_lab",
+}
+SAMPLE_CIVIC = {"civ_school_01": 18, "civ_road_02": 19, "civ_water_03": 34, "civ_clinic_04": 14}  # seeded count, not people
+SAMPLE_UNITS = {"u_001", "u_002", "u_003", "u_004", "u_005"}
+
+
+def public_listing(row, orders_by_listing):
+    d = dict(row)
+    d["sample"] = d["id"] in SAMPLE_LISTINGS
+    d["orders_count"] = orders_by_listing.get(d["id"], 0)
+    if not str(d.get("url") or "").startswith(("https://", "http://")):
+        d["url"] = ""
+    return d
+
+
+def public_civic(row):
+    d = dict(row)
+    base = SAMPLE_CIVIC.get(d["id"])
+    d["sample"] = base is not None
+    if base is not None:
+        d["verifications"] = max(0, int(d["verifications"]) - base)
+        d["milestone"] = "Example entry: " + d["milestone"]
+    return d
+
+
 def get_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -532,8 +561,10 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             conn = get_db()
             rows = conn.execute("SELECT * FROM listings ORDER BY orders_count DESC, created_at DESC").fetchall()
             orders = conn.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 20").fetchall()
+            counts = dict(conn.execute("SELECT listing_id, COUNT(*) FROM orders GROUP BY listing_id").fetchall())
             conn.close()
-            items = [dict(r) for r in rows]
+            items = [public_listing(r, counts) for r in rows if r["title"] != "Nairobi Open Venture — Nairobi Open Venture"]
+            items.sort(key=lambda x: (x["sample"], -x["orders_count"], -int(x["created_at"])))
             if cat and cat != "all":
                 items = [x for x in items if x["category"] == cat]
             if q:
@@ -545,7 +576,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             conn = get_db()
             rows = conn.execute("SELECT * FROM civic_projects ORDER BY updated_at DESC").fetchall()
             conn.close()
-            self.send_json({"ok": True, "projects": [dict(r) for r in rows]})
+            self.send_json({"ok": True, "projects": [public_civic(r) for r in rows]})
             return
 
         if path == "/api/factory/state":
@@ -837,17 +868,17 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             fee = int(round(amt * float(row["fee_pct"]) / 100.0))
             payout = max(0, amt - fee)
             oid = f"ord_{now}_{hashlib.sha256((lid + buyer).encode()).hexdigest()[:6]}"
-            mpesa_ref = f"MPESA-{hashlib.sha256(oid.encode()).hexdigest()[:8].upper()}"
-            conn.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)", (oid, lid, buyer, mpesa_ref, amt, payout, fee, "held_in_escrow", now))
+            mpesa_ref = ""  # no payment provider is called here, so there is no receipt number to show
+            conn.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)", (oid, lid, buyer, mpesa_ref, amt, payout, fee, "recorded_unpaid", now))
             conn.execute("UPDATE listings SET orders_count = orders_count + 1 WHERE id=?", (lid,))
             conn.commit()
             conn.close()
-            self.send_json({"ok": True, "order_id": oid, "mpesa_ref": mpesa_ref, "amount_kes": amt, "seller_payout_kes": payout, "network_fee_kes": fee})
+            self.send_json({"ok": True, "order_id": oid, "status": "recorded_unpaid", "paid": False, "sample": lid in SAMPLE_LISTINGS, "mpesa_ref": mpesa_ref, "amount_kes": amt, "seller_payout_kes": payout, "network_fee_kes": fee})
             return
 
         if path == "/api/civic/verify":
             pid = str(body.get("project_id") or "").strip()
-            note = str(body.get("note") or "Citizen photo & GPS verified").strip()
+            note = str(body.get("note") or "No evidence attached").strip()
             conn = get_db()
             row = conn.execute("SELECT * FROM civic_projects WHERE id=?", (pid,)).fetchone()
             if not row:
@@ -859,7 +890,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             conn.execute("UPDATE civic_projects SET verifications=?, prev_hash=?, entry_hash=?, updated_at=? WHERE id=?", (new_ver, row["entry_hash"], new_hash, now, pid))
             conn.commit()
             conn.close()
-            self.send_json({"ok": True, "project_id": pid, "verifications": new_ver, "entry_hash": new_hash})
+            self.send_json({"ok": True, "project_id": pid, "sample": pid in SAMPLE_CIVIC, "verifications": new_ver - SAMPLE_CIVIC.get(pid, 0), "entry_hash": new_hash})
             return
 
         if path == "/api/factory/pair":

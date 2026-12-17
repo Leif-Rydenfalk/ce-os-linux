@@ -3,93 +3,260 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ce-os // Cell-Based Distributed AI Operating System</title>
+<meta name="theme-color" content="#070807" />
+<title>ce-os // Spatial Cell Operating System</title>
 <style>
+  @font-face{font-family:Geist;font-weight:100 900;font-display:swap;src:url(https://ce-net.com/assets/fonts/g-geist-v5-gyByhwUxId8gMEwcGFU.woff2) format("woff2")}
+  @font-face{font-family:"JetBrains Mono";font-weight:400 600;font-display:swap;src:url(https://ce-net.com/assets/fonts/g-jetbrainsmono-v24-tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwg.woff2) format("woff2")}
+  @font-face{font-family:Michroma;font-weight:400;font-display:swap;src:url(https://ce-net.com/assets/fonts/michroma.woff2) format("woff2")}
   :root {
-    --bg: #040710; --panel: #0a1020; --card: #10192e; --line: #1d2d4a; --line-hi: #345184;
-    --text: #f1f5f9; --muted: #94a3b8; --gold: #fbbf24; --emerald: #34d399; --cyan: #38bdf8;
-    --violet: #a78bfa; --rose: #fb7185; --mono: ui-monospace, "SF Mono", Menlo, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+    color-scheme: dark;
+    --ground: #070807; --surface: #0d0f0d; --well: #141614; --raise: #1c1f1c;
+    --panel: rgba(10, 12, 10, 0.88);
+    --ink: #f2f3ef; --ink-2: #8a8f87; --ink-3: #5d625b;
+    --line: rgba(255, 255, 255, 0.10); --line-2: rgba(255, 255, 255, 0.16);
+    --hover: rgba(255, 255, 255, 0.04); --press: rgba(255, 255, 255, 0.08);
+    --acc: #f5a524; --acc-hi: #ffc35a; --acc-ink: #130d00; --acc-soft: rgba(245, 165, 36, 0.14);
+    --live: #9bd16b; --bad: #ef4444;
+    --grid-dot: rgba(255, 255, 255, 0.065);
+    --sans: Geist, system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --disp: Michroma, system-ui, sans-serif;
+    --r: 3px; --r-sm: 2px; --tick: 8px;
+    --fast: 0.14s; --ease: cubic-bezier(0.2, 0.7, 0.1, 1);
   }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --ground: #f2f2ee; --surface: #ffffff; --well: #e8e8e3; --raise: #f7f7f4;
+    --panel: rgba(255, 255, 255, 0.90);
+    --ink: #0d0f0d; --ink-2: #5d625b; --ink-3: #8a8f87;
+    --line: rgba(13, 15, 13, 0.12); --line-2: rgba(13, 15, 13, 0.22);
+    --hover: rgba(13, 15, 13, 0.04); --press: rgba(13, 15, 13, 0.07);
+    --acc: #b8730a; --acc-hi: #d98a10; --acc-ink: #ffffff; --acc-soft: rgba(184, 115, 10, 0.12);
+    --live: #3f8f2a; --bad: #dc2626;
+    --grid-dot: rgba(13, 15, 13, 0.10);
+  }
+
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 12.5px; overflow: hidden; }
-  .shell { display: grid; grid-template-rows: 44px 1fr; height: 100vh; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--ground); color: var(--ink);
+    font: 400 12.5px/1.45 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
+  :focus-visible { outline: 1px solid var(--acc); outline-offset: 1px; }
+  svg { display: block; }
 
-  /* Top Cell-OS Bar */
-  .bar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; gap: 8px; background: rgba(7,11,22,0.96); border-bottom: 1px solid var(--line); z-index: 40; }
-  .bar-g { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: auto; }
-  .brand { font-family: var(--mono); font-weight: 900; font-size: 12px; letter-spacing: 0.1em; color: var(--gold); display: flex; align-items: center; gap: 7px; white-space: nowrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
-  .pill { font-family: var(--mono); font-size: 10px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: #091020; color: var(--muted); white-space: nowrap; }
-  .pill.em { border-color: rgba(52,211,153,0.5); color: #a7f3d0; }
-  .pill.gold { border-color: rgba(251,191,36,0.5); color: #fef08a; }
-  .pill b { color: #fff; }
+  .shell { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr) 28px; height: 100vh; }
 
-  button, a.btn { cursor: pointer; font: inherit; font-weight: 700; font-size: 11px; color: var(--text); text-decoration: none; background: #15223d; border: 1px solid var(--line-hi); padding: 5px 10px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: 0.12s; }
-  button:hover, a.btn:hover { background: #1e3157; }
-  button.primary { background: rgba(52,211,153,0.18); border-color: var(--emerald); color: #a7f3d0; }
-  button.gold { background: rgba(251,191,36,0.18); border-color: var(--gold); color: #fef08a; }
-  button.cyan { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: #bae6fd; }
-  button.active { background: rgba(251,191,36,0.22); border-color: var(--gold); color: #fef08a; }
-  input, select { background: #060b16; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font: inherit; }
+  /* ── Top Observatory OS Bar ───────────────────────────────────────────── */
+  .bar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; gap: 10px;
+    background: var(--surface); border-bottom: 1px solid var(--line); z-index: 40; }
+  .bar-g { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .bar-g::-webkit-scrollbar { display: none; }
+  .brand { display: flex; align-items: center; gap: 8px; padding-right: 10px; border-right: 1px solid var(--line); white-space: nowrap; }
+  .brand svg { width: 17px; height: 17px; flex: none; }
+  .brand .m-ring { fill: none; stroke: var(--ink); stroke-width: 7; }
+  .brand .m-acc { fill: var(--acc); }
+  .brand b { font: 400 12px var(--disp); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); }
+  .brand small { font: 500 9.5px var(--mono); letter-spacing: 0.14em; color: var(--acc); text-transform: uppercase; }
 
-  /* Spatial Cell Canvas */
-  .canvas-viewport { position: relative; overflow: auto; background-color: #040710; background-image: radial-gradient(rgba(56,189,248,0.16) 1px, transparent 1px); background-size: 24px 24px; }
-  .canvas-plane { position: relative; min-width: 1340px; min-height: 940px; transform-origin: 0 0; }
+  .stat-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px;
+    border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--ground);
+    font: 400 10px var(--mono); letter-spacing: 0.04em; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stat-chip b { color: var(--ink); font-weight: 500; }
+  .stat-chip.live { border-color: rgba(155, 209, 107, 0.35); color: var(--live); }
+  .stat-chip.acc { border-color: rgba(245, 165, 36, 0.38); color: var(--acc); }
+  .stat-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--live); flex: none; }
+  .stat-chip.cap-btn { cursor: pointer; }
+  .stat-chip.cap-btn:hover { border-color: var(--acc); color: var(--ink); }
+
+  button, a.btn { cursor: pointer; font: 500 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--ink); text-decoration: none; background: var(--well); border: 1px solid var(--line-2);
+    padding: 6px 10px; border-radius: var(--r-sm); display: inline-flex; align-items: center; gap: 5px;
+    white-space: nowrap; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+  button:hover, a.btn:hover { border-color: var(--acc); color: var(--acc); background: var(--raise); }
+  button.primary, a.btn.primary { background: var(--acc); border-color: var(--acc); color: var(--acc-ink); font-weight: 600; }
+  button.primary:hover, a.btn.primary:hover { background: var(--acc-hi); border-color: var(--acc-hi); color: var(--acc-ink); }
+  button.quiet { background: var(--ground); border-color: var(--line); color: var(--ink-2); }
+  button.quiet:hover { color: var(--ink); border-color: var(--line-2); }
+  button.active { background: var(--acc-soft); border-color: var(--acc); color: var(--acc); }
+  button kbd { font: 500 9.5px var(--mono); padding: 0 4px; border: 1px solid var(--line-2); border-radius: 2px; color: var(--ink-2); }
+  input, select { background: var(--ground); color: var(--ink); border: 1px solid var(--line-2); border-radius: var(--r-sm);
+    padding: 6px 9px; font: 400 12px var(--mono); outline: none; caret-color: var(--acc); }
+  input:focus, select:focus { border-color: var(--acc); box-shadow: 0 0 0 2px var(--acc-soft); }
+
+  .zoom-grp { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--ground); overflow: hidden; }
+  .zoom-grp button { border: 0; background: none; padding: 5px 8px; border-radius: 0; font-family: var(--mono); color: var(--ink-2); }
+  .zoom-grp button:hover { background: var(--hover); color: var(--acc); }
+  .zoom-grp span { padding: 0 7px; font: 500 10px var(--mono); color: var(--ink); border-left: 1px solid var(--line); border-right: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+
+  /* ── Spatial Cell Canvas ──────────────────────────────────────────────── */
+  .canvas-viewport { position: relative; overflow: auto; background-color: var(--ground);
+    background-image:
+      radial-gradient(var(--grid-dot) 1px, transparent 1px),
+      linear-gradient(to right, rgba(255,255,255,0.02) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,255,255,0.02) 1px, transparent 1px);
+    background-size: 28px 28px, 140px 140px, 140px 140px; }
+  .canvas-plane { position: relative; min-height: 100%; transform-origin: 0 0; }
   svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 
-  /* Cell Window Node */
+  /* ── Isolated Cell Frame ──────────────────────────────────────────────── */
   .cell {
     position: absolute; z-index: 5; display: flex; flex-direction: column;
-    background: rgba(11,18,34,0.95); border: 1px solid var(--line-hi); border-radius: 12px;
-    box-shadow: 0 18px 44px rgba(0,0,0,0.58); overflow: hidden; backdrop-filter: blur(10px);
+    background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r);
+    overflow: hidden; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    transition: border-color var(--fast) var(--ease);
   }
-  .cell.focused { z-index: 25; box-shadow: 0 0 0 2px var(--gold), 0 24px 60px rgba(0,0,0,0.75); }
-  .cell.maximized { position: fixed !important; left: 12px !important; top: 54px !important; width: calc(100vw - 24px) !important; height: calc(100vh - 66px) !important; z-index: 50 !important; }
-  .cell-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; background: linear-gradient(180deg, #13203b, #0c1528); border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+  .cell.focused { z-index: 25; border-color: var(--acc); }
+  .cell.focused::before, .cell.focused::after {
+    content: ""; position: absolute; width: var(--tick); height: var(--tick); border: 1px solid var(--acc); pointer-events: none; z-index: 4;
+  }
+  .cell.focused::before { left: -1px; top: -1px; border-right: 0; border-bottom: 0; }
+  .cell.focused::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; }
+  .cell.maximized { position: fixed !important; left: 10px !important; top: 56px !important;
+    width: calc(100vw - 20px) !important; height: calc(100vh - 94px) !important; z-index: 50 !important; }
+
+  .cell-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px;
+    background: var(--surface); border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+  .cell.focused .cell-hdr { border-bottom-color: rgba(245, 165, 36, 0.35); }
   .cell-hdr:active { cursor: grabbing; }
-  .cell-uri { font-family: var(--mono); font-size: 9.5px; color: var(--muted); display: block; }
-  .cell-t { font-family: var(--mono); font-size: 11.5px; font-weight: 800; color: #fff; }
-  .cell-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-  .cell-foot { padding: 5px 10px; border-top: 1px solid var(--line); background: #080e1c; font-family: var(--mono); font-size: 9.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .link-chip { cursor: pointer; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.13); border: 1px solid rgba(56,189,248,0.35); color: #bae6fd; font-size: 9.5px; }
-  .link-chip:hover { background: rgba(56,189,248,0.28); }
+  .cell-meta { min-width: 0; }
+  .cell-uri { font: 400 9.5px var(--mono); letter-spacing: 0.08em; color: var(--acc); display: flex; align-items: center; gap: 5px; }
+  .cell-t { font: 400 11.5px/1.25 var(--disp); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink);
+    display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cell-ctrls { display: flex; gap: 4px; flex: none; }
+  .cell-ctrls button { padding: 3px 6px; font: 500 9.5px var(--mono); letter-spacing: 0.06em; background: var(--ground); border-color: var(--line); color: var(--ink-2); }
+  .cell-ctrls button:hover { color: var(--acc); border-color: var(--acc); }
 
-  /* Inner Cell UI Primitives */
-  .item { background: #0a1224; border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 4px; }
-  .item-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; font-family: var(--mono); font-size: 10px; color: var(--muted); }
-  .price { color: var(--emerald); font-weight: 800; font-family: var(--mono); font-size: 11.5px; }
-  .tag { font-family: var(--mono); font-size: 9px; padding: 1px 5px; border-radius: 4px; background: rgba(251,191,36,0.14); color: #fef08a; border: 1px solid rgba(251,191,36,0.35); text-transform: uppercase; }
-  .pass { color: var(--emerald); font-weight: 800; }
-  .chat-box { flex: 1; min-height: 120px; overflow-y: auto; background: #060b16; border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-  .msg { padding: 6px 9px; border-radius: 7px; font-size: 11.5px; white-space: pre-wrap; line-height: 1.4; }
-  .msg.u { align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); }
-  .msg.a { align-self: flex-start; background: #101a30; border: 1px solid var(--line-hi); font-family: var(--mono); font-size: 10.5px; }
+  .cell-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 7px; min-height: 0; scrollbar-width: thin; }
+  .cell-foot { padding: 5px 10px; border-top: 1px solid var(--line); background: var(--ground);
+    font: 400 9.5px var(--mono); color: var(--ink-3); display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+  .link-chip { cursor: pointer; padding: 2px 6px; border-radius: var(--r-sm); background: var(--surface);
+    border: 1px solid var(--line-2); color: var(--ink-2); font: 400 9.5px var(--mono); }
+  .link-chip:hover { border-color: var(--acc); color: var(--acc); }
 
-  /* Modal for + Spawn Cell & Cmd+K Cell Search */
-  .modal-bg { position: fixed; inset: 0; background: rgba(2,6,14,0.75); display: none; align-items: center; justify-content: center; z-index: 80; backdrop-filter: blur(6px); }
+  /* ── Inner Cell Primitives (strict 1-accent discipline) ───────────────── */
+  .item { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 4px; }
+  .item.hi { border-color: rgba(245, 165, 36, 0.42); }
+  .item-top { display: flex; justify-content: space-between; gap: 6px; align-items: center;
+    font: 400 9.5px var(--mono); letter-spacing: 0.06em; color: var(--ink-2); text-transform: uppercase; }
+  .price { color: var(--acc); font: 500 11.5px var(--mono); font-variant-numeric: tabular-nums; }
+  .tag { font: 500 8.5px var(--mono); letter-spacing: 0.1em; padding: 1px 5px; border-radius: var(--r-sm);
+    background: var(--well); color: var(--acc); border: 1px solid rgba(245, 165, 36, 0.35); text-transform: uppercase; }
+  .tag.sample { color: var(--ink-2); border-color: var(--line-2); border-style: dashed; background: none; }
+  .note-line { font: 400 11px/1.45 var(--sans); color: var(--ink-2); padding: 0 1px 2px; }
+  .pass { color: var(--live); font: 500 10px var(--mono); }
+  .mono-sub { font: 400 10px var(--mono); color: var(--ink-2); }
+  .muted { font: 400 11px var(--sans); color: var(--ink-2); }
+  /* one filled amber button per screen (Spawn Cell in the bar); actions inside a cell are quiet outlines */
+  .cell-body button.primary, .cell-body a.btn.primary { background: none; border-color: rgba(245, 165, 36, 0.42); color: var(--acc); font-weight: 500; }
+  .cell-body button.primary:hover, .cell-body a.btn.primary:hover { background: var(--acc-soft); border-color: var(--acc); color: var(--acc); }
+  .cell-body input, .cell-body select { min-width: 0; }
+  .unk { color: var(--ink-3); }
+  .chat-box { flex: 1; min-height: 120px; overflow-y: auto; background: var(--ground); border: 1px solid var(--line);
+    border-radius: var(--r-sm); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .msg { padding: 6px 9px; border-radius: var(--r-sm); font-size: 11.5px; white-space: pre-wrap; line-height: 1.45; }
+  .msg.u { align-self: flex-end; background: var(--acc-soft); border: 1px solid rgba(245, 165, 36, 0.4); color: var(--ink); }
+  .msg.a { align-self: flex-start; background: var(--surface); border: 1px solid var(--line-2); font: 400 10.5px/1.45 var(--mono); color: var(--ink); }
+
+  /* ── Modals: Command Palette, Spawn Cell, Cell DNA Inspector ──────────── */
+  .modal-bg { position: fixed; inset: 0; background: rgba(4, 5, 4, 0.76); display: none; align-items: flex-start;
+    justify-content: center; padding-top: 10vh; z-index: 80; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
   .modal-bg.open { display: flex; }
-  .modal { width: 460px; max-width: 94vw; background: #0d162a; border: 1px solid var(--line-hi); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 24px 60px rgba(0,0,0,0.75); }
-  .toast { position: fixed; bottom: 16px; right: 16px; background: #0c1528; border: 1px solid var(--emerald); color: #a7f3d0; padding: 9px 14px; border-radius: 8px; font-family: var(--mono); font-size: 11px; opacity: 0; pointer-events: none; transition: 0.18s; z-index: 99; }
+  .modal { position: relative; width: 520px; max-width: 94vw; background: var(--surface); border: 1px solid var(--line-2);
+    border-radius: var(--r); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .modal::before, .modal::after { content: ""; position: absolute; width: var(--tick); height: var(--tick); border: 1px solid var(--acc); pointer-events: none; }
+  .modal::before { left: -1px; top: -1px; border-right: 0; border-bottom: 0; }
+  .modal::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .modal-head h2 { margin: 0; font: 400 13px var(--disp); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
+  .modal-crumb { font: 500 9.5px var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--acc); }
+
+  .cmd-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 6px; }
+  .cmd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px;
+    border: 1px solid transparent; border-radius: var(--r-sm); background: none; text-align: left; text-transform: none; letter-spacing: 0; }
+  .cmd-row:hover, .cmd-row[aria-selected="true"] { background: var(--well); border-color: var(--acc); color: var(--ink); }
+  .cmd-row .cmd-l { font: 500 12px var(--sans); color: var(--ink); }
+  .cmd-row .cmd-u { font: 400 10px var(--mono); color: var(--acc); }
+  .cmd-row .cmd-k { font: 500 9px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); }
+
+  .kv-grid { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font: 400 11px var(--mono); }
+  .kv-grid dt { color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.1em; font-size: 9.5px; }
+  .kv-grid dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+
+  .toast { position: fixed; bottom: 38px; right: 16px; background: var(--surface); border: 1px solid var(--acc);
+    color: var(--ink); padding: 8px 12px; border-radius: var(--r); font: 400 11px var(--mono);
+    opacity: 0; pointer-events: none; transition: opacity 0.16s ease; z-index: 99; }
   .toast.show { opacity: 1; }
+
+  /* ── Bottom Telemetry / Agent Status Strip ────────────────────────────── */
+  .foot-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px;
+    background: var(--surface); border-top: 1px solid var(--line); font: 400 10px var(--mono); color: var(--ink-3);
+    overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+  .foot-bar::-webkit-scrollbar { display: none; }
+  .foot-bar b { color: var(--acc); font-weight: 500; }
+  .foot-bar code { color: var(--ink-2); }
+  .foot-bar a { color: var(--live); text-decoration: none; }
+  .foot-bar a:hover { color: var(--acc); }
+  .stat-chip.off { color: var(--bad); border-color: var(--bad); }
+  .stat-chip.off i { background: var(--bad); }
+  svg.wires path { fill: none; stroke: var(--line-2); stroke-width: 1; }
+  svg.wires path.on { stroke: var(--acc); stroke-width: 1.5; }
+  svg.wires circle { fill: var(--ground); stroke: var(--line-2); }
+  svg.wires circle.on { fill: var(--acc); stroke: var(--acc); }
+
+  /* ── Phone: the canvas becomes one column of cells, in reading order ──── */
+  @media (max-width: 820px) {
+    .shell { grid-template-rows: auto minmax(0, 1fr) 28px; height: 100dvh; }
+    .canvas-viewport { overflow-x: hidden; }
+    .brand small, #pLlm { display: none; }
+    .stat-chip.cap-btn { margin-left: auto; min-height: 32px !important; }
+    .bar { flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
+    .bar-g { width: 100%; }
+    .brand { border-right: 0; }
+    #pHw, #pPassport, .zoom-grp, #btnResetLayout, button kbd { display: none; }
+    #btnCmd { flex: 1; justify-content: center; }
+    .bar button, .cell-ctrls button, .cell-body button, .cell-body a.btn, .modal button { min-height: 40px; padding-left: 12px !important; padding-right: 12px !important; }
+    .canvas-plane { min-width: 0; min-height: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; transform: none !important; width: auto !important; height: auto !important; }
+    svg.wires { display: none; }
+    .cell { position: relative; left: 0 !important; top: 0 !important; width: 100% !important; height: auto !important; max-height: none; }
+    .cell.maximized { height: calc(100dvh - 20px) !important; top: 10px !important; left: 10px !important; width: calc(100vw - 20px) !important; }
+    .cell-hdr { cursor: default; }
+    .cell-t { white-space: normal; }
+    .cell-foot { display: none; }
+    .item-top { flex-wrap: wrap; }
+    .cell-body { overflow: visible; }
+    .cell-body input, .cell-body select, .modal input, .modal select { font-size: 16px !important; min-height: 40px; }
+    .kv-grid { grid-template-columns: 1fr; gap: 2px; }
+    .kv-grid dd { margin-bottom: 8px; }
+    .apps3 { grid-template-columns: 1fr !important; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
+<script>(function(){try{if(localStorage.getItem("ce-theme")==="light")document.documentElement.setAttribute("data-theme","light");}catch(e){}})();</script>
 </head>
 <body>
 <div class="shell">
   <header class="bar">
     <div class="bar-g">
-      <div class="brand"><span class="dot"></span> ce-os · CELL CANVAS OS</div>
-      <span class="pill em" id="pPassport">PASSPORT: ...</span>
-      <span class="pill" id="pHw">HW: ...</span>
-      <span class="pill gold" id="pLlm">AI: ...</span>
+      <div class="brand">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path class="m-ring" d="M44.14 17.86A20 20 0 1 0 44.14 46.14"/><rect class="m-acc" x="25" y="27" width="10" height="10"/><rect class="m-acc" x="41" y="29" width="19" height="6"/></svg>
+        <b>ce-os.</b>
+        <small>Spatial Cell OS</small>
+      </div>
+      <button type="button" class="stat-chip live cap-btn" id="pCapStatus" title="What this device reports about itself"><i></i><span id="pCapText">Connecting</span></button>
+      <span class="stat-chip" id="pPassport">Passport</span>
+      <span class="stat-chip" id="pHw">Hardware</span>
+      <span class="stat-chip acc" id="pLlm">AI</span>
     </div>
     <div class="bar-g">
-      <input id="cellSearch" placeholder="Search cells (⌘K)..." style="width:170px;padding:4px 8px;font-size:11px" />
-      <button class="gold" id="btnSpawnCell">+ Spawn Cell</button>
-      <button class="cyan" id="btnResetLayout">Auto-Tile</button>
-      <button id="btnZoomOut">−</button>
-      <span class="pill" id="pZoom">100%</span>
-      <button id="btnZoomIn">+</button>
+      <button type="button" class="quiet" id="btnCmd" title="Open Command Palette (Cmd or Ctrl+K)">Command <kbd>⌘K</kbd></button>
+      <button type="button" class="primary" id="btnSpawnCell">+ Spawn Cell</button>
+      <button type="button" class="quiet" id="btnResetLayout">Auto-Tile</button>
+      <div class="zoom-grp" role="group" aria-label="Canvas zoom">
+        <button type="button" id="btnZoomOut" aria-label="Zoom out">−</button>
+        <span id="pZoom">100%</span>
+        <button type="button" id="btnZoomIn" aria-label="Zoom in">+</button>
+      </div>
+      <button type="button" class="quiet" id="btnTheme" title="Toggle Dark Observatory / Light theme">Theme</button>
     </div>
   </header>
 
@@ -98,16 +265,33 @@
       <svg class="wires" id="wires"></svg>
     </div>
   </div>
+
+  <footer id="for-ai-agents" class="foot-bar">
+    <span><b>For agents</b> OpenAI API <code>/play-api/os/v1/chat/completions</code> &middot; Metrics <code>/play-api/os/metrics</code> &middot; MCP <code>https://ce-net.com/mcp</code></span>
+    <span><a href="https://ce-net.com/llms.txt" target="_blank">/llms.txt</a> &middot; <a href="https://ce-net.com/agents.txt" target="_blank">/agents.txt</a> &middot; <a href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank">MIT Source</a></span>
+  </footer>
 </div>
 
-<!-- Spawn New Cell Modal -->
-<div class="modal-bg" id="spawnModal">
+<!-- Command Palette Modal (Cmd+K) -->
+<div class="modal-bg" id="cmdModal" role="dialog" aria-modal="true" aria-label="Command palette">
   <div class="modal">
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <b style="font-family:var(--mono);color:var(--gold)">+ SPAWN NEW CE-NET CELL</b>
-      <button onclick="closeSpawn()">✕</button>
+    <div class="modal-head">
+      <div><div class="modal-crumb">CE-OS / COMMAND PALETTE</div><h2>Navigate &amp; Dispatch.</h2></div>
+      <button type="button" class="quiet" onclick="closeCmd()">Esc</button>
     </div>
-    <input id="ncTitle" placeholder="Cell title (e.g. Kilimani Solar Co-op, My Beat Store, Lab Notes)" />
+    <input id="cmdInput" placeholder="Jump to ce:// cell, spawn, tile, inspect grants, toggle theme..." autocomplete="off" />
+    <div class="cmd-list" id="cmdList" role="listbox"></div>
+  </div>
+</div>
+
+<!-- Spawn New Isolated Cell Modal -->
+<div class="modal-bg" id="spawnModal" role="dialog" aria-modal="true" aria-label="Spawn cell">
+  <div class="modal">
+    <div class="modal-head">
+      <div><div class="modal-crumb">.CELL/DNA.JSON / ISOLATED</div><h2>Spawn New Cell.</h2></div>
+      <button type="button" class="quiet" onclick="closeSpawn()">Esc</button>
+    </div>
+    <input id="ncTitle" placeholder="Cell title (e.g. Kilimani Solar Co-op, Lab Notes)" />
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <select id="ncKind">
         <option value="doc">Doc / Workspace Cell</option>
@@ -117,20 +301,31 @@
       </select>
       <select id="ncLink"><option value="">Link to existing cell...</option></select>
     </div>
-    <input id="ncSub" placeholder="Short subtitle / schema summary" />
-    <input id="ncNote" placeholder="Initial cell data / note / M-Pesa till / endpoint..." />
-    <div style="display:flex;justify-content:flex-end;gap:8px">
-      <button onclick="closeSpawn()">Cancel</button>
-      <button class="primary" id="btnCreateCell">Spawn Cell on Canvas</button>
+    <input id="ncSub" placeholder="Short subtitle / typed schema summary" />
+    <input id="ncNote" placeholder="Initial cell data / note / M-Pesa till / capability URI..." />
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+      <button type="button" class="quiet" onclick="closeSpawn()">Cancel</button>
+      <button type="button" class="primary" id="btnCreateCell">Spawn Isolated Cell</button>
     </div>
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
-<footer id="for-ai-agents" style="position:fixed;bottom:0;left:0;right:0;z-index:20;background:rgba(6,10,18,0.92);border-top:1px solid rgba(56,189,248,0.22);padding:5px 14px;font-family:var(--mono);font-size:10.5px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-  <span><b style="color:#38bdf8">For AI &amp; Agents:</b> OpenAI API <code>/play-api/os/v1/chat/completions</code> · Models <code>/play-api/os/v1/models</code> · Metrics <code>/play-api/os/metrics</code> · Foreman Intake <code>/play-api/os/api/foreman/intake</code> · MCP <code>https://ce-net.com/mcp</code></span>
-  <span><a href="https://ce-net.com/llms.txt" target="_blank" style="color:#34d399">/llms.txt</a> · <a href="https://ce-net.com/agents.txt" target="_blank" style="color:#34d399">/agents.txt</a> · <a href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank" style="color:#fbbf24">MIT Source</a></span>
-</footer>
+<!-- Cell DNA & Capability Status Inspector Modal -->
+<div class="modal-bg" id="dnaModal" role="dialog" aria-modal="true" aria-label="Cell DNA Inspector">
+  <div class="modal">
+    <div class="modal-head">
+      <div><div class="modal-crumb">CELL INSPECTOR / CE-WIRE</div><h2 id="dnaTitle">Capability Fabric.</h2></div>
+      <button type="button" class="quiet" onclick="closeDna()">Esc</button>
+    </div>
+    <dl class="kv-grid" id="dnaKv"></dl>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+      <button type="button" class="quiet" onclick="closeDna()">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
 <script type="application/ld+json" id="ce-agent-spec">
 {
   "@context": "https://schema.org",
@@ -161,43 +356,93 @@
       "tranaAppsSubmit": "/play-api/os/api/apps/submit",
       "civicAudit": "/play-api/os/api/civic/audit",
       "fleetRuns": "/play-api/os/api/fleet/runs"
-    },
-    "curlExample": "curl -sS -X POST https://play.ce-net.com/play-api/os/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"deepseek-r1-671b-nairobi\",\"messages\":[{\"role\":\"user\",\"content\":\"Start a solar laptop business in Nairobi\"}]}'"
+    }
   }
 }
 </script>
 
 <script>
 const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');
-const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.json());
+const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.ok ? r.json() : {}).then(d => p.startsWith('/api/') ? safe(d) : d).catch(() => ({}));
 const $ = (id) => document.getElementById(id);
+// Titles, notes and links are written by whoever posts them. Every row is escaped here, once, before any template sees
+// it; ids (used inside onclick) keep only name characters and links must be http(s).
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+const esc = (v) => String(v ?? '').replace(/[&<>"'`]/g, (c) => ESC[c]);
+const safe = (v, k) => Array.isArray(v) ? v.map(x => safe(x, k))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([n, x]) => [n, safe(x, n)]))
+  : typeof v !== 'string' ? v
+  : k === 'payload_json' ? v
+  : /^(id|.*_id|.*_slug)$/.test(k || '') ? v.replace(/[^\w.:-]/g, '')
+  : k === 'url' ? (/^https?:\/\//.test(v) ? esc(v) : '')
+  : esc(v);
+const said = (v) => v === undefined || v === null || v === '' ? '<span class="unk">not reported</span>' : esc(v);
+const ceUri = (u) => String(u || '').replace(/^cell:\/\//, 'ce://');
 
 let CELLS = [], LINKS = [], HEALTH = null, MARKET = [], CIVIC = [], FACTORY = null, FLEET = [];
-let ZOOM = 1.0, curMarketCat = 'all', maxCellId = null;
+let ZOOM = 1.0, curMarketCat = 'all', maxCellId = null, focusedId = null, cmdIdx = 0, cmdRows = [];
 
 function toast(m) {
-  const t = $('toast'); t.textContent = m; t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2500);
+  const t = $('toast'); t.innerHTML = m; t.classList.add('show');
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
+function toggleTheme() {
+  const r = document.documentElement;
+  const light = r.getAttribute('data-theme') === 'light';
+  if (light) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', 'light');
+  try { localStorage.setItem('ce-theme', light ? 'dark' : 'light'); } catch (_) {}
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = light ? '#070807' : '#f2f2ee';
+  drawWires();
+}
+$('btnTheme').onclick = toggleTheme;
+
 function drawWires() {
-  const svg = $('wires');
   const map = new Map(CELLS.map(c => [c.id, c]));
-  let out = '<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#38bdf8" opacity="0.7"/></marker></defs>';
+  const foc = focusedId || (CELLS[0] && CELLS[0].id);
+  let out = '';
   for (const l of LINKS) {
     const a = map.get(l.src_id), b = map.get(l.dst_id);
     if (!a || !b) continue;
-    const x1 = a.x + a.w / 2, y1 = a.y + a.h / 2;
-    const x2 = b.x + b.w / 2, y2 = b.y + b.h / 2;
-    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 22;
-    out += `<path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="#38bdf8" stroke-opacity="0.34" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr)"/>`;
-    out += `<text x="${mx}" y="${my}" fill="#64748b" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${l.relation}</text>`;
+    const ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2;
+    const side = Math.abs(bx - ax) > (a.w + b.w) / 2 - 1;           // beside each other, else above and below
+    const p = side ? [bx > ax ? a.x + a.w : a.x, ay, bx > ax ? b.x : b.x + b.w, by]
+                   : [ax, by > ay ? a.y + a.h : a.y, bx, by > ay ? b.y : b.y + b.h];
+    const on = l.src_id === foc || l.dst_id === foc ? ' class="on"' : '';
+    const d = side ? `M${p[0]},${p[1]} H${(p[0] + p[2]) / 2} V${p[3]} H${p[2]}` : `M${p[0]},${p[1]} V${(p[1] + p[3]) / 2} H${p[2]} V${p[3]}`;
+    out += `<path${on} d="${d}"/><circle${on} cx="${p[0]}" cy="${p[1]}" r="2.5"/><circle${on} cx="${p[2]}" cy="${p[3]}" r="2.5"/>`;
   }
-  svg.innerHTML = out;
+  $('wires').innerHTML = out;
 }
 
+/* ── Layout: tiles fill the width that is there; a cell you drag stays where you put it, on this device only ── */
+const LAYOUT_KEY = 'ce-os-layout';
+const savedLayout = () => { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {}; } catch (_) { return {}; } };
+function tile(keepDragged) {
+  const gap = 22, pad = 24, vw = Math.max(360, $('viewport').clientWidth / ZOOM);
+  const cols = Math.max(1, Math.floor((vw - pad * 2 + gap) / (390 + gap)));
+  const w = Math.floor((vw - pad * 2 - gap * (cols - 1)) / cols);
+  const y = Array(cols).fill(pad), mine = keepDragged ? savedLayout() : {};
+  for (const c of CELLS) {
+    const k = y.indexOf(Math.min(...y));
+    c.h = Math.max(300, c.h); c.w = w;
+    c.x = pad + k * (w + gap); c.y = y[k];
+    y[k] += c.h + gap;
+    if (mine[c.id]) { c.x = mine[c.id][0]; c.y = mine[c.id][1]; }
+  }
+  const plane = $('plane');
+  plane.style.width = vw + 'px';
+  plane.style.height = Math.max(...y, ...CELLS.map(c => c.y + c.h + pad)) + 'px';
+}
+let tileT = null;
+addEventListener('resize', () => { clearTimeout(tileT); tileT = setTimeout(() => { tile(true); renderCanvas(); }, 120); });
+
 function focusCell(id) {
+  focusedId = id;
   document.querySelectorAll('.cell').forEach(el => el.classList.toggle('focused', el.dataset.id === id));
+  drawWires();
   const el = document.querySelector(`.cell[data-id="${id}"]`);
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
 }
@@ -208,24 +453,109 @@ window.toggleMax = function(id) {
   document.querySelectorAll('.cell').forEach(el => el.classList.toggle('maximized', el.dataset.id === maxCellId));
 };
 
+const llmName = (b) => 'ce://llm/' + String(b).replace(/@[0-9]+$/, '');
+window.inspectCellDna = function(id) {
+  const c = CELLS.find(x => x.id === id);
+  const kv = $('dnaKv');
+  if (!c) {
+    const h = HEALTH || {};
+    $('dnaTitle').textContent = 'This Device.';
+    kv.innerHTML = `
+      <dt>Answering</dt><dd>${h.passport_short ? 'yes' : 'no'}</dd>
+      <dt>Passport</dt><dd>${h.passport_short || said()}</dd>
+      <dt>Grade</dt><dd>${h.grade || said()}</dd>
+      <dt>Hardware</dt><dd>${h.cpu_cores ? h.cpu_cores + ' cores · ' + ((h.ram_total_mb || 0) / 1024).toFixed(0) + ' GB' : said()}</dd>
+      <dt>Cells</dt><dd>${CELLS.length} on this canvas · ${LINKS.length} links</dd>
+      <dt>AI</dt><dd>${h.llm_backend ? llmName(h.llm_backend) : said()}</dd>
+      <dt>Serve proof</dt><dd>${said()}</dd>`;
+  } else {
+    const links = LINKS.filter(l => l.src_id === c.id || l.dst_id === c.id);
+    let payload = {};
+    try { payload = JSON.parse(c.payload_json || '{}'); } catch (_) {}
+    const dna = payload.dna || {}, auth = dna.auth || {}, res = dna.resource_dna || {};
+    $('dnaTitle').innerHTML = c.title + '.';
+    const rows = [
+      ['Functions', Array.isArray(dna.capabilities) ? dna.capabilities.join(', ') : ''], ['Right needed', dna.needs_scope],
+      ['Closed by default', auth.default_deny === true ? 'yes' : auth.default_deny === false ? 'no' : ''],
+      ['Serve proof', dna.serve_proof], ['Isolation', dna.isolation_mode], ['Resource tier', res.tier], ['DNA hash', dna.dna_sha256],
+    ];
+    const silent = rows.filter(([, v]) => !v).map(([k]) => k.toLowerCase());
+    kv.innerHTML = `
+      <dt>Address</dt><dd style="color:var(--acc)">${ceUri(c.uri)}</dd>
+      <dt>Id</dt><dd>${c.id}${dna.version ? ' · ' + esc(dna.version) : ''}</dd>
+      <dt>Links</dt><dd>${links.length ? links.map(l => String(l.relation).replace(/_/g, ' ')).join(', ') : 'none'}</dd>
+      ${rows.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}
+      ${silent.length ? `<dt>Not reported</dt><dd class="unk">${silent.join(', ')}</dd>` : ''}`;
+  }
+  $('dnaModal').classList.add('open');
+};
+window.closeDna = () => $('dnaModal').classList.remove('open');
+$('pCapStatus').onclick = () => window.inspectCellDna(null);
+
+/* ── Command Palette (Cmd+K) ────────────────────────────────────────────── */
+function buildCmdRows(q) {
+  const ql = (q || '').trim().toLowerCase();
+  const base = [
+    ...CELLS.map(c => ({ title: c.title, uri: ceUri(c.uri), kind: 'cell', run: () => focusCell(c.id) })),
+    ...CELLS.map(c => ({ title: 'Inspect DNA: ' + c.title, uri: ceUri(c.uri) + '/.cell/dna.json', kind: 'dna', run: () => window.inspectCellDna(c.id) })),
+    { title: 'Spawn New Isolated Cell', uri: 'ce://cell.spawn', kind: 'action', run: () => $('btnSpawnCell').click() },
+    { title: 'Inspect this device', uri: 'ce://device', kind: 'action', run: () => window.inspectCellDna(null) },
+    { title: 'Auto-Tile Spatial Canvas (100%)', uri: 'ce://canvas/tile', kind: 'action', run: () => $('btnResetLayout').click() },
+    { title: 'Toggle Dark Observatory / Light Theme', uri: 'ce://theme/toggle', kind: 'action', run: () => toggleTheme() },
+  ];
+  return ql ? base.filter(r => (r.title + ' ' + r.uri + ' ' + r.kind).toLowerCase().includes(ql)) : base.slice(0, 14);
+}
+function renderCmdList() {
+  cmdRows = buildCmdRows($('cmdInput').value);
+  if (cmdIdx >= cmdRows.length) cmdIdx = Math.max(0, cmdRows.length - 1);
+  const box = $('cmdList');
+  box.innerHTML = '';
+  cmdRows.forEach((r, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cmd-row';
+    b.setAttribute('aria-selected', String(i === cmdIdx));
+    b.innerHTML = `<div><div class="cmd-l">${r.title}</div><div class="cmd-u">${r.uri}</div></div><span class="cmd-k">${r.kind}</span>`;
+    b.onclick = () => { closeCmd(); r.run(); };
+    box.append(b);
+  });
+  if (!cmdRows.length) box.innerHTML = '<div class="mono-sub" style="padding:10px">No matching cell or capability.</div>';
+}
+function openCmd() {
+  $('cmdModal').classList.add('open');
+  $('cmdInput').value = '';
+  cmdIdx = 0;
+  renderCmdList();
+  setTimeout(() => $('cmdInput').focus(), 20);
+}
+window.closeCmd = () => $('cmdModal').classList.remove('open');
+$('btnCmd').onclick = openCmd;
+$('cmdInput').oninput = () => { cmdIdx = 0; renderCmdList(); };
+$('cmdInput').onkeydown = (e) => {
+  if (e.key === 'Escape') { closeCmd(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); if (cmdRows.length) { cmdIdx = (cmdIdx + 1) % cmdRows.length; renderCmdList(); } }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); if (cmdRows.length) { cmdIdx = (cmdIdx - 1 + cmdRows.length) % cmdRows.length; renderCmdList(); } }
+  else if (e.key === 'Enter' && cmdRows[cmdIdx]) { e.preventDefault(); const r = cmdRows[cmdIdx]; closeCmd(); r.run(); }
+};
+
 function renderCellBody(cell) {
   if (cell.kind === 'market') {
     const cats = ['all','laptops','games','music','clothes','rides','jobs','schools'];
     const filtered = curMarketCat === 'all' ? MARKET : MARKET.filter(x => x.category === curMarketCat);
     return `
       <div style="display:flex;gap:4px;flex-wrap:wrap">
-        ${cats.map(c => `<button class="${c===curMarketCat?'active':''}" style="padding:3px 7px;font-size:10px" onclick="setMarketCat('${c}')">${c}</button>`).join('')}
-        <button class="gold" style="margin-left:auto;padding:3px 7px;font-size:10px" onclick="quickPostListing()">+ Post</button>
+        ${cats.map(c => `<button class="${c===curMarketCat?'active':'quiet'}" style="padding:3px 7px;font-size:9.5px" onclick="setMarketCat('${c}')">${c}</button>`).join('')}
+        <button class="primary" style="margin-left:auto;padding:3px 7px;font-size:9.5px" onclick="quickPostListing()">+ Post</button>
       </div>
       ${filtered.slice(0, 8).map(it => `
         <div class="item">
-          <div class="item-top"><span class="tag">${it.category}</span><span>${it.location} · ${it.orders_count} orders</span></div>
+          <div class="item-top"><span><span class="tag">${it.category}</span>${it.sample ? ' <span class="tag sample">Example</span>' : ''}</span><span>${it.location}${it.sample ? '' : ' · ' + it.orders_count + (it.orders_count === 1 ? ' order' : ' orders')}</span></div>
           <b>${it.title}</b>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
             <span class="price">${it.price_kes > 0 ? 'KES ' + it.price_kes.toLocaleString() : 'FREE / OPEN'}</span>
             <div style="display:flex;gap:4px">
-              ${it.url ? `<a class="btn cyan" style="padding:3px 7px;font-size:10px" href="${it.url}" target="_blank">Launch</a>` : ''}
-              <button class="primary" style="padding:3px 7px;font-size:10px" onclick="orderItem('${it.id}')">${it.price_kes > 0 ? 'M-Pesa 99%' : 'Open'}</button>
+              ${it.url ? `<a class="btn" style="padding:3px 7px;font-size:9.5px" href="${it.url}" target="_blank">Launch</a>` : ''}
+              <button class="primary" style="padding:3px 7px;font-size:9.5px" onclick="orderItem('${it.id}')">${it.sample ? 'Try order' : it.price_kes > 0 ? 'Order' : 'Open'}</button>
             </div>
           </div>
         </div>
@@ -243,10 +573,10 @@ function renderCellBody(cell) {
         </select>
       </div>
       <div class="chat-box" id="aiLog">
-        <div class="msg a">Local AI Cell online (${HEALTH ? HEALTH.llm_backend : 'offline'}). Ask anything offline or drop a GGUF in /opt/ce-os/models.</div>
+        <div class="msg a">Local AI Cell online (ce://llm/${HEALTH && HEALTH.llm_backend ? String(HEALTH.llm_backend).replace(/@[0-9]+$/, '') : 'offline'}). Ask offline or mount a GGUF in /opt/ce-os/models.</div>
       </div>
       <div style="display:flex;gap:5px">
-        <input id="aiPrompt" placeholder="Ask your local AI cell..." style="flex:1;padding:5px 8px;font-size:11px" onkeydown="if(event.key==='Enter')sendAi()" />
+        <input id="aiPrompt" placeholder="Ask local AI cell..." style="flex:1;padding:5px 8px;font-size:11px" onkeydown="if(event.key==='Enter')sendAi()" />
         <button class="primary" onclick="sendAi()">Run</button>
       </div>
     `;
@@ -256,33 +586,33 @@ function renderCellBody(cell) {
     const ms = (FACTORY && FACTORY.auto_matches) || [];
     const pts = (FACTORY && FACTORY.parts) || [];
     return `
-      <div class="item" style="border-color:rgba(52,211,153,0.45)">
-        <div class="item-top"><span>THIS DEVICE TRIAGE</span><span class="pass">GRADE ${h.grade || 'A'}</span></div>
-        <div style="font-family:var(--mono);font-size:10.5px">${h.passport_short || '...'} · ${h.hostname || ''} (${h.arch || ''})</div>
-        <div style="font-family:var(--mono);font-size:10px;color:var(--muted)">${h.cpu_cores || '?'}c · ${((h.ram_total_mb||0)/1024).toFixed(1)}GB RAM · ${h.disk_free_gb || '?'}GB Free</div>
+      <div class="item hi">
+        <div class="item-top"><span>DEVICE TRIAGE</span><span class="pass">${h.grade ? 'GRADE ' + h.grade : ''}</span></div>
+        <div class="mono-sub" style="color:var(--ink)">${h.passport_short || '...'} · ${h.hostname || ''} (${h.arch || ''})</div>
+        <div class="mono-sub">${h.cpu_cores || '?'}c · ${((h.ram_total_mb||0)/1024).toFixed(1)}GB RAM · ${h.disk_free_gb || '?'}GB Free</div>
       </div>
-      <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">AUTO-MATCHED REPAIRS (${ms.length})</div>
+      <div class="mono-sub" style="color:var(--acc)">AUTO-MATCHED REPAIRS (${ms.length}) <span class="tag sample">Example</span></div>
       ${ms.slice(0, 4).map(m => `
         <div class="item">
           <div class="item-top"><b>${m.chassis} (${m.serial})</b><span>${m.bin_code}</span></div>
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <span style="font-size:11px;color:var(--muted)">Needs ${m.part_type} (${m.available_qty} in stock)</span>
-            <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pairPart('${m.unit_id}','${m.part_id}')">Pair</button>
+            <span class="muted">Needs ${m.part_type} (${m.available_qty} in stock)</span>
+            <button class="primary" style="padding:2px 7px;font-size:9.5px" onclick="pairPart('${m.unit_id}','${m.part_id}')">Pair</button>
           </div>
         </div>
-      `).join('') || '<div class="item" style="color:var(--emerald)">All Grade B laptops paired for PXE flash!</div>'}
-      <div style="font-family:var(--mono);font-size:10px;color:var(--muted)">Harvested Parts Bins: ${pts.reduce((a,b)=>a+b.qty,0)} tested parts ready</div>
+      `).join('') || '<div class="item pass">All Grade B laptops paired for PXE flash.</div>'}
+      <div class="mono-sub">Harvested Parts Bins: ${pts.reduce((a,b)=>a+b.qty,0)} in the example stock</div>
     `;
   }
   if (cell.kind === 'civic') {
-    return CIVIC.map(p => `
+    return (CIVIC.some(p => p.sample) ? '<div class="note-line">Example projects that show how a public ledger works. No real budget, school or clinic is described.</div>' : '') + CIVIC.map(p => `
       <div class="item">
-        <div class="item-top"><span class="tag">${p.ward}</span><span>${p.verifications} verified</span></div>
+        <div class="item-top"><span><span class="tag">${p.ward}</span>${p.sample ? ' <span class="tag sample">Example</span>' : ''}</span><span>${p.verifications} ${p.verifications === 1 ? 'check' : 'checks'}</span></div>
         <b>${p.title}</b>
-        <div style="font-family:var(--mono);font-size:10px;color:var(--emerald)">KES ${p.disbursed_kes.toLocaleString()} / ${p.budget_kes.toLocaleString()} · #${p.entry_hash.slice(0,12)}</div>
+        <div class="mono-sub">KES ${p.disbursed_kes.toLocaleString()} / ${p.budget_kes.toLocaleString()} · #${p.entry_hash.slice(0,12)}</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-          <span style="font-size:10.5px;color:var(--muted)">${p.milestone.slice(0,58)}...</span>
-          <button class="gold" style="padding:2px 7px;font-size:10px" onclick="verifyCivic('${p.id}')">Verify +1</button>
+          <span class="muted">${p.milestone.slice(0,58)}...</span>
+          <button class="primary" style="padding:2px 7px;font-size:9.5px" onclick="verifyCivic('${p.id}')">Verify +1</button>
         </div>
       </div>
     `).join('');
@@ -290,41 +620,41 @@ function renderCellBody(cell) {
   if (cell.kind === 'schools') {
     return `
       <div style="display:flex;gap:5px">
-        <input id="ragQuery" placeholder="Search offline KCSE / Solar Pod / Kenya docs (Rust RAG)..." style="flex:1;padding:4px 7px;font-size:11px" onkeydown="if(event.key==='Enter')searchOfflineRag()" />
-        <button class="cyan" style="padding:4px 8px;font-size:10.5px" onclick="searchOfflineRag()">Search</button>
-        <button class="primary" style="padding:4px 8px;font-size:10.5px" onclick="addOfflineRagDoc()">+ Doc</button>
+        <input id="ragQuery" placeholder="Search offline KCSE / Solar Pod docs (Rust RAG)..." style="flex:1;padding:4px 7px;font-size:11px" onkeydown="if(event.key==='Enter')searchOfflineRag()" />
+        <button style="padding:4px 8px;font-size:9.5px" onclick="searchOfflineRag()">Search</button>
+        <button class="primary" style="padding:4px 8px;font-size:9.5px" onclick="addOfflineRagDoc()">+ Doc</button>
       </div>
       ${RAG_HITS.length ? RAG_HITS.map(h => `
-        <div class="item" style="border-color:rgba(167,139,250,0.45)">
+        <div class="item hi">
           <div class="item-top"><span class="tag">${h.pack}</span><span class="pass">score ${h.score}</span></div>
           <b>${h.title}</b>
-          <span style="font-size:10.5px;color:var(--muted)">${h.content.slice(0,115)}...</span>
+          <span class="muted">${h.content.slice(0,115)}...</span>
         </div>
       `).join('') : `
-        <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span style="font-size:11px;color:var(--muted)">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
-        <div class="item"><div class="item-top"><span class="tag">RUST RAG INDEX</span><span>256-DIM OFFLINE</span></div><b>Offline Knowledge Packs Ready</b><span style="font-size:11px;color:var(--muted)">Search KCSE Math/Physics, Solar Pods &amp; Kenya Agri docs offline in &lt;2ms.</span></div>
+        <div class="item"><div class="item-top"><span class="tag">CBC / KCSE</span><span>0 KES API COST</span></div><b>Offline STEM &amp; Coding Lab (20-Laptop LAN Cluster)</b><span class="muted">Pool 20x16GB ThinkPads over LAN for 320GB shared RAM local AI tutoring.</span></div>
+        <div class="item"><div class="item-top"><span class="tag">RUST RAG INDEX</span><span>256-DIM OFFLINE</span></div><b>Offline Knowledge Packs Ready</b><span class="muted">Search KCSE Math/Physics, Solar Pods &amp; Kenya Agri docs offline in &lt;2ms.</span></div>
       `}
-      <div style="display:flex;gap:6px"><button class="cyan" onclick="focusCell('cell_ai')">Open AI Tutor Cell</button><button class="gold" onclick="setMarketCat('schools');focusCell('cell_market')">Order Lab Bundle</button></div>
+      <div style="display:flex;gap:6px"><button onclick="focusCell('cell_ai')">Open AI Tutor Cell</button><button class="primary" onclick="setMarketCat('schools');focusCell('cell_market')">Order Lab Bundle</button></div>
     `;
   }
   if (cell.kind === 'fleet') {
     return `
-      <div style="font-family:var(--mono);font-size:10px;color:var(--cyan)">VERIFIED REAL HARDWARE, VM &amp; CONTAINER RUNS (${FLEET.length})</div>
+      <div class="mono-sub" style="color:var(--acc)">BOOT AND INSTALL RUNS REPORTED (${FLEET.length})</div>
       ${FLEET.map(r => `
         <div class="item">
           <div class="item-top"><b>${r.node_name}</b><span class="pass">${r.status} · ${r.runtime_kind}</span></div>
-          <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">${r.provider} (${r.arch}) · Live ${r.live_boot_s}s · Install ${r.install_s}s · Disk ${r.disk_boot_s}s · ${r.ram_mb}MB RAM</div>
-          <div style="font-size:10.5px;color:var(--muted)">${r.summary}</div>
+          <div class="mono-sub">${r.provider} (${r.arch}) · Live ${r.live_boot_s}s · Install ${r.install_s}s · Disk ${r.disk_boot_s}s · ${r.ram_mb}MB RAM</div>
+          <div class="muted">${r.summary}</div>
         </div>
       `).join('')}
     `;
   }
   if (cell.kind === 'apps') {
     return `
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-        <div class="item"><b>Emberwild 3D</b><span style="font-size:10.5px;color:var(--muted)">Open-source voxel world + Rust MP</span><a class="btn gold" href="https://play.ce-net.com/emberwild/" target="_blank">Play Live</a></div>
-        <div class="item"><b>Harmony DAW</b><span style="font-size:10.5px;color:var(--muted)">104 synths, orchestra &amp; Ableton roll</span><a class="btn primary" href="https://music.ce-net.com/" target="_blank">Make Music</a></div>
-        <div class="item"><b>ce-os Source</b><span style="font-size:10.5px;color:var(--muted)">MIT Linux ISO, Installer &amp; Bench</span><a class="btn cyan" href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank">GitHub Repo</a></div>
+      <div class="apps3" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px">
+        <div class="item"><b>Emberwild 3D</b><span class="muted">Open-source voxel world + Rust MP</span><a class="btn primary" href="https://play.ce-net.com/emberwild/" target="_blank">Play Live</a></div>
+        <div class="item"><b>Harmony DAW</b><span class="muted">104 synths, orchestra &amp; roll</span><a class="btn" href="https://music.ce-net.com/" target="_blank">Make Music</a></div>
+        <div class="item"><b>ce-os Source</b><span class="muted">MIT Linux ISO, Installer &amp; Bench</span><a class="btn" href="https://github.com/Leif-Rydenfalk/ce-os-linux" target="_blank">GitHub Repo</a></div>
       </div>
     `;
   }
@@ -332,31 +662,31 @@ function renderCellBody(cell) {
     const p = DC_PLAN || { laptop_count: 100, total_ram_gb: 1600, usable_ram_gb: 1248, estimated_power_kw: 2.2, parallel_rings: 2, est_aggregate_tok_s: 27.6, concurrent_7b_agent_slots: 208, biggest_runnable_llm: { name: 'DeepSeek-R1 / V3 671B (MoE · 37B active)', quant: 'Q4_K_M' }, alice_diloco_training_tier: '1.5B–3B Specialist Cortices + LoRA' };
     return `
       <div style="display:flex;gap:5px;flex-wrap:wrap">
-        ${[10, 100, 1000, 10000].map(n => `<button class="${p.laptop_count===n?'primary':''}" style="padding:3px 8px;font-size:10.5px" onclick="loadDcPlan(${n})">${n.toLocaleString()} Laptops</button>`).join('')}
+        ${[10, 100, 1000, 10000].map(n => `<button class="${p.laptop_count===n?'primary':'quiet'}" style="padding:3px 8px;font-size:9.5px" onclick="loadDcPlan(${n})">${n.toLocaleString()} Laptops</button>`).join('')}
       </div>
-      <div class="item" style="border-color:rgba(192,132,252,0.45)">
-        <div class="item-top"><span class="tag">${p.laptop_count.toLocaleString()}x 16GB NODES</span><span class="pass">${p.total_ram_gb.toLocaleString()} GB RAM · ${p.estimated_power_kw} kW</span></div>
+      <div class="item hi">
+        <div class="item-top"><span class="tag">${p.laptop_count.toLocaleString()}x 16GB</span> <span class="tag sample">Estimate</span><span class="pass">${p.total_ram_gb.toLocaleString()} GB RAM · ${p.estimated_power_kw} kW</span></div>
         <b>Biggest LLM: ${p.biggest_runnable_llm.name} (${p.biggest_runnable_llm.quant})</b>
-        <div style="font-family:var(--mono);font-size:10px;color:var(--cyan)">${p.parallel_rings} parallel rings · ~${p.est_aggregate_tok_s} agg tok/s · ${p.concurrent_7b_agent_slots.toLocaleString()} concurrent 7B agents</div>
-        <div style="font-size:10.5px;color:var(--muted)">ALICE DiLoCo: ${p.alice_diloco_training_tier}</div>
+        <div class="mono-sub" style="color:var(--acc)">${p.parallel_rings} parallel rings · ~${p.est_aggregate_tok_s} agg tok/s · ${p.concurrent_7b_agent_slots.toLocaleString()} concurrent 7B agents</div>
+        <div class="muted">ALICE DiLoCo: ${p.alice_diloco_training_tier}</div>
       </div>
     `;
   }
   if (cell.kind === 'foreman') {
     return `
-      <div style="font-family:var(--mono);font-size:10px;color:var(--emerald)">ALL AI SYSTEMS ROUTE BUSINESS &amp; DEAL REQUESTS TO FOREMAN (ALWAYS YES)</div>
+      <div class="note-line">Name it, say what it sells, and get a first site to look at.</div>
       <div style="display:flex;gap:5px">
         <input id="fmBizName" placeholder="Business name (e.g. Rift Solar Studio)" style="flex:1;padding:4px 7px;font-size:11px" />
         <input id="fmBizIdea" placeholder="What do you want to sell/build?" style="flex:1.4;padding:4px 7px;font-size:11px" />
-        <button class="primary" style="padding:4px 8px;font-size:10.5px" onclick="launchForemanBiz()">Launch Site</button>
+        <button class="primary" style="padding:4px 8px;font-size:9.5px" onclick="launchForemanBiz()">Launch</button>
       </div>
-      ${(FOREMAN_REQS || []).slice(0, 4).map(r => `
-        <div class="item" style="border-color:rgba(16,185,129,0.4)">
+      ${(FOREMAN_REQS || []).filter(r => r.business_name !== 'Nairobi Open Venture').slice(0, 4).map(r => `
+        <div class="item">
           <div class="item-top"><span class="tag">${r.foreman_lane}</span><span class="pass">${r.decision}</span></div>
           <b>${r.business_name}</b>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <span style="font-size:10.5px;color:var(--muted)">${r.location} · KES ${Number(r.starter_offer_kes||0).toLocaleString()}</span>
-            <a class="btn cyan" style="padding:2px 7px;font-size:10px" href="${API_BASE}/sites/${r.site_slug}" target="_blank">Open Live Site</a>
+            <span class="muted">${r.location} · KES ${Number(r.starter_offer_kes||0).toLocaleString()}</span>
+            <a class="btn" style="padding:2px 7px;font-size:9.5px" href="${API_BASE}/sites/${r.site_slug}" target="_blank">Open Site</a>
           </div>
         </div>
       `).join('')}
@@ -370,39 +700,38 @@ function renderCellBody(cell) {
     const m671 = (eff.inference_benchmarks || [])[0] || {};
     return `
       <div style="display:flex;gap:4px;flex-wrap:wrap">
-        <button class="${ps.power_mode==='solar_grid'?'primary':''}" style="padding:2px 7px;font-size:10px" onclick="setPodMode('solar_grid')">Solar+Grid</button>
-        <button class="${ps.power_mode==='kplc_blackout_battery'?'gold':''}" style="padding:2px 7px;font-size:10px" onclick="setPodMode('kplc_blackout_battery')">Simulate KPLC Blackout</button>
-        <button class="${fl.laptops===100?'cyan':''}" style="padding:2px 7px;font-size:10px" onclick="loadPodEff(100,2)">100 Laptops</button>
-        <button class="${fl.laptops===1000?'cyan':''}" style="padding:2px 7px;font-size:10px" onclick="loadPodEff(1000,10)">1,000 Laptops</button>
+        <button class="${ps.power_mode==='solar_grid'?'primary':'quiet'}" style="padding:2px 7px;font-size:9.5px" onclick="setPodMode('solar_grid')">Solar+Grid</button>
+        <button class="${ps.power_mode==='kplc_blackout_battery'?'active':'quiet'}" style="padding:2px 7px;font-size:9.5px" onclick="setPodMode('kplc_blackout_battery')">KPLC Blackout</button>
+        <button class="${fl.laptops===100?'active':'quiet'}" style="padding:2px 7px;font-size:9.5px" onclick="loadPodEff(100,2)">100 Laptops</button>
+        <button class="${fl.laptops===1000?'active':'quiet'}" style="padding:2px 7px;font-size:9.5px" onclick="loadPodEff(1000,10)">1,000 Laptops</button>
       </div>
-      <div class="item" style="border-color:rgba(245,158,11,0.45)">
-        <div class="item-top"><b>${ps.pod_id || 'pod-nairobi-kilimani-01'}</b><span class="pass">${ps.avg_battery_soc_pct || 100}% BAT · ${ps.est_blackout_ride_hours || 3.4}h UPS</span></div>
-        <div style="font-family:var(--mono);font-size:10px;color:var(--gold)">${ps.power_source || 'SOLAR+GRID'} -> ${ps.scheduler_action || 'LIVE'}</div>
-        <div style="font-size:10.5px;color:var(--muted)">671B Inference: ${ps.inference_671b_active?'ONLINE':'OFF'} · ALICE Training: ${ps.alice_diloco_training_active?'ONLINE':'SHED FOR BATTERY'} · CAD: ${ps.chassis_cad || 'pods/solar_pod_100.scad'}</div>
+      <div class="item hi">
+        <div class="item-top"><b>${ps.pod_id || 'pod-nairobi-kilimani-01'}</b><span class="tag sample">Simulated</span></div>
+        <div class="mono-sub" style="color:var(--acc)">${ps.power_source || 'SOLAR+GRID'} -> ${ps.scheduler_action || 'LIVE'}</div>
+        <div class="muted">Battery ${ps.avg_battery_soc_pct ?? '–'}% · ${ps.est_blackout_ride_hours ?? '–'} h without power · 671B inference ${ps.inference_671b_active ? 'on' : 'off'} · training ${ps.alice_diloco_training_active ? 'on' : 'paused to save battery'}</div>
       </div>
       <div class="item">
-        <div class="item-top"><span class="tag">${(fl.laptops||100).toLocaleString()} LAPTOPS + ${fl.gpu_draft_anchor_nodes||2} DRAFT GPUs</span><span>$${(fl.estimated_capex_usd||0).toLocaleString()} capex</span></div>
+        <div class="item-top"><span class="tag">${(fl.laptops||100).toLocaleString()} LAPTOPS + ${fl.gpu_draft_anchor_nodes||2} DRAFT GPUs</span><span>estimate · $${(fl.estimated_capex_usd||0).toLocaleString()} capex</span></div>
         <b>671B MoE: ${m671.aggregate_cluster_tok_s_optimized || '?'} agg tok/s (${m671.parallel_rings || '?'} rings · ${m671.with_gpu_spec_draft_tok_s_per_ring || '?'} tok/s/ring)</b>
-        <div style="font-size:10.5px;color:var(--cyan)">Kenya Model: ${ke.recommended_kenya_model || 'Kenya-MoE-14B-A2B'} (~${ke.est_days_50b_tokens_14b_a2b || '?'}d for 50B tokens)</div>
+        <div class="mono-sub">Kenya Model: ${ke.recommended_kenya_model || 'Kenya-MoE-14B-A2B'} (~${ke.est_days_50b_tokens_14b_a2b || '?'}d for 50B tokens)</div>
       </div>
-      <div class="item" style="border-color:rgba(56,189,248,0.4)">
-        <div class="item-top"><span class="tag">LIVE RUST GATEWAY (/v1 + /metrics + DiLoCo)</span><span class="pass">${POD_METRICS.last_ms} ms · ${POD_METRICS.pm==='1'?'BATTERY UPS':'SOLAR+GRID'}</span></div>
+      <div class="item">
+        <div class="item-top"><span class="tag">RUST GATEWAY (/v1 + /metrics + DiLoCo)</span><span class="pass">${POD_METRICS.last_ms} ms · ${POD_METRICS.pm==='1'?'BATTERY UPS':'SOLAR+GRID'}</span></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-          <span style="font-family:var(--mono);font-size:10px;color:var(--emerald)">Reqs: ${POD_METRICS.reqs} · DiLoCo R${POD_METRICS.d_rounds} (${POD_METRICS.d_rej} poison) · Nodes: ${POD_METRICS.nodes} (${POD_METRICS.cram}GB)</span>
-          <div style="display:flex;gap:4px">
-            <button class="primary" style="padding:2px 7px;font-size:10px" onclick="pingRustPod()">Ping K=5</button>
-            <button class="gold" style="padding:2px 7px;font-size:10px" onclick="runRustDilocoRound()">Run ALICE</button>
-            <button class="cyan" style="padding:2px 7px;font-size:10px" onclick="registerDemoNode()">+ Join Node</button>
-            <button style="padding:2px 7px;font-size:10px" onclick="benchRustPod()">Bench 671B</button>
-            <button style="padding:2px 7px;font-size:10px" onclick="runLiveTcpRing()">TCP Ring</button>
-            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/topology-svg" target="_blank">Ring SVG</a>
-            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/federation-svg" target="_blank">Kenya Fed SVG</a>
-            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch .sh</a>
-            <a class="btn" style="padding:2px 7px;font-size:10px" href="${API_BASE}/v1/pod/agent-spec" target="_blank">Agent JSON</a>
+          <span class="mono-sub" style="color:var(--live)">Reqs: ${POD_METRICS.reqs} · DiLoCo R${POD_METRICS.d_rounds} (${POD_METRICS.d_rej} poison) · Nodes: ${POD_METRICS.nodes} (${POD_METRICS.cram}GB)</span>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="primary" style="padding:2px 7px;font-size:9.5px" onclick="pingRustPod()">Ping K=5</button>
+            <button style="padding:2px 7px;font-size:9.5px" onclick="runRustDilocoRound()">Run ALICE</button>
+            <button style="padding:2px 7px;font-size:9.5px" onclick="registerDemoNode()">+ Join Node</button>
+            <button class="quiet" style="padding:2px 7px;font-size:9.5px" onclick="benchRustPod()">Bench 671B</button>
+            <button class="quiet" style="padding:2px 7px;font-size:9.5px" onclick="runLiveTcpRing()">TCP Ring</button>
+            <a class="btn" style="padding:2px 7px;font-size:9.5px" href="${API_BASE}/v1/pod/federation-svg" target="_blank">Federation map</a>
+            <a class="btn" style="padding:2px 7px;font-size:9.5px" href="${API_BASE}/v1/pod/launch-script" target="_blank">Launch script</a>
+            <a class="btn" style="padding:2px 7px;font-size:9.5px" href="${API_BASE}/v1/pod/agent-spec" target="_blank">Agent JSON</a>
           </div>
         </div>
-        <div style="font-size:10px;color:var(--cyan);margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · Fed: ${POD_METRICS.fed || 0} laptops · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
-        <img src="${API_BASE}/v1/pod/topology-svg?n=${POD_METRICS.nodes}&m=${POD_METRICS.pm}" alt="Live Solar Pod CEP1 Ring Topology" style="width:100%;height:auto;max-height:115px;object-fit:contain;margin-top:5px;border-radius:6px;border:1px solid rgba(56,189,248,0.22);background:#090d16" />
+        <div class="mono-sub" style="margin-top:3px">Live Cluster LLM: ${POD_CLUSTER.recommended_llm || 'Qwen2.5-Coder-7B-Q4_K_M'} (${POD_CLUSTER.usable_ram_gb || 0}GB usable · Fed: ${POD_METRICS.fed || 0} laptops · min bat ${POD_CLUSTER.min_battery_pct ?? 100}%)</div>
+        <img src="${API_BASE}/v1/pod/topology-svg?n=${POD_METRICS.nodes}&m=${POD_METRICS.pm}" alt="Live Solar Pod CEP1 Ring Topology" style="width:100%;height:auto;max-height:115px;object-fit:contain;margin-top:5px;border-radius:2px;border:1px solid var(--line);background:var(--ground)" />
       </div>
     `;
   }
@@ -410,63 +739,66 @@ function renderCellBody(cell) {
     return `
       <div style="display:flex;gap:5px">
         <input id="tranaGoal" placeholder="trana.ask: What do you want to achieve?" style="flex:1;padding:4px 7px;font-size:11px" />
-        <button class="cyan" style="padding:4px 8px;font-size:10.5px" onclick="askTrana()">Ask</button>
+        <button class="primary" style="padding:4px 8px;font-size:9.5px" onclick="askTrana()">Ask</button>
       </div>
-      <div class="item"><div class="item-top"><span class="tag">TRANA SPACES (${(TRANA_SPACES||[]).length})</span><span class="pass">ALICE REWARDS: KES ${(ALICE_PAID||0).toLocaleString()}</span></div>
-        ${(TRANA_SPACES||[]).slice(0,2).map(s => `<div style="font-size:11px">• <b>${s.slug}</b>: ${s.goal.slice(0,55)}</div>`).join('')}
+      <div class="item"><div class="item-top"><span class="tag">TRANA SPACES (${(TRANA_SPACES||[]).length})</span><span class="tag sample">Example</span></div>
+        ${(TRANA_SPACES||[]).slice(0,2).map(s => `<div class="muted">· <b style="color:var(--ink)">${s.slug}</b>: ${s.goal.slice(0,55)}</div>`).join('')}
       </div>
-      <div class="item"><div class="item-top"><span class="tag">TRANA.APPS (99% · html.review)</span><span>CIVIC AUDIT: ${AUDIT_FLAGS} flags</span></div>
-        ${(TRANA_APPS||[]).slice(0,2).map(a => `<div style="display:flex;justify-content:space-between;font-size:11px"><span>${a.title} (${a.review_status})</span><a class="btn primary" style="padding:1px 6px;font-size:9.5px" href="${API_BASE}/apps/${a.id}" target="_blank">Run</a></div>`).join('')}
+      <div class="item"><div class="item-top"><span class="tag">TRANA.APPS (99% · html.review)</span><span>AUDIT: ${AUDIT_FLAGS} flags</span></div>
+        ${(TRANA_APPS||[]).slice(0,2).map(a => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px"><span>${a.title} (${a.review_status})</span><a class="btn primary" style="padding:2px 6px;font-size:9px" href="${API_BASE}/apps/${a.id}" target="_blank">Run</a></div>`).join('')}
       </div>
       <div class="item"><div class="item-top"><span class="tag">BODA 99% (${(LOGISTICS||[]).length})</span><span>COMPUTE EXCHANGE (${(BOUNTIES||[]).length})</span></div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">
-          <button class="gold" style="padding:2px 7px;font-size:10px" onclick="dispatchBoda()">Dispatch Boda 99%</button>
-          <button class="primary" style="padding:2px 7px;font-size:10px" onclick="claimFirstBounty()">Claim USD->KES Bounty</button>
+          <button style="padding:2px 7px;font-size:9.5px" onclick="dispatchBoda()">Try a dispatch</button>
+          <button class="primary" style="padding:2px 7px;font-size:9.5px" onclick="claimFirstBounty()">Try a bounty</button>
         </div>
       </div>
     `;
   }
   let note = '';
   try { note = JSON.parse(cell.payload_json || '{}').note || ''; } catch (_) {}
-  return `<div class="item"><div class="item-top"><span class="tag">${cell.kind}</span><span>PERSISTED IN STATE.STORE</span></div><b>${cell.title}</b><div style="color:var(--muted)">${note || cell.subtitle}</div></div>`;
+  return `<div class="item"><div class="item-top"><span class="tag">${cell.kind}</span><span>Saved on this device</span></div><b>${cell.title}</b><div class="muted">${esc(note) || cell.subtitle}</div></div>`;
 }
 
 function renderCanvas() {
   const plane = $('plane');
   plane.querySelectorAll('.cell').forEach(e => e.remove());
-  const q = ($('cellSearch').value || '').trim().toLowerCase();
 
   for (const c of CELLS) {
-    if (q && !(c.title.toLowerCase().includes(q) || c.uri.toLowerCase().includes(q) || c.subtitle.toLowerCase().includes(q))) continue;
     const el = document.createElement('section');
-    el.className = 'cell' + (maxCellId === c.id ? ' maximized' : '');
+    const isFoc = focusedId ? focusedId === c.id : c === CELLS[0];
+    el.className = 'cell' + (isFoc ? ' focused' : '') + (maxCellId === c.id ? ' maximized' : '');
     el.dataset.id = c.id;
     el.style.left = c.x + 'px';
     el.style.top = c.y + 'px';
     el.style.width = c.w + 'px';
     el.style.height = c.h + 'px';
-    el.style.borderTop = `3px solid ${c.accent || '#38bdf8'}`;
 
     const outLinks = LINKS.filter(l => l.src_id === c.id || l.dst_id === c.id);
     const chips = outLinks.map(l => {
       const otherId = l.src_id === c.id ? l.dst_id : l.src_id;
       const other = CELLS.find(x => x.id === otherId);
-      return other ? `<span class="link-chip" onclick="focusCell('${other.id}')">${l.src_id===c.id?'→':'←'} ${other.title}</span>` : '';
+      return other ? `<span class="link-chip" title="${String(l.relation).replace(/_/g, ' ')}" onclick="focusCell('${other.id}')">${l.src_id===c.id?'→':'←'} ${other.title}</span>` : '';
     }).join('');
 
     el.innerHTML = `
       <div class="cell-hdr">
-        <div><span class="cell-uri">${c.uri}</span><span class="cell-t">${c.title}</span></div>
-        <div style="display:flex;gap:4px"><button style="padding:2px 6px;font-size:10px" onclick="toggleMax('${c.id}')" title="Maximize / Restore Cell">⛶</button></div>
+        <div class="cell-meta">
+          <span class="cell-uri">${ceUri(c.uri)}</span>
+          <span class="cell-t">${c.title}.</span>
+        </div>
+        <div class="cell-ctrls">
+          <button type="button" onclick="inspectCellDna('${c.id}')" title="What this cell reports about itself">DNA</button>
+          <button type="button" onclick="toggleMax('${c.id}')" title="Maximize / Restore Cell">MAX</button>
+        </div>
       </div>
       <div class="cell-body">${renderCellBody(c)}</div>
-      <div class="cell-foot">${chips || '<span>Standalone cell · drag header to arrange</span>'}</div>
+      <div class="cell-foot">${chips || '<span>No links yet</span>'}</div>
     `;
 
-    // Drag header to reposition cell on the spatial canvas!
     const hdr = el.querySelector('.cell-hdr');
     hdr.onmousedown = (ev) => {
-      if (ev.target.closest('button') || maxCellId === c.id) return;
+      if (ev.target.closest('button') || maxCellId === c.id || innerWidth <= 820) return;
       focusCell(c.id);
       const sx = ev.clientX, sy = ev.clientY, ox = c.x, oy = c.y;
       const onMove = (m) => {
@@ -478,7 +810,7 @@ function renderCanvas() {
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        api('/api/cells/move', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: c.id, x: c.x, y: c.y }) });
+        try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...savedLayout(), [c.id]: [c.x, c.y] })); } catch (_) {}
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
@@ -492,22 +824,22 @@ function renderCanvas() {
 window.setMarketCat = (cat) => { curMarketCat = cat; renderCanvas(); };
 window.orderItem = async (id) => {
   const r = await api('/api/market/order', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ listing_id: id, buyer: 'Nairobi Member' }) });
-  if (r.ok) { toast(`M-Pesa Escrow ${r.mpesa_ref}: KES ${r.seller_payout_kes.toLocaleString()} -> Seller`); await refreshAll(); }
+  if (r.ok) { toast(r.sample ? 'Example order recorded. Nothing was bought and no money moved.' : 'Order recorded. Not paid: no payment has been taken.'); await refreshAll(); }
 };
 window.quickPostListing = async () => {
-  const title = prompt('What are you listing on the Nairobi ce-os Marketplace?');
+  const title = prompt('Listing title for ce://nairobi/market.super:');
   if (!title) return;
   const price = Number(prompt('Price in KES (0 for free/open):', '2500') || 0);
   const r = await api('/api/market/listings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, category: curMarketCat === 'all' ? 'jobs' : curMarketCat, price_kes: price, seller: 'Nairobi Builder', location: 'Nairobi, Kenya' }) });
-  if (r.ok) { toast('Listing published to Marketplace Cell!'); await refreshAll(); }
+  if (r.ok) { toast('Listing published to Marketplace Cell.'); await refreshAll(); }
 };
 window.verifyCivic = async (pid) => {
   const r = await api('/api/civic/verify', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ project_id: pid }) });
-  if (r.ok) { toast(`Signed verification! Hash #${r.entry_hash.slice(0,12)}`); await refreshAll(); }
+  if (r.ok) { toast(`Check added to the hash chain: #${r.entry_hash.slice(0,12)}`); await refreshAll(); }
 };
 window.pairPart = async (uid, pid) => {
   const r = await api('/api/factory/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ unit_id: uid, part_id: pid }) });
-  if (r.ok) { toast('Paired donor part to Grade B laptop!'); await refreshAll(); }
+  if (r.ok) { toast('Paired donor part to Grade B laptop.'); await refreshAll(); }
 };
 window.sendAi = async () => {
   const inp = $('aiPrompt'), log = $('aiLog'), mode = $('aiModeSel')?.value || 'general';
@@ -521,28 +853,37 @@ window.sendAi = async () => {
 
 window.closeSpawn = () => $('spawnModal').classList.remove('open');
 $('btnSpawnCell').onclick = () => {
-  $('ncLink').innerHTML = '<option value="">Link to existing cell...</option>' + CELLS.map(c => `<option value="${c.id}">${c.title} (${c.uri})</option>`).join('');
+  $('ncLink').innerHTML = '<option value="">Link to existing cell...</option>' + CELLS.map(c => `<option value="${c.id}">${c.title} (${ceUri(c.uri)})</option>`).join('');
   $('spawnModal').classList.add('open');
 };
 $('btnCreateCell').onclick = async () => {
   const title = $('ncTitle').value.trim(); if (!title) return;
   const r = await api('/api/cells', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, kind: $('ncKind').value, subtitle: $('ncSub').value, note: $('ncNote').value, link_to: $('ncLink').value, x: 668 + (CELLS.length % 3) * 40, y: 700 }) });
-  if (r.ok) { $('ncTitle').value = ''; $('ncSub').value = ''; $('ncNote').value = ''; closeSpawn(); toast(`Spawned ${r.uri}!`); await refreshAll(); focusCell(r.id); }
+  if (r.ok) { $('ncTitle').value = ''; $('ncSub').value = ''; $('ncNote').value = ''; closeSpawn(); toast(`Spawned ${ceUri(r.uri)}`); await refreshAll(); focusCell(r.id); }
 };
 $('btnResetLayout').onclick = () => {
   ZOOM = 1.0; $('plane').style.transform = 'scale(1)'; $('pZoom').textContent = '100%';
-  maxCellId = null; renderCanvas();
+  maxCellId = null;
+  try { localStorage.removeItem(LAYOUT_KEY); } catch (_) {}
+  tile(false); renderCanvas(); $('viewport').scrollTo(0, 0);
 };
 $('btnZoomIn').onclick = () => { ZOOM = Math.min(1.35, +(ZOOM + 0.1).toFixed(2)); $('plane').style.transform = `scale(${ZOOM})`; $('pZoom').textContent = Math.round(ZOOM*100)+'%'; };
 $('btnZoomOut').onclick = () => { ZOOM = Math.max(0.65, +(ZOOM - 0.1).toFixed(2)); $('plane').style.transform = `scale(${ZOOM})`; $('pZoom').textContent = Math.round(ZOOM*100)+'%'; };
-$('cellSearch').oninput = renderCanvas;
-window.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('cellSearch').focus(); } });
+
+window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if ($('cmdModal').classList.contains('open')) closeCmd(); else openCmd();
+  } else if (e.key === 'Escape') {
+    closeCmd(); closeSpawn(); closeDna();
+  }
+});
 
 let DC_PLAN = null, FOREMAN_REQS = [], POD_STATE = null, POD_EFF = null, TRANA_SPACES = [], TRANA_APPS = [], ALICE_PAID = 0, AUDIT_FLAGS = 0, LOGISTICS = [], BOUNTIES = [], POD_METRICS = { reqs: 0, toks: 0, fm: 0, last_ms: '0.0', d_rounds: 0, d_rej: 0, nodes: 0, cram: '0.0', pm: '0' }, POD_CLUSTER = {}, RAG_HITS = [];
 window.searchOfflineRag = async () => {
   const q = ($('ragQuery')?.value || '').trim() || 'Newton force Ohm law';
   const r = await api('/api/rag/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, top_k: 2 }) });
-  if (r.ok) { RAG_HITS = r.hits || []; renderCanvas(); toast(`Rust RAG (${r.embed_engine}) matched ${RAG_HITS.length} offline docs!`); }
+  if (r.ok) { RAG_HITS = r.hits || []; renderCanvas(); toast(`Rust RAG (${r.embed_engine}) matched ${RAG_HITS.length} offline docs.`); }
 };
 window.addOfflineRagDoc = async () => {
   const title = prompt('Offline School Doc Title (e.g. KCSE Chemistry Stoichiometry):');
@@ -550,7 +891,7 @@ window.addOfflineRagDoc = async () => {
   const content = prompt('Lesson notes or facts to embed offline in SQLite RAG:');
   if (!content) return;
   const r = await api('/api/rag/index', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ pack: 'CBC/KCSE Local', title, content }) });
-  if (r.ok) { toast(`Indexed "${title}" (${r.embed_engine})!`); $('ragQuery').value = title; await searchOfflineRag(); }
+  if (r.ok) { toast(`Indexed "${esc(title)}" (${esc(r.embed_engine)}).`); $('ragQuery').value = title; await searchOfflineRag(); }
 };
 async function loadPodMetrics() {
   try {
@@ -560,15 +901,16 @@ async function loadPodMetrics() {
       const g = (k) => { const m = txt.match(new RegExp(k + '\\s+([0-9.]+)')); return m ? m[1] : '0'; };
       POD_METRICS = { reqs: g('ce_pod_requests_total'), toks: g('ce_pod_tokens_verified_total'), fm: g('ce_pod_foreman_routes_total'), last_ms: g('ce_pod_last_ring_ms'), d_rounds: g('ce_pod_diloco_rounds_total'), d_rej: g('ce_pod_diloco_rejected_total'), nodes: g('ce_pod_active_nodes'), cram: g('ce_pod_cluster_ram_gb'), pm: g('ce_pod_power_mode'), fed: g('ce_pod_federated_laptops') };
     }
-    if (cr && cr.ok) POD_CLUSTER = await cr.json();
+    if (cr && cr.ok) POD_CLUSTER = safe(await cr.json());
   } catch (_) {}
 }
 window.registerDemoNode = async () => {
   const n = Number(POD_METRICS.nodes || 0) + 1;
-  const r = await api('/v1/pod/register', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ node_id: `nairobi-t480-${String(n).padStart(2,'0')}`, ip: `10.77.50.${10 + n}`, arch: 'x86_64', cores: 4, ram_mb: 16384, tcp_port: 9101, battery_pct: 94 }) });
+  const nodeId = `nairobi-t480-${String(n).padStart(2,'0')}`;
+  const r = await api('/v1/pod/register', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ node_id: nodeId, capability_uri: `ce://pod.node/${nodeId}`, arch: 'x86_64', cores: 4, ram_mb: 16384, battery_pct: 94 }) });
   await loadPodMetrics();
   renderCanvas();
-  if (r.ok) toast(`Joined node #${r.discovered} -> ${r.usable_ram_gb}GB usable · Auto LLM: ${r.recommended_llm}`);
+  if (r.ok) toast(`Joined ${nodeId} -> ${r.usable_ram_gb}GB usable · Auto LLM: ${r.recommended_llm}`);
 };
 window.benchRustPod = async () => {
   const r = await api('/v1/pod/benchmark');
@@ -576,7 +918,7 @@ window.benchRustPod = async () => {
 };
 window.runLiveTcpRing = async () => {
   const r = await api('/v1/pod/ring-test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ k_tokens: 5, iters: 16 }) });
-  if (r.ok) toast(`Live ${r.stages}-stage TCP K=${r.k_tokens} (${r.arch}): p50=${r.p50_ms}ms · ${r.effective_tok_per_sec} eff tok/s`);
+  if (r.ok) toast(`Live ${r.stages}-stage ring K=${r.k_tokens} (${r.arch}): p50=${r.p50_ms}ms · ${r.effective_tok_per_sec} eff tok/s`);
 };
 window.pingRustPod = async () => {
   const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });
@@ -589,17 +931,18 @@ window.runRustDilocoRound = async () => {
   await loadPodMetrics();
   renderCanvas();
   if (r.ok) toast(`ALICE Round #${r.round} persisted=${r.persisted} · ${r.accepted} honest / ${r.rejected} poison blocked · ${r.checkpoint_cid.slice(0,22)}`);
-  else toast(`KPLC Blackout Shedding: ${r.error || 'training paused'} (671B inference stays LIVE · ckpt ${(r.checkpoint_cid||'').slice(0,18)})`);
+  else toast(`KPLC Blackout Shedding: ${r.error || 'training paused'} (671B inference stays LIVE)`);
 };
 window.loadDcPlan = async (n) => {
   const r = await api('/api/datacenter/plan?laptops=' + n + '&ram_gb=16');
   if (r.ok) { DC_PLAN = r.plan; renderCanvas(); toast(`Datacenter sized for ${n.toLocaleString()} laptops -> ${r.plan.biggest_runnable_llm.name}`); }
 };
 window.launchForemanBiz = async () => {
-  const business_name = ($('fmBizName')?.value || '').trim() || 'Nairobi Open Venture';
-  const idea = ($('fmBizIdea')?.value || '').trim() || 'Local AI-powered business routed to Foreman';
+  const business_name = ($('fmBizName')?.value || '').trim();
+  const idea = ($('fmBizIdea')?.value || '').trim();
+  if (!business_name || !idea) { toast('Write a business name and what it sells first.'); $(business_name ? 'fmBizIdea' : 'fmBizName')?.focus(); return; }
   const r = await api('/api/foreman/intake', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ business_name, idea, founder_name: 'Nairobi Founder', location: 'Nairobi, Kenya' }) });
-  if (r.ok) { toast(`Routed to ${r.foreman_lane}! Live site ready at /${r.site_path}`); await refreshAll(); }
+  if (r.ok) { toast(`Routed to ${r.foreman_lane}. Live site ready at /${r.site_path}`); await refreshAll(); }
 };
 window.setPodMode = async (mode) => {
   const [r] = await Promise.all([
@@ -615,31 +958,42 @@ window.loadPodEff = async (n, g) => {
 window.askTrana = async () => {
   const goal = ($('tranaGoal')?.value || '').trim(); if (!goal) return;
   const r = await api('/api/trana/ask', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ goal, owner: 'Nairobi Builder', category: 'business' }) });
-  if (r.ok) { toast(`Trana space created (${r.slug})${r.routed_to_foreman ? ' + routed to Foreman!' : ''}`); await refreshAll(); }
+  if (r.ok) { toast(`Trana space created (${r.slug})${r.routed_to_foreman ? ' + routed to Foreman' : ''}`); await refreshAll(); }
 };
 window.dispatchBoda = async () => {
   const r = await api('/api/logistics/dispatch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'boda-parcel', origin: 'Westlands', destination: 'Kilimani', fare_kes: 350 }) });
-  if (r.ok) { toast(`Boda dispatched! Driver keeps KES ${r.driver_payout_kes} (99%) · QR #${r.qr_checkpoint_hash.slice(0,8)}`); await refreshAll(); }
+  if (r.ok) { toast(`Example dispatch recorded. A driver would keep KES ${r.driver_payout_kes} of 350.`); await refreshAll(); }
 };
 window.claimFirstBounty = async () => {
   const open = (BOUNTIES || []).find(b => b.status === 'open') || (BOUNTIES || [])[0];
   if (!open) return;
   const r = await api('/api/exchange/claim', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ bounty_id: open.id, pod_id: 'pod-nairobi-kilimani-01' }) });
-  if (r.ok) { toast(`Settled global bounty -> KES ${r.pod_owner_payout_kes.toLocaleString()} M-Pesa payout!`); await refreshAll(); }
+  if (r.ok) { toast(`Example bounty claimed. It would pay KES ${r.pod_owner_payout_kes.toLocaleString()}; no money moved.`); await refreshAll(); }
 };
 
 async function refreshAll() {
-  const [h, c, m, cv, f, fl, dc, fm, ps, pe, ts, ta, ar, ca, lg, ex] = await Promise.all([
-    api('/api/health'), api('/api/cells'), api('/api/market/listings'),
-    api('/api/civic/projects'), api('/api/factory/state'), api('/api/fleet/runs'),
+  // Stage 1 (<40ms): health + spatial cells render immediately so the canvas is never blank
+  const [h, c] = await Promise.all([api('/api/health'), api('/api/cells')]);
+  HEALTH = h || {}; CELLS = (c && c.cells) || []; LINKS = (c && c.links) || [];
+  const up = !!HEALTH.hostname;
+  $('pCapStatus').classList.toggle('off', !up); $('pCapStatus').classList.toggle('live', up);
+  $('pCapText').textContent = up ? `${CELLS.length} cells` : 'Device not answering';
+  tile(true);
+  if (HEALTH.passport_short) $('pPassport').textContent = HEALTH.passport_short + (HEALTH.grade ? ` · GRADE ${HEALTH.grade}` : '');
+  if (HEALTH.hostname) $('pHw').innerHTML = `<b>${HEALTH.hostname}</b> · ${HEALTH.cpu_cores || '?'}c · ${((HEALTH.ram_total_mb||0)/1024).toFixed(1)}GB`;
+  if (HEALTH.llm_backend) $('pLlm').innerHTML = `AI: ${llmName(HEALTH.llm_backend)}`;
+  renderCanvas();
+
+  // Stage 2: enrich every cell's live telemetry without blocking initial paint
+  const [m, cv, f, fl, dc, fm, ps, pe, ts, ta, ar, ca, lg, ex] = await Promise.all([
+    api('/api/market/listings'), api('/api/civic/projects'), api('/api/factory/state'), api('/api/fleet/runs'),
     api('/api/datacenter/plan?laptops=100&ram_gb=16'),
     api('/api/foreman/requests'), api('/api/pods/state?mode=solar_grid&laptops=100'),
     api('/api/pods/efficiency?laptops=100&gpu_nodes=2'),
     api('/api/trana/spaces'), api('/api/apps'), api('/api/alice/rewards'),
     api('/api/civic/audit'), api('/api/logistics/jobs'), api('/api/exchange/bounties')
   ]);
-  HEALTH = h; CELLS = c.cells || []; LINKS = c.links || [];
-  MARKET = m.listings || []; CIVIC = cv.projects || []; FACTORY = f; FLEET = fl.runs || [];
+  MARKET = (m && m.listings) || []; CIVIC = (cv && cv.projects) || []; FACTORY = f || {}; FLEET = (fl && fl.runs) || [];
   if (dc && dc.plan) DC_PLAN = dc.plan;
   FOREMAN_REQS = (fm && fm.requests) || [];
   if (ps && ps.ok) POD_STATE = ps;
@@ -651,9 +1005,6 @@ async function refreshAll() {
   LOGISTICS = (lg && lg.jobs) || [];
   BOUNTIES = (ex && ex.bounties) || [];
   await loadPodMetrics();
-  $('pPassport').textContent = `${h.passport_short} · GRADE ${h.grade}`;
-  $('pHw').innerHTML = `<b>${h.hostname}</b> · ${h.cpu_cores}c · ${(h.ram_total_mb/1024).toFixed(1)}GB`;
-  $('pLlm').textContent = `AI: ${h.llm_backend}`;
   renderCanvas();
 }
 refreshAll();
