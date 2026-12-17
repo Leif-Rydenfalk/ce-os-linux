@@ -20,11 +20,50 @@ Laptop side exposes:
   - Every HTTPS CONNECT tunnel (Chrome, ce-browser, curl https://) streams raw TLS end-to-end
     through the Bluetooth link to the internet-connected gateway (MacBook or peer laptop)!
 """
-import os, select, socket, struct, sys, threading, time
+import ipaddress, os, select, socket, struct, sys, threading, time
 
 T_OPEN, T_DATA, T_CLOSE, T_OPENOK, T_OPENERR = 1, 2, 3, 4, 5
 HDR = struct.Struct("!IBI")
 MAX_FRAME_LEN = 1024 * 1024 + 5
+MAX_STREAMS = 128
+
+
+def is_non_public_ip(ip_str):
+    """Fail-closed SSRF guard blocking loopback, RFC1918, link-local, CGNAT, 0.0.0.0/8, IPv4-mapped IPv6 & NAT64."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return is_non_public_ip(str(ip.ipv4_mapped))
+        if ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
+            return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip.packed[0] == 0 or ip in ipaddress.ip_network("100.64.0.0/10"):
+            return True
+    return not ip.is_global
+
+
+def parse_host_port(target):
+    s = target.strip()
+    if not s or len(s) > 260 or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in s):
+        return None
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0 or end + 2 > len(s) or s[end + 1] != ":":
+            return None
+        host, port_s = s[1:end], s[end + 2:]
+    else:
+        host, sep, port_s = s.rpartition(":")
+        if not sep:
+            return None
+    if not host or not port_s.isdigit():
+        return None
+    port = int(port_s)
+    if port < 1 or port > 65535:
+        return None
+    return host, port
 
 
 def write_bt_tether_env(port, env_path=None):
@@ -88,9 +127,11 @@ def recv_frame(sock):
 
 
 class TunnelGateway:
-    """Runs on the internet-connected host (MacBook / Wi-Fi gateway): terminates BT tunnel -> real internet TCP."""
-    def __init__(self, link_sock):
+    """Runs on the internet-connected host (MacBook / Wi-Fi gateway): terminates BT tunnel -> real internet TCP.
+    Enforces SSRF protection (allow_private=False by default), stream cap (128), and duplicate sid rejection."""
+    def __init__(self, link_sock, allow_private=False):
         self.link = link_sock
+        self.allow_private = allow_private
         self.wlock = threading.Lock()
         self.streams = {}
         self.slock = threading.Lock()
@@ -116,6 +157,41 @@ class TunnelGateway:
             except Exception:
                 pass
 
+    def _open_stream(self, sid, target):
+        parsed = parse_host_port(target)
+        if not parsed:
+            send_frame(self.link, self.wlock, T_OPENERR, sid, b"invalid host:port")
+            return
+        host, port = parsed
+        try:
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+            if not infos:
+                send_frame(self.link, self.wlock, T_OPENERR, sid, b"unresolvable")
+                return
+            if not self.allow_private:
+                for _, _, _, _, sa in infos:
+                    if is_non_public_ip(sa[0]):
+                        send_frame(self.link, self.wlock, T_OPENERR, sid, b"ssrf_denied")
+                        return
+            fam, stype, proto, _, sa = infos[0]
+            rs = socket.socket(fam, stype, proto)
+            rs.settimeout(12)
+            rs.connect(sa)
+            rs.settimeout(None)
+            with self.slock:
+                if len(self.streams) >= MAX_STREAMS or sid in self.streams:
+                    rs.close()
+                    send_frame(self.link, self.wlock, T_OPENERR, sid, b"stream_limit_or_dup")
+                    return
+                self.streams[sid] = rs
+            send_frame(self.link, self.wlock, T_OPENOK, sid)
+            threading.Thread(target=self._pipe_remote_to_link, args=(sid, rs), daemon=True).start()
+        except Exception as e:
+            try:
+                send_frame(self.link, self.wlock, T_OPENERR, sid, str(e).encode())
+            except Exception:
+                pass
+
     def serve(self):
         try:
             while True:
@@ -124,17 +200,13 @@ class TunnelGateway:
                     break
                 ftype, sid, payload = fr
                 if ftype == T_OPEN:
+                    with self.slock:
+                        dup_or_full = (sid in self.streams) or (len(self.streams) >= MAX_STREAMS)
+                    if dup_or_full:
+                        send_frame(self.link, self.wlock, T_OPENERR, sid, b"stream_limit_or_dup")
+                        continue
                     target = payload.decode("utf-8", "replace")
-                    host, _, port_s = target.rpartition(":")
-                    port = int(port_s) if port_s.isdigit() else 443
-                    try:
-                        rs = socket.create_connection((host, port), timeout=12)
-                        with self.slock:
-                            self.streams[sid] = rs
-                        send_frame(self.link, self.wlock, T_OPENOK, sid)
-                        threading.Thread(target=self._pipe_remote_to_link, args=(sid, rs), daemon=True).start()
-                    except Exception as e:
-                        send_frame(self.link, self.wlock, T_OPENERR, sid, str(e).encode())
+                    threading.Thread(target=self._open_stream, args=(sid, target), daemon=True).start()
                 elif ftype == T_DATA:
                     with self.slock:
                         rs = self.streams.get(sid)
@@ -168,6 +240,8 @@ class OfflineLaptopProxy:
         self.next_sid = 1
         self.sid_lock = threading.Lock()
         self.streams = {}
+        self.pending_rx = {}
+        self.slock = threading.Lock()
         self.open_events = {}
         self.open_results = {}
         threading.Thread(target=self._reader_loop, daemon=True).start()
@@ -190,14 +264,21 @@ class OfflineLaptopProxy:
                 if ev:
                     ev.set()
             elif ftype == T_DATA:
-                cs = self.streams.get(sid)
+                with self.slock:
+                    cs = self.streams.get(sid)
+                    if cs is None and sid in self.pending_rx:
+                        if len(self.pending_rx[sid]) + len(payload) <= MAX_FRAME_LEN:
+                            self.pending_rx[sid].extend(payload)
+                        continue
                 if cs:
                     try:
                         cs.sendall(payload)
                     except Exception:
                         pass
             elif ftype == T_CLOSE:
-                cs = self.streams.pop(sid, None)
+                with self.slock:
+                    cs = self.streams.pop(sid, None)
+                    self.pending_rx.pop(sid, None)
                 if cs:
                     try:
                         cs.shutdown(socket.SHUT_RDWR)
@@ -226,7 +307,8 @@ class OfflineLaptopProxy:
             sid = self._alloc_sid()
             ev = threading.Event()
             self.open_events[sid] = ev
-            self.streams[sid] = cs
+            with self.slock:
+                self.pending_rx[sid] = bytearray()
 
             if method == "CONNECT":
                 host_port = target if ":" in target else f"{target}:443"
@@ -235,11 +317,15 @@ class OfflineLaptopProxy:
                     cs.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                     return
                 cs.sendall(b"HTTP/1.1 200 Connection Established\r\nX-CE-Transport: bluetooth-5.2-rfcomm\r\n\r\n")
+                with self.slock:
+                    early = bytes(self.pending_rx.pop(sid, b""))
+                    self.streams[sid] = cs
+                if early:
+                    cs.sendall(early)
                 leftover = head.split(b"\r\n\r\n", 1)[1]
                 if leftover:
                     send_frame(self.link, self.wlock, T_DATA, sid, leftover)
             else:
-                # Plain HTTP proxy request: extract host:port & rewrite absolute URI to origin-form
                 from urllib.parse import urlsplit
                 u = urlsplit(target)
                 host = u.hostname or ""
@@ -249,6 +335,11 @@ class OfflineLaptopProxy:
                 if not ev.wait(15) or not self.open_results.get(sid, (False, ""))[0]:
                     cs.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                     return
+                with self.slock:
+                    early = bytes(self.pending_rx.pop(sid, b""))
+                    self.streams[sid] = cs
+                if early:
+                    cs.sendall(early)
                 rest = head.split(b"\r\n", 1)[1]
                 rebuilt = f"{method} {path} {ver}\r\n".encode("latin1") + rest
                 send_frame(self.link, self.wlock, T_DATA, sid, rebuilt)
@@ -263,7 +354,9 @@ class OfflineLaptopProxy:
             pass
         finally:
             if sid is not None:
-                self.streams.pop(sid, None)
+                with self.slock:
+                    self.streams.pop(sid, None)
+                    self.pending_rx.pop(sid, None)
                 self.open_events.pop(sid, None)
                 self.open_results.pop(sid, None)
                 try:
@@ -323,8 +416,10 @@ if __name__ == "__main__":
             c, addr = srv.accept()
             threading.Thread(target=TunnelGateway(c).serve, daemon=True).start()
     elif mode == "tcp-gateway":
-        host = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
-        port = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+        allow_private = "--allow-private" in sys.argv
+        pos = [a for a in sys.argv[2:] if a != "--allow-private"]
+        host = pos[0] if len(pos) > 0 else "127.0.0.1"
+        port = int(pos[1]) if len(pos) > 1 else 0
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((host, port))
@@ -333,7 +428,10 @@ if __name__ == "__main__":
         print(f"TCP_GATEWAY_READY addr={host}:{bound_port}", flush=True)
         while True:
             c, _ = srv.accept()
-            threading.Thread(target=TunnelGateway(c).serve, daemon=True).start()
+            threading.Thread(
+                target=TunnelGateway(c, allow_private=allow_private).serve,
+                daemon=True,
+            ).start()
     elif mode == "tcp-laptop":
         gw_host = sys.argv[2]
         gw_port = int(sys.argv[3])

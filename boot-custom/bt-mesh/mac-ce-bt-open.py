@@ -89,6 +89,8 @@ def cebt_request(bridge_addr: str, header: dict, body: bytes = b"") -> tuple[dic
         if magic != CEBT_MAGIC:
             raise RuntimeError(f"invalid CEBT1 magic: {magic!r}")
         hdr_len, body_len = struct.unpack(">II", _recv_exact(sock, 8))
+        if hdr_len == 0 or hdr_len > 65536 or body_len > 16 * 1024 * 1024:
+            raise RuntimeError(f"CEBT1 frame exceeds bounds: hdr={hdr_len}, body={body_len}")
         resp_hdr = json.loads(_recv_exact(sock, hdr_len).decode("utf-8"))
         resp_body = _recv_exact(sock, body_len) if body_len > 0 else b""
         return resp_hdr, resp_body
@@ -166,9 +168,12 @@ def main() -> int:
     title = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else ""
 
     if args.open and status == 200 and platform.system() == "Darwin":
-        tmp_html = os.path.join(tempfile.gettempdir(), f"ce-bt-{uri.split('/')[-1]}.html")
-        with open(tmp_html, "wb") as f:
+        safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "", uri.split("/")[-1]) or "site"
+        with tempfile.NamedTemporaryFile(
+            prefix=f"ce-bt-{safe_slug}-", suffix=".html", delete=False
+        ) as f:
             f.write(body)
+            tmp_html = f.name
         subprocess.Popen(["open", tmp_html])
 
     if args.json:

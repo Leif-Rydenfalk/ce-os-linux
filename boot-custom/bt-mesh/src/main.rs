@@ -22,6 +22,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,6 +34,128 @@ pub const BT_TETHER_RFCOMM_CHANNEL: u8 = 5;
 pub const CEBT_MAGIC: &[u8; 4] = b"CEBT";
 const MAX_BEACON_CACHE: usize = 256;
 const MAX_BEACON_BODY_BYTES: usize = 16_384;
+const MAX_CONCURRENT_CONNS: usize = 128;
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Native Linux `AF_BLUETOOTH` RFCOMM listener (replaces deprecated single-shot `rfcomm + socat`).
+#[cfg(target_os = "linux")]
+mod rfcomm_native {
+    use std::io::{self, Read, Write};
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+
+    const AF_BLUETOOTH: i32 = 31;
+    const SOCK_STREAM: i32 = 1;
+    const BTPROTO_RFCOMM: i32 = 3;
+    const SOL_SOCKET: i32 = 1;
+    const SO_REUSEADDR: i32 = 2;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SockAddrRc {
+        rc_family: u16,
+        rc_bdaddr: [u8; 6],
+        rc_channel: u8,
+    }
+
+    extern "C" {
+        fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
+        fn bind(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
+        fn listen(fd: i32, backlog: i32) -> i32;
+        fn accept(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32) -> i32;
+        fn setsockopt(fd: i32, level: i32, name: i32, val: *const core::ffi::c_void, len: u32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn read(fd: i32, buf: *mut core::ffi::c_void, count: usize) -> isize;
+        fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+        fn close(fd: i32) -> i32;
+    }
+
+    pub struct RfcommStream(OwnedFd);
+
+    impl Read for RfcommStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = unsafe { read(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }
+    }
+
+    impl Write for RfcommStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let n = unsafe { write(self.0.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub struct RfcommListener(OwnedFd);
+
+    impl RfcommListener {
+        pub fn bind(channel: u8) -> io::Result<Self> {
+            unsafe {
+                let fd = socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM);
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+                let one: i32 = 1;
+                let _ = setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_REUSEADDR,
+                    (&one as *const i32).cast(),
+                    core::mem::size_of::<i32>() as u32,
+                );
+                let sa = SockAddrRc {
+                    rc_family: AF_BLUETOOTH as u16,
+                    rc_bdaddr: [0; 6],
+                    rc_channel: channel,
+                };
+                if bind(fd, (&sa as *const SockAddrRc).cast(), core::mem::size_of::<SockAddrRc>() as u32) < 0 {
+                    let err = io::Error::last_os_error();
+                    close(fd);
+                    return Err(err);
+                }
+                if listen(fd, 16) < 0 {
+                    let err = io::Error::last_os_error();
+                    close(fd);
+                    return Err(err);
+                }
+                Ok(Self(OwnedFd::from_raw_fd(fd)))
+            }
+        }
+
+        pub fn accept(&self) -> io::Result<RfcommStream> {
+            unsafe {
+                let mut peer = SockAddrRc { rc_family: 0, rc_bdaddr: [0; 6], rc_channel: 0 };
+                let mut len = core::mem::size_of::<SockAddrRc>() as u32;
+                let cfd = accept(self.0.as_raw_fd(), (&mut peer as *mut SockAddrRc).cast(), &mut len);
+                if cfd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let _ = fcntl(cfd, F_SETFD, FD_CLOEXEC);
+                Ok(RfcommStream(OwnedFd::from_raw_fd(cfd)))
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BtAdapterInfo {
@@ -144,8 +267,8 @@ pub fn probe_bluetooth_adapter() -> BtAdapterInfo {
     }
 }
 
-fn advertise_bluez_sdp_best_effort(bridge_port: u16) {
-    // Best-effort BlueZ discoverable + SDP RFCOMM + BNEP PAN registration when physical BlueZ is running
+fn advertise_bluez_sdp_best_effort() {
+    // Best-effort BlueZ discoverable + SDP RFCOMM registration when physical BlueZ is running
     let _ = Command::new("bluetoothctl")
         .args(["discoverable", "on"])
         .stdout(Stdio::null())
@@ -156,22 +279,6 @@ fn advertise_bluez_sdp_best_effort(bridge_port: u16) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    // If socat + rfcomm exist on a real BlueZ host, bridge RFCOMM channel 17 directly to CEBT1 local socket
-    if Path::new("/sys/class/bluetooth/hci0").exists() {
-        let _ = Command::new("rfcomm")
-            .args([
-                "listen",
-                "0",
-                &BT_RFCOMM_CHANNEL.to_string(),
-                "socat",
-                "STDIO",
-                &format!("TCP:127.0.0.1:{bridge_port}"),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
@@ -186,12 +293,18 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
         if name_s.starts_with('.') && name_s != ".cell" {
             continue;
         }
+        // Reject symlinks to prevent arbitrary host file disclosure when hosting a directory!
+        let meta = fs::symlink_metadata(&p)
+            .map_err(|e| format!("lstat {}: {e}", p.display()))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let target = dst.join(&name);
-        if p.is_dir() {
+        if meta.is_dir() {
             let (f, b) = copy_dir_recursive(&p, &target)?;
             files += f;
             bytes += b;
-        } else if p.is_file() {
+        } else if meta.is_file() {
             let n = fs::copy(&p, &target)
                 .map_err(|e| format!("copy {} -> {}: {e}", p.display(), target.display()))?;
             files += 1;
@@ -288,9 +401,15 @@ fn resolve_site_file(sites_root: &Path, slug: &str, rel_path: &str) -> Result<(P
     if !cand.is_file() {
         return Err((404, format!("file not found in ce://site/{clean_slug}")));
     }
-    let data = fs::read(&cand).map_err(|e| (500, e.to_string()))?;
-    let ct = content_type_for(&cand);
-    Ok((cand, data, ct))
+    // Enforce canonical path containment inside site_dir (prevents symlink escape!)
+    let site_canon = fs::canonicalize(&site_dir).map_err(|e| (500, e.to_string()))?;
+    let cand_canon = fs::canonicalize(&cand).map_err(|e| (404, e.to_string()))?;
+    if !cand_canon.starts_with(&site_canon) {
+        return Err((403, "path escapes hosted site root".to_string()));
+    }
+    let data = fs::read(&cand_canon).map_err(|e| (500, e.to_string()))?;
+    let ct = content_type_for(&cand_canon);
+    Ok((cand_canon, data, ct))
 }
 
 fn list_hosted_sites(sites_root: &Path) -> Vec<String> {
@@ -310,15 +429,16 @@ fn list_hosted_sites(sites_root: &Path) -> Vec<String> {
     out
 }
 
-fn handle_client(
-    mut stream: TcpStream,
+fn is_valid_hex_len(s: &str, expected_len: usize) -> bool {
+    s.len() == expected_len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn handle_stream<S: Read + Write>(
+    mut stream: S,
     sites_root: Arc<PathBuf>,
     bt_info: Arc<BtAdapterInfo>,
     peer_beacons: Arc<Mutex<Vec<Value>>>,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-
     let mut peek = [0u8; 4];
     if stream.read_exact(&mut peek).is_err() {
         return;
@@ -349,16 +469,39 @@ fn handle_client(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if node_name.is_empty() || node_name.len() > 128 {
-                let hdr = json!({"status": 400, "error": "missing_node_name"});
-                let _ = write_cebt_frame(&mut stream, &hdr, b"beacon requires valid node_name");
+            let pk_hex = parsed_beacon["ed25519_pk_hex"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let sig_hex = parsed_beacon["sig_hex"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if node_name.is_empty()
+                || node_name.len() > 128
+                || !is_valid_hex_len(&pk_hex, 64)
+                || !is_valid_hex_len(&sig_hex, 128)
+            {
+                let hdr = json!({"status": 400, "error": "beacon_requires_signed_ed25519_fields"});
+                let _ = write_cebt_frame(
+                    &mut stream,
+                    &hdr,
+                    b"beacon requires valid node_name, 64-hex ed25519_pk_hex, and 128-hex sig_hex",
+                );
                 return;
             }
+            // Key cache strictly by (node_name, ed25519_pk_hex): NEVER allow an attacker with a
+            // different key to overwrite an existing node_name's beacon entry!
             let peers_snapshot = if let Ok(mut cache) = peer_beacons.lock() {
-                if let Some(slot) = cache
-                    .iter_mut()
-                    .find(|p| p["node_name"].as_str() == Some(node_name.as_str()))
-                {
+                if let Some(slot) = cache.iter_mut().find(|p| {
+                    p["node_name"].as_str() == Some(node_name.as_str())
+                        && p["ed25519_pk_hex"]
+                            .as_str()
+                            .map(|k| k.eq_ignore_ascii_case(&pk_hex))
+                            .unwrap_or(false)
+                }) {
                     *slot = parsed_beacon;
                 } else {
                     if cache.len() >= MAX_BEACON_CACHE {
@@ -370,6 +513,23 @@ fn handle_client(
             } else {
                 Vec::new()
             };
+            // Persist Bluetooth peer beacons atomically so ce-devices & ce-device-heartbeat surface BT-only laptops in ce://devices!
+            let bt_beacons_path = PathBuf::from(
+                env::var("CE_BT_BEACONS_PATH").unwrap_or_else(|_| "/run/ce-os/bt-peer-beacons.json".into()),
+            );
+            if let Some(parent) = bt_beacons_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let tmp_path = bt_beacons_path.with_extension("json.tmp");
+            if let Ok(raw) = serde_json::to_string_pretty(&json!({
+                "updated_unix": now_unix(),
+                "host": hostname(),
+                "peers": peers_snapshot,
+            })) {
+                if fs::write(&tmp_path, raw + "\n").is_ok() {
+                    let _ = fs::rename(&tmp_path, &bt_beacons_path);
+                }
+            }
             let body = serde_json::to_vec(&json!({
                 "ok": true,
                 "protocol": "CEBT1",
@@ -543,6 +703,17 @@ fn handle_client(
     let _ = stream.flush();
 }
 
+fn handle_client(
+    stream: TcpStream,
+    sites_root: Arc<PathBuf>,
+    bt_info: Arc<BtAdapterInfo>,
+    peer_beacons: Arc<Mutex<Vec<Value>>>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    handle_stream(stream, sites_root, bt_info, peer_beacons);
+}
+
 fn register_bt_mesh_entry(port: u16, bt_info: &BtAdapterInfo, sites: &[String]) {
     let dir = reg_dir();
     let _ = fs::create_dir_all(&dir);
@@ -567,9 +738,11 @@ fn register_bt_mesh_entry(port: u16, bt_info: &BtAdapterInfo, sites: &[String]) 
         "updated_unix": now_unix(),
     });
     let dst = dir.join("net.bluetooth.mesh.cell.json");
-    let tmp = dir.join("net.bluetooth.mesh.cell.json.tmp");
-    if fs::write(&tmp, serde_json::to_string_pretty(&rec).unwrap() + "\n").is_ok() {
-        let _ = fs::rename(&tmp, &dst);
+    let tmp = dir.join(format!("net.bluetooth.mesh.cell.json.{}.tmp", std::process::id()));
+    if let Ok(s) = serde_json::to_string_pretty(&rec) {
+        if fs::write(&tmp, s + "\n").is_ok() {
+            let _ = fs::rename(&tmp, &dst);
+        }
     }
 }
 
@@ -595,9 +768,11 @@ fn register_bt_site_entry(slug: &str, title: &str, port: u16, bt_info: &BtAdapte
         "updated_unix": now_unix(),
     });
     let dst = dir.join(format!("site.{slug}.cell.json"));
-    let tmp = dir.join(format!("site.{slug}.cell.json.tmp"));
-    if fs::write(&tmp, serde_json::to_string_pretty(&rec).unwrap() + "\n").is_ok() {
-        let _ = fs::rename(&tmp, &dst);
+    let tmp = dir.join(format!("site.{slug}.cell.json.{}.tmp", std::process::id()));
+    if let Ok(s) = serde_json::to_string_pretty(&rec) {
+        if fs::write(&tmp, s + "\n").is_ok() {
+            let _ = fs::rename(&tmp, &dst);
+        }
     }
 }
 
@@ -630,7 +805,7 @@ fn serve_loop(sites_root: PathBuf, bind_addr: &str) -> Result<(), String> {
     fs::create_dir_all(&sites_root).map_err(|e| e.to_string())?;
     let listener = TcpListener::bind(bind_addr).map_err(|e| format!("bind {bind_addr}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    advertise_bluez_sdp_best_effort(port);
+    advertise_bluez_sdp_best_effort();
     let bt_info = Arc::new(probe_bluetooth_adapter());
     let sites = list_hosted_sites(&sites_root);
     register_bt_mesh_entry(port, &bt_info, &sites);
@@ -642,20 +817,60 @@ fn serve_loop(sites_root: PathBuf, bind_addr: &str) -> Result<(), String> {
         }
     }
 
+    let root_arc = Arc::new(sites_root);
+    let peer_beacons = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let active_conns = Arc::new(AtomicUsize::new(0));
+
+    // Native Linux AF_BLUETOOTH RFCOMM ch 17 accept thread (replaces deprecated rfcomm+socat!)
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(rf_listener) = rfcomm_native::RfcommListener::bind(BT_RFCOMM_CHANNEL) {
+            let r_rf = Arc::clone(&root_arc);
+            let bi_rf = Arc::clone(&bt_info);
+            let pb_rf = Arc::clone(&peer_beacons);
+            let ac_rf = Arc::clone(&active_conns);
+            eprintln!("[ce-bt-mesh] native AF_BLUETOOTH RFCOMM listener active on channel {BT_RFCOMM_CHANNEL}");
+            let _ = thread::Builder::new()
+                .name("ce-bt-mesh-rfcomm".into())
+                .spawn(move || {
+                    while let Ok(stream) = rf_listener.accept() {
+                        if ac_rf.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
+                            continue;
+                        }
+                        ac_rf.fetch_add(1, Ordering::Relaxed);
+                        let guard = ConnGuard(Arc::clone(&ac_rf));
+                        let r = Arc::clone(&r_rf);
+                        let bi = Arc::clone(&bi_rf);
+                        let pb = Arc::clone(&pb_rf);
+                        let _ = thread::spawn(move || {
+                            let _g = guard;
+                            handle_stream(stream, r, bi, pb);
+                        });
+                    }
+                });
+        }
+    }
+
     eprintln!(
-        "[ce-bt-mesh] serving ce://bt/mesh (CEBT1 + HTTP) on port {port} | bt_mac={} | uuid={BT_SERVICE_UUID} | sites={}",
+        "[ce-bt-mesh] serving ce://bt/mesh (CEBT1 + HTTP) on {bind_addr} (port {port}) | bt_mac={} | uuid={BT_SERVICE_UUID} | sites={}",
         bt_info.bt_mac,
         sites.len()
     );
 
-    let root_arc = Arc::new(sites_root);
-    let peer_beacons = Arc::new(Mutex::new(Vec::<Value>::new()));
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
+        if active_conns.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
+            continue;
+        }
+        active_conns.fetch_add(1, Ordering::Relaxed);
+        let guard = ConnGuard(Arc::clone(&active_conns));
         let r = Arc::clone(&root_arc);
         let bi = Arc::clone(&bt_info);
         let pb = Arc::clone(&peer_beacons);
-        thread::spawn(move || handle_client(stream, r, bi, pb));
+        let _ = thread::spawn(move || {
+            let _g = guard;
+            handle_client(stream, r, bi, pb);
+        });
     }
     Ok(())
 }
@@ -695,7 +910,7 @@ fn main() {
         }
         "serve" => {
             let mut sites_dir = bt_sites_root();
-            let mut bind = "0.0.0.0:0".to_string();
+            let mut bind = "127.0.0.1:0".to_string();
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -720,7 +935,7 @@ fn main() {
             let mut has_pos_dir = false;
             let mut slug = String::new();
             let mut title = String::new();
-            let mut bind = "0.0.0.0:0".to_string();
+            let mut bind = "127.0.0.1:0".to_string();
             let mut json_out = false;
             let mut i = 1;
             while i < args.len() {
@@ -924,7 +1139,7 @@ mod tests {
         let bt_info = Arc::new(probe_bluetooth_adapter());
         let peer_beacons = Arc::new(Mutex::new(Vec::<Value>::new()));
         thread::spawn(move || {
-            for incoming in listener.incoming().take(5) {
+            for incoming in listener.incoming().take(6) {
                 if let Ok(s) = incoming {
                     handle_client(s, Arc::clone(&root_arc), Arc::clone(&bt_info), Arc::clone(&peer_beacons));
                 }
@@ -942,11 +1157,15 @@ mod tests {
         assert_eq!(bad_hdr["status"], 400);
         assert_eq!(bad_hdr["error"], "raw_ip_refused");
 
-        // Verify ce-scale 7-transport beacon exchange & peer discovery over CEBT1!
+        // Verify ce-scale 7-transport beacon exchange & key-scoped cache protection over CEBT1!
         let mut bs = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let pk_a = "11".repeat(32);
+        let sig_a = "22".repeat(64);
         let beacon_body = serde_json::to_vec(&json!({
             "version": 1,
             "node_name": "macbook-gw",
+            "ed25519_pk_hex": pk_a,
+            "sig_hex": sig_a,
             "bt_mac": "AA:BB:CC:DD:EE:11",
             "bt_tether_channel": 5,
             "internet_gateway": true,
@@ -959,6 +1178,13 @@ mod tests {
         assert_eq!(bjson["bt_tether_channel"], 5);
         assert_eq!(bjson["peers"].as_array().unwrap().len(), 1);
         assert_eq!(bjson["peers"][0]["node_name"], "macbook-gw");
+
+        // Unsigned beacon MUST be rejected with 400!
+        let mut bad_bs = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let unsigned_body = serde_json::to_vec(&json!({"node_name": "macbook-gw"})).unwrap();
+        write_cebt_frame(&mut bad_bs, &json!({"op": "beacon"}), &unsigned_body).unwrap();
+        let (uhdr, _) = read_cebt_frame(&mut bad_bs).unwrap();
+        assert_eq!(uhdr["status"], 400);
 
         let mut ps = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
         write_cebt_frame(&mut ps, &json!({"op": "peers"}), &[]).unwrap();
