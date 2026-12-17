@@ -1,0 +1,11 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ui.jobs.native@1.0.0",
+  "name": "ce-jobs-app",
+  "display_name": "ce-net Physical Jobs & Earning",
+  "ce_uri": "ce://jobs/app",
+  "capabilities": ["ui.jobs", "jobs.local@1", "payout.mpesa", "payout.usd"],
+  "entrypoint": "/usr/local/bin/ce-jobs-app",
+  "stack": "rust-egui-eframe",
+  "author": "neon"
+}

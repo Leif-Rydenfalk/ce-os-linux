@@ -114,6 +114,12 @@ pub fn bg_list() -> egui::Color32 {
 pub fn bg_surface() -> egui::Color32 {
     if is_dark() { egui::Color32::from_rgb(20, 24, 21) } else { egui::Color32::from_rgb(255, 255, 255) }
 }
+pub fn bg_card() -> egui::Color32 {
+    bg_surface()
+}
+pub fn border() -> egui::Color32 {
+    border_subtle()
+}
 pub fn bg_surface_hover() -> egui::Color32 {
     if is_dark() { egui::Color32::from_rgb(26, 31, 27) } else { egui::Color32::from_rgb(239, 243, 237) }
 }

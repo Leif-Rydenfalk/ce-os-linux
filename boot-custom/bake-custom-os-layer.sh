@@ -140,19 +140,74 @@ if [ -d "${SCRIPT_DIR}/skills" ]; then
   cp -a "${SCRIPT_DIR}/skills/." "${STAGE}/usr/local/share/ce-os/skills/"
 fi
 
-# 2c. Install instant-launch laptop .cell/ capabilities (Personal Cloud, Rust Build Farm, Fast Rust Browser, Waydroid)
+# 2c. Install instant-launch laptop .cell/ capabilities (Personal Cloud, Rust Build Farm, Fast Rust Browser, Waydroid,
+#     Physical Jobs, Super-App Fulfillment, Mail Server, Bluetooth Tether, + fleet self-reproduce/universal cells)
+mkdir -p "${STAGE}/opt/ce-os/cells"
 if [ -d "${SCRIPT_DIR}/cells" ]; then
-  mkdir -p "${STAGE}/opt/ce-os/cells"
   cp -a "${SCRIPT_DIR}/cells/." "${STAGE}/opt/ce-os/cells/"
-  chmod +x "${STAGE}/opt/ce-os/cells/"*/{run,status,stop} 2>/dev/null || true
 fi
+for fleet_cell in \
+  device.self-reproduce \
+  device.setup.universal \
+  device.limits.guard \
+  device.crash.telemetry \
+  net.bt.tether \
+  net.bt.mesh \
+  ai.llm.openrouter-bridge; do
+  if [ -d "${REPO_ROOT}/cells/${fleet_cell}" ]; then
+    mkdir -p "${STAGE}/opt/ce-os/cells/${fleet_cell}"
+    cp -a "${REPO_ROOT}/cells/${fleet_cell}/." "${STAGE}/opt/ce-os/cells/${fleet_cell}/"
+  fi
+done
+chmod +x "${STAGE}/opt/ce-os/cells/"*/{run,status,stop} 2>/dev/null || true
 
-# 2d. Install optional prebuilt native binaries (ce-resolve, ce-agent, ce-grid-daemon, ce-ops, ce-chat, ce-market-app)
-for opt_bin in ce-resolve ce-agent ce-grid-daemon ce-ops ce-chat ce-market-app; do
+# 2c-ii. Install COSMIC desktop scripts, OpenCode config & system-wide Bluetooth PAC proxy fallback
+if [ -d "${SCRIPT_DIR}/cosmic-desktop" ]; then
+  mkdir -p "${STAGE}/usr/local/share/ce-os/cosmic-desktop"
+  cp -a "${SCRIPT_DIR}/cosmic-desktop/." "${STAGE}/usr/local/share/ce-os/cosmic-desktop/"
+  chmod +x "${STAGE}/usr/local/share/ce-os/cosmic-desktop/"*.sh 2>/dev/null || true
+fi
+if [ -d "${SCRIPT_DIR}/opencode" ]; then
+  mkdir -p "${STAGE}/etc/ce-os/opencode"
+  cp -a "${SCRIPT_DIR}/opencode/." "${STAGE}/etc/ce-os/opencode/"
+  [ -f "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" ] && install -m 0755 "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" "${STAGE}/usr/local/bin/ce-kindly-tmux"
+fi
+if [ -f "${SCRIPT_DIR}/zero-touch/ce-bt-proxy.sh" ]; then
+  mkdir -p "${STAGE}/etc/profile.d"
+  install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-bt-proxy.sh" "${STAGE}/etc/profile.d/ce-bt-proxy.sh"
+fi
+mkdir -p "${STAGE}/etc/opt/chrome/policies/managed" "${STAGE}/etc/chromium/policies/managed"
+cat > "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
+{
+  "ProxyMode": "pac_script",
+  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host){if(isPlainHostName(host)||shExpMatch(host,'127.*')||shExpMatch(host,'192.168.*')||shExpMatch(host,'10.*'))return 'DIRECT';return 'DIRECT; PROXY 127.0.0.1:8118';}"
+}
+EOF
+cp -f "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
+
+# 2d. Install optional prebuilt native binaries (ce-resolve, ce-agent, ce-grid-daemon, ce-ops, ce-chat, ce-market-app, ce-mail-server, ce-jobs, ce-jobs-app, ce-fulfill, ce-bt-tether, ce-bt-mesh, ce-openrouter-bridge, ce-iced-apps)
+for opt_bin in ce-resolve ce-agent ce-grid-daemon ce-ops ce-chat ce-market-app ce-mail-server ce-jobs ce-jobs-app ce-fulfill ce-bt-tether ce-bt-mesh ce-openrouter-bridge ce-iced-apps; do
   if [ -x "${BIN_DIR}/${opt_bin}" ]; then
     install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
   fi
 done
+# Install systemd units for Laptop Email Server, Physical Jobs, Super-App Fulfillment, Bluetooth Tether & Self-Reproduce Reconciler
+for cell_unit in \
+  "${SCRIPT_DIR}/mail-server/ce-mail-server.service" \
+  "${SCRIPT_DIR}/jobs-local/ce-jobs.service" \
+  "${SCRIPT_DIR}/superapp-fulfill/ce-fulfill.service" \
+  "${SCRIPT_DIR}/bt-tether/ce-bt-tether.service" \
+  "${SCRIPT_DIR}/ota/ce-self-reproduce.service"; do
+  if [ -f "$cell_unit" ]; then
+    unit_name="$(basename "$cell_unit")"
+    install -m 0644 "$cell_unit" "${STAGE}/etc/systemd/system/${unit_name}"
+    ln -sfn "/etc/systemd/system/${unit_name}" "${STAGE}/etc/systemd/system/multi-user.target.wants/${unit_name}"
+  fi
+done
+if [ -f "${SCRIPT_DIR}/ota/ce-self-reproduce.timer" ]; then
+  install -m 0644 "${SCRIPT_DIR}/ota/ce-self-reproduce.timer" "${STAGE}/etc/systemd/system/ce-self-reproduce.timer"
+  ln -sfn /etc/systemd/system/ce-self-reproduce.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-self-reproduce.timer"
+fi
 if [ -x "${STAGE}/usr/local/bin/ce-resolve" ]; then
   mkdir -p "${STAGE}/opt/ce-os/cells/net.uri.resolve"
   ln -sfn /usr/local/bin/ce-resolve "${STAGE}/opt/ce-os/cells/net.uri.resolve/run"
@@ -290,11 +345,156 @@ indicators=~host;~spacer;~clock;~spacer;~power
 position=50%,center 50%,center
 EOF
 
-# 4b. Install 100% custom Dark Observatory XFCE4 Desktop (GTK3+xfwm4, 9 SVG icons, planetary wallpaper,
-#     pinned dock, 6 1-click Desktop shortcuts, 1920x1080 xrandr setup, Mesa/Vulkan GPU offload)
+# 4b. Install shared Daylight/Observatory wallpapers, icons, auth-policy & theme assets
 chmod +x "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" \
          "${SCRIPT_DIR}/observatory-desktop/scripts/"*.sh
 "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" --root "$STAGE"
+
+# 4c. Install System76 COSMIC Wayland Desktop + NVIDIA GTX 1650 Ti (60-120 FPS) + ZERO desktop icons
+#     (supersedes legacy XFCE + wmctrl polling hacks + HTML Observatory wrapper!)
+chmod +x "${SCRIPT_DIR}/cosmic-desktop/"*.sh
+"${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" --root "$STAGE"
+
+# 4d. Install unrestricted opencode + OpenRouter bridge + ce-scale Bluetooth mesh + Kindly tmux harness
+mkdir -p \
+  "${STAGE}/etc/ce-os/opencode" \
+  "${STAGE}/etc/skel/.config/opencode" \
+  "${STAGE}/usr/local/share/ce-os/tests" \
+  "${STAGE}/opt/ce-os/cells" \
+  "${STAGE}/etc/opt/chrome/policies/managed" \
+  "${STAGE}/etc/chromium/policies/managed" \
+  "${STAGE}/etc/profile.d"
+install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/ce-os/opencode/opencode.json"
+install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/skel/.config/opencode/opencode.json"
+install -m 0755 "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" "${STAGE}/usr/local/bin/ce-kindly-tmux"
+install -m 0755 "${SCRIPT_DIR}/bt-mesh/mac-ce-bt-open.py" "${STAGE}/usr/local/bin/ce-bt-open"
+install -m 0755 "${SCRIPT_DIR}/tests/ce-qwen4-bt-winlose.py" "${STAGE}/usr/local/share/ce-os/tests/ce-qwen4-bt-winlose.py"
+
+# 4e. Stage ALL fleet self-reproducing cells from ~/dev/ce-os-linux/cells/* AND boot-custom/cells/*
+#     (500,000+ device scale: device.self-reproduce, device.setup.universal, device.limits.guard,
+#      device.crash.telemetry, net.bt.tether, net.bt.mesh, ai.llm.openrouter-bridge + laptop .cell/s)
+for cell_dir in \
+  "${REPO_ROOT}/cells/device.self-reproduce" \
+  "${REPO_ROOT}/cells/device.setup.universal" \
+  "${REPO_ROOT}/cells/device.limits.guard" \
+  "${REPO_ROOT}/cells/device.crash.telemetry" \
+  "${REPO_ROOT}/cells/net.bt.tether" \
+  "${REPO_ROOT}/cells/net.bt.mesh" \
+  "${REPO_ROOT}/cells/ai.llm.openrouter-bridge" \
+  "${SCRIPT_DIR}/cells/"*; do
+  if [ -d "$cell_dir" ]; then
+    cname="$(basename "$cell_dir")"
+    mkdir -p "${STAGE}/opt/ce-os/cells/${cname}"
+    cp -a "${cell_dir}/." "${STAGE}/opt/ce-os/cells/${cname}/"
+  fi
+done
+
+# 4f. Chrome, Chromium, ce-browser, curl, cargo, opencode Bluetooth internet PAC proxy fallback
+#     (`DIRECT; PROXY 127.0.0.1:8118` — zero-touch Bluetooth internet on every onboarded device!)
+cat > "${STAGE}/etc/ce-os/proxy.pac" <<'EOF'
+function FindProxyForURL(url, host) {
+  if (isPlainHostName(host) || shExpMatch(host, "127.*") || shExpMatch(host, "192.168.*") || shExpMatch(host, "10.*")) {
+    return "DIRECT";
+  }
+  return "DIRECT; PROXY 127.0.0.1:8118";
+}
+EOF
+chmod 0644 "${STAGE}/etc/ce-os/proxy.pac"
+
+cat > "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
+{
+  "ProxyMode": "pac_script",
+  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host){if(isPlainHostName(host)||shExpMatch(host,'127.*')||shExpMatch(host,'192.168.*')||shExpMatch(host,'10.*'))return 'DIRECT';return 'DIRECT; PROXY 127.0.0.1:8118';}"
+}
+EOF
+cp -f "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" \
+      "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
+chmod 0644 "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" \
+           "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
+
+cat > "${STAGE}/etc/profile.d/ce-bt-proxy.sh" <<'EOF'
+# [neon] Auto-route curl, cargo, opencode, apt & apps via Bluetooth tether (127.0.0.1:8118) when direct WAN is absent
+if ! ip route get 1.1.1.1 >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q ':8118 '; then
+  export HTTP_PROXY="http://127.0.0.1:8118"
+  export HTTPS_PROXY="http://127.0.0.1:8118"
+  export http_proxy="http://127.0.0.1:8118"
+  export https_proxy="http://127.0.0.1:8118"
+  export NO_PROXY="127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8"
+fi
+EOF
+chmod 0644 "${STAGE}/etc/profile.d/ce-bt-proxy.sh"
+
+for opt_bin in \
+  ce-bt-mesh ce-bt-tether ce-openrouter-bridge ce-resolve ce-agent \
+  ce-ops ce-chat ce-market-app ce-jobs-app ce-jobs-local ce-mail-server ce-superapp-fulfill; do
+  if [ -x "${BIN_DIR}/${opt_bin}" ]; then
+    install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
+  fi
+done
+
+cat > "${STAGE}/etc/systemd/system/ce-openrouter-bridge.service" <<'EOF'
+[Unit]
+Description=ce-os Local Qwen4-35B + OpenRouter Bridge (ce://llm/openrouter-bridge)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-openrouter-bridge serve --bind 127.0.0.1:18435
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "${STAGE}/etc/systemd/system/ce-bt-mesh.service" <<'EOF'
+[Unit]
+Description=ce-os ce-scale Bluetooth Mesh Transport & ce:// Site Host (ce://bt/mesh)
+After=bluetooth.target network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-bt-mesh serve --bind 0.0.0.0:0
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "${STAGE}/etc/systemd/system/ce-self-reproduce.service" <<'EOF'
+[Unit]
+Description=ce-os Fleet Self-Reproduction & Reconciliation (device.self-reproduce@1)
+After=local-fs.target network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ce-os/cells/device.self-reproduce/run
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "${STAGE}/etc/systemd/system/ce-self-reproduce.timer" <<'EOF'
+[Unit]
+Description=Run ce-os device.self-reproduce@1 at boot and every 10 minutes (500k-device scale)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=10min
+RandomizedDelaySec=20s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+ln -sfn /etc/systemd/system/ce-openrouter-bridge.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-openrouter-bridge.service"
+ln -sfn /etc/systemd/system/ce-bt-mesh.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bt-mesh.service"
+ln -sfn /etc/systemd/system/ce-self-reproduce.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-self-reproduce.service"
+ln -sfn /etc/systemd/system/ce-self-reproduce.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-self-reproduce.timer"
 
 # Default passwordless auth policy (Leif directive: zero password prompts on install/daily use; 1-Click Approval Button default)
 mkdir -p "${STAGE}/etc/ce-os"
@@ -922,17 +1122,24 @@ OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
 OTA_EXTRA=()
 [ -s "${OTA_DESKTOP_DIR}/release-signer.pub" ] && OTA_EXTRA+=(out/ota-channel/release-signer.pub)
 tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
+  cosmic-desktop \
+  opencode \
+  bt-mesh/mac-ce-bt-open.py \
+  cells \
+  skills \
   observatory-desktop/install-observatory-desktop-ota.sh \
   observatory-desktop/auth \
   observatory-desktop/wallpaper \
   observatory-desktop/icons \
   observatory-desktop/icon-theme \
   observatory-desktop/theme \
+  observatory-desktop/theme-light \
   observatory-desktop/xfce4 \
   observatory-desktop/applications \
   observatory-desktop/scripts \
   zero-touch/ce-net-browser.sh \
   zero-touch/ce-deploy.sh \
+  zero-touch/ce-cell-launch.sh \
   zero-touch/ce-desktop-always.sh \
   zero-touch/ce-desktop-always.service \
   zero-touch/ce-wifi-autoconnect.sh \
@@ -972,14 +1179,45 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "/usr/local/bin/ce-datacenter-cell",
     "/usr/local/bin/ce-thermald"
   ],
+  "fleet_crates": [
+    "cosmic-desktop",
+    "iced-apps",
+    "bt-mesh",
+    "bt-tether",
+    "superapp-fulfill",
+    "ce-jobs-app",
+    "jobs-local",
+    "mail-server",
+    "openrouter-bridge",
+    "opencode"
+  ],
+  "self_reproducing_cells": [
+    "device.self-reproduce",
+    "device.setup.universal",
+    "device.limits.guard",
+    "device.crash.telemetry",
+    "net.bt.tether",
+    "net.bt.mesh",
+    "ai.llm.openrouter-bridge",
+    "cloud.personal",
+    "build.rust-farm",
+    "browser.rust-fast",
+    "android.waydroid"
+  ],
+  "bt_internet_pac_proxy": "DIRECT; PROXY 127.0.0.1:8118",
   "masked_units": [],
-  "display_manager": "lightdm.service -> 100% custom Dark Observatory XFCE4 desktop (CE-Observatory GTK3+xfwm4, top bar, pinned dock, 6 1-click desktop shortcuts, 1920x1080 default, Mesa/Vulkan GPU offload)",
+  "display_manager": "System76 COSMIC pure-Rust Wayland auto-tiling desktop (drag-reorder, App Library Launchpad, Light/Dark OS theme switcher, ZERO desktop icons) + iced native Rust apps + NVIDIA GTX 1650 Ti 60-120 FPS",
+  "wayland_session": "/usr/share/wayland-sessions/cosmic.desktop",
   "xsession": "/usr/share/xsessions/ce-os-observatory.desktop",
   "tokens": "/usr/local/share/ce-os/tokens/ce-os-observatory.json",
   "auth_policy": "/etc/ce-os/auth-policy.json (mode=approval_button, password_required=false, autologin=true)",
   "bwrap_hook": "/usr/local/bin/ce-bwrap-check",
   "enabled_units": [
     "ce-desktop-always.service",
+    "ce-self-reproduce.service",
+    "ce-self-reproduce.timer",
+    "ce-openrouter-bridge.service",
+    "ce-bt-mesh.service",
     "ce-thermald.service",
     "ce-bwrap-check.service",
     "ce-wifi-autoconnect.service",
@@ -992,7 +1230,12 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "ce-ota.timer",
     "ce-ota-watchdog.service",
     "ce-ota-cache.service",
-    "ce-observatory-ota-sync.service"
+    "ce-observatory-ota-sync.service",
+    "ce-self-reproduce.timer",
+    "ce-mail-server.service",
+    "ce-jobs.service",
+    "ce-fulfill.service",
+    "ce-bt-tether.service"
   ],
   "grub_theme": "/boot/grub/themes/ce-os/theme.txt",
   "plymouth_theme": "ce-os",

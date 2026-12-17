@@ -23,7 +23,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod superapp_tab;
 mod theme;
+use superapp_tab::SuperAppState;
 use theme::ThemeMode;
 
 fn now_unix() -> u64 {
@@ -351,6 +353,7 @@ enum ContactKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RailView {
     Chats,
+    SuperApp,
     Feed,
     Tasks,
     Contacts,
@@ -1328,6 +1331,9 @@ struct KindlyApp {
     building_app: bool,
     market_search: String,
 
+    // Mini-App Super-App live state (fulfill.food/ride/shop/human.fulfill + wallet)
+    superapp: SuperAppState,
+
     // Live health & background channels
     health: HealthSnap,
     tx: Sender<BgEvent>,
@@ -1346,6 +1352,11 @@ impl KindlyApp {
         let tasks = load_tasks_from_cli();
         let p2p_summary = load_p2p_summary();
         let theme_mode = theme::load_os_theme();
+        let superapp = SuperAppState::new(
+            identity.node_id.clone(),
+            profile.display_name.clone(),
+            profile.mpesa_phone.clone(),
+        );
         let mut app = Self {
             theme_mode,
             last_theme_poll: Instant::now(),
@@ -1376,6 +1387,7 @@ impl KindlyApp {
             app_prompt: String::new(),
             building_app: false,
             market_search: String::new(),
+            superapp,
             health: HealthSnap {
                 local_ai_up: false,
                 cloud_qwen4_up: false,
@@ -1400,13 +1412,18 @@ impl KindlyApp {
         let tx = self.tx.clone();
         let seen: HashSet<String> = self.state.seen_inbox_ids.iter().cloned().collect();
         thread::spawn(move || {
-            // 1. Check incoming Ed25519-verified messages from /var/lib/ce-os/messages/inbox.jsonl
-            if let Ok(raw) = fs::read_to_string("/var/lib/ce-os/messages/inbox.jsonl") {
-                for line in raw.lines() {
-                    if let Ok(rec) = serde_json::from_str::<Value>(line) {
-                        let id = rec["id"].as_str().unwrap_or("").to_string();
-                        if !id.is_empty() && !seen.contains(&id) {
-                            let _ = tx.send(BgEvent::IncomingMessage { rec });
+            // 1. Check incoming Ed25519-verified messages & mail.server.local@1 dispatches
+            for inbox_p in [
+                PathBuf::from("/var/lib/ce-os/messages/inbox.jsonl"),
+                home_dir().join(".local/share/ce-chat/inbox.jsonl"),
+            ] {
+                if let Ok(raw) = fs::read_to_string(&inbox_p) {
+                    for line in raw.lines() {
+                        if let Ok(rec) = serde_json::from_str::<Value>(line) {
+                            let id = rec["id"].as_str().unwrap_or("").to_string();
+                            if !id.is_empty() && !seen.contains(&id) {
+                                let _ = tx.send(BgEvent::IncomingMessage { rec });
+                            }
                         }
                     }
                 }
@@ -1965,6 +1982,7 @@ impl eframe::App for KindlyApp {
                     let total_unread = self.total_unread();
                     let nav_items = [
                         (RailView::Chats, "Chat", total_unread),
+                        (RailView::SuperApp, "Apps", 0),
                         (RailView::Feed, "Feed", self.social_posts.len().min(99) as u32),
                         (RailView::Tasks, "Tasks", self.tasks.len().min(99) as u32),
                         (RailView::Contacts, "People", 0),
@@ -2269,6 +2287,7 @@ impl eframe::App for KindlyApp {
             .frame(egui::Frame::new().fill(theme::bg_ground()).inner_margin(egui::Margin::same(0)))
             .show(ctx, |ui| match self.rail {
                 RailView::Chats => self.render_chat_view(ui),
+                RailView::SuperApp => egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| self.superapp.render(ui)).inner,
                 RailView::Feed => self.render_feed_view(ui),
                 RailView::Tasks => self.render_tasks_view(ui),
                 RailView::Contacts => self.render_contacts_view(ui),

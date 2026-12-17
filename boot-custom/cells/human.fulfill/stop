@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pkill -f 'ce-fulfill serve' 2>/dev/null || true
+echo '{"ok":true,"stopped":"human.fulfill@1"}'

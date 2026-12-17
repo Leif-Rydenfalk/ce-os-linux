@@ -1,0 +1,15 @@
+# [neon] Physical Jobs & Real-World Earning Cell (jobs.local@1)
+[Unit]
+Description=ce-os Physical Jobs & Real-World Earning Cell (jobs.local@1) [neon]
+After=network.target ce-mail-server.service
+Wants=ce-mail-server.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-jobs serve
+Restart=always
+RestartSec=3
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_JOBS_BIN:-/usr/local/bin/ce-jobs}"
+[ -x "$BIN" ] || BIN="$(command -v ce-jobs || true)"
+[ -n "$BIN" ] || { echo '{"ok":false,"error":"ce-jobs binary not installed"}' >&2; exit 1; }
+nohup "$BIN" serve >/tmp/ce-jobs.log 2>&1 &
+sleep 0.3
+if [ -n "${DISPLAY:-}" ] && command -v ce-jobs-app >/dev/null 2>&1; then
+  nohup ce-jobs-app >/tmp/ce-jobs-app.log 2>&1 &
+fi
+"$BIN" status || true

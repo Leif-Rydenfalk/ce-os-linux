@@ -1,0 +1,21 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:mail.server.local@1",
+  "api": "mail.server.local",
+  "version": "1.0.0",
+  "name": "mail.server.local",
+  "display_name": "Laptop Email Server & Human Auto-Dispatch",
+  "ce_uri": "ce://mail/local",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": [
+    "mail.server.local@1",
+    "mail.smtp.local",
+    "mail.dispatch.human",
+    "notify.kindly"
+  ],
+  "entrypoint": "/usr/local/bin/ce-mail-server",
+  "stack": "rust-native-cell",
+  "ephemeral_bind": true,
+  "author": "neon"
+}

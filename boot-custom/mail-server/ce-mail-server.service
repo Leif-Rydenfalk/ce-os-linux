@@ -1,0 +1,16 @@
+# [neon] Laptop Local/Relay Email Server & Human Auto-Dispatch Cell (mail.server.local@1)
+[Unit]
+Description=ce-os Laptop Email Server & Auto-Dispatch Cell (mail.server.local@1) [neon]
+After=network.target ce-comms.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-mail-server serve
+Restart=always
+RestartSec=3
+MemoryMax=96M
+Environment=CE_MAIL_LEIF_EMAIL=leif@rydenfalk.com
+
+[Install]
+WantedBy=multi-user.target

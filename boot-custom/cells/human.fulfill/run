@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_FULFILL_BIN:-/usr/local/bin/ce-fulfill}"
+[ -x "$BIN" ] || BIN="$(command -v ce-fulfill || true)"
+[ -n "$BIN" ] || { echo '{"ok":false,"error":"ce-fulfill binary not installed"}' >&2; exit 1; }
+nohup "$BIN" serve >/tmp/ce-fulfill.log 2>&1 &
+sleep 0.3
+"$BIN" status || true

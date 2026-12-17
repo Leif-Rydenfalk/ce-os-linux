@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:net.bt.tether@1",
+  "name": "net.bt.tether",
+  "display_name": "Bluetooth RFCOMM Internet Sharing & ce-scale Tunnel",
+  "ce_uri": "ce://net/bt-tether",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": ["net.bt.tether@1", "net.proxy.http", "net.proxy.socks5", "net.cewire.bt"],
+  "entrypoint": "/opt/ce-os/cells/net.bt.tether/run",
+  "status_cmd": "/opt/ce-os/cells/net.bt.tether/status",
+  "stop_cmd": "/opt/ce-os/cells/net.bt.tether/stop",
+  "stack": "rust-native-cell",
+  "author": "neon"
+}

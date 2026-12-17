@@ -1,0 +1,21 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:jobs.local@1",
+  "api": "jobs.local",
+  "version": "1.0.0",
+  "name": "jobs.local",
+  "display_name": "Physical Jobs & Real-World Earning Cell",
+  "ce_uri": "ce://jobs/local",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": [
+    "jobs.local@1",
+    "jobs.escrow",
+    "payout.mpesa",
+    "payout.usd"
+  ],
+  "entrypoint": "/usr/local/bin/ce-jobs",
+  "stack": "rust-native-cell",
+  "ephemeral_bind": true,
+  "author": "neon"
+}

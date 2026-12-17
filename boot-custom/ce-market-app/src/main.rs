@@ -12,7 +12,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod superapp_tab;
 mod theme;
+use superapp_tab::SuperAppState;
 use theme::ThemeMode;
 
 fn now_unix() -> u64 {
@@ -52,6 +54,7 @@ fn slugify(s: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketTab {
     Discover,
+    SuperApp,
     MyApps,
     FeatureRequests,
     ComputeEconomy,
@@ -341,6 +344,58 @@ enum BgMsg {
 
 fn builtin_catalog() -> Vec<MarketCell> {
     vec![
+        MarketCell {
+            slug: "jobs-local".into(),
+            name: "Physical Jobs & Real-World Earning (jobs.local@1)".into(),
+            uri: "ce://jobs/local".into(),
+            version: "1.0.0".into(),
+            category: "jobs".into(),
+            license: "MIT".into(),
+            description: "Post & claim real physical jobs in Nairobi & globally with milestone escrow, M-Pesa/USD payout batches, and automatic Leif/operator/Kindly dispatch.".into(),
+            capabilities: vec!["jobs.local@1".into(), "payout.mpesa".into(), "payout.usd".into()],
+            repo: "https://github.com/Leif-Rydenfalk/ce-os-linux".into(),
+            open_source: true,
+            instant_cell: Some("jobs.local".into()),
+        },
+        MarketCell {
+            slug: "human-fulfill".into(),
+            name: "Super-App Real Fulfillment (Food, Ride, Shop & Human Bridge)".into(),
+            uri: "ce://human/fulfill".into(),
+            version: "1.0.0".into(),
+            category: "superapp".into(),
+            license: "MIT".into(),
+            description: "Real Taobao-style local shop, Meituan-style food delivery, taxi/boda dispatch, Alipay/M-Pesa escrow wallet, and human.fulfill@1 operator bridge.".into(),
+            capabilities: vec!["fulfill.food@1".into(), "fulfill.ride@1".into(), "fulfill.shop@1".into(), "human.fulfill@1".into()],
+            repo: "https://github.com/Leif-Rydenfalk/ce-os-linux".into(),
+            open_source: true,
+            instant_cell: Some("human.fulfill".into()),
+        },
+        MarketCell {
+            slug: "mail-server-local".into(),
+            name: "Laptop Email Server & Human Auto-Dispatch (mail.server.local@1)".into(),
+            uri: "ce://mail/local".into(),
+            version: "1.0.0".into(),
+            category: "comms".into(),
+            license: "MIT".into(),
+            description: "Local RFC 5321 SMTP server, durable Maildir & offline relay queue that emails Leif (leif@rydenfalk.com) + assigned operators and notifies Kindly.".into(),
+            capabilities: vec!["mail.server.local@1".into(), "mail.smtp.local".into(), "notify.kindly".into()],
+            repo: "https://github.com/Leif-Rydenfalk/ce-os-linux".into(),
+            open_source: true,
+            instant_cell: Some("mail.server.local".into()),
+        },
+        MarketCell {
+            slug: "net-bt-tether".into(),
+            name: "Bluetooth Internet Sharing over ce-scale (net.bt.tether@1)".into(),
+            uri: "ce://net/bt-tether".into(),
+            version: "1.0.0".into(),
+            category: "network".into(),
+            license: "MIT".into(),
+            description: "Route HTTP, HTTPS CONNECT, SOCKS5, and ce-wire traffic from an offline laptop over Bluetooth RFCOMM through a connected Mac or peer laptop.".into(),
+            capabilities: vec!["net.bt.tether@1".into(), "net.proxy.http".into(), "net.proxy.socks5".into()],
+            repo: "https://github.com/Leif-Rydenfalk/ce-os-linux".into(),
+            open_source: true,
+            instant_cell: Some("net.bt.tether".into()),
+        },
         MarketCell {
             slug: "cloud-personal".into(),
             name: "Free Personal Cloud Container".into(),
@@ -780,6 +835,8 @@ struct MarketApp {
     fr_category: String,
     fr_desc: String,
     fr_repo: String,
+    // Super-App live state
+    superapp: SuperAppState,
     // Channels
     tx: Sender<BgMsg>,
     rx: Receiver<BgMsg>,
@@ -793,6 +850,8 @@ impl MarketApp {
         let mut catalog = builtin_catalog();
         sort_catalog_open_source_first(&mut catalog, &community, true);
         let theme_mode = theme::load_os_theme();
+        let account = load_account_identity();
+        let superapp = SuperAppState::new(account.account_id.clone(), account.handle.clone(), String::new());
         let mut app = Self {
             tab: MarketTab::Discover,
             search: String::new(),
@@ -802,7 +861,7 @@ impl MarketApp {
             catalog_source: "Loading...".into(),
             hosted: scan_hosted_apps(),
             cluster: read_cluster_snap(),
-            account: load_account_identity(),
+            account,
             community,
             theme_mode,
             last_theme_poll: Instant::now(),
@@ -814,6 +873,7 @@ impl MarketApp {
             fr_category: "open-source".into(),
             fr_desc: String::new(),
             fr_repo: String::new(),
+            superapp,
             tx,
             rx,
             last_refresh: Instant::now() - Duration::from_secs(60),
@@ -1078,6 +1138,7 @@ impl eframe::App for MarketApp {
             .show(ctx, |ui| {
                 let items = [
                     (MarketTab::Discover, "Open-Source Cells", format!("{}", self.catalog.len())),
+                    (MarketTab::SuperApp, "Super-App & Jobs", "LIVE".into()),
                     (MarketTab::MyApps, "My Cluster Apps", format!("{}", self.hosted.len())),
                     (MarketTab::FeatureRequests, "Votes & Requests", format!("{}", self.community.feature_requests.len())),
                     (MarketTab::ComputeEconomy, "Compute & Economy", format!("{} GB VRAM", self.cluster.total_vram_mb / 1024)),
@@ -1158,6 +1219,7 @@ impl eframe::App for MarketApp {
 
                 match self.tab {
                     MarketTab::Discover => self.ui_discover(ui),
+                    MarketTab::SuperApp => self.superapp.render(ui),
                     MarketTab::MyApps => self.ui_my_apps(ui),
                     MarketTab::FeatureRequests => self.ui_feature_requests(ui),
                     MarketTab::ComputeEconomy => self.ui_compute(ui),

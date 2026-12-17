@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_BT_TETHER_BIN:-/usr/local/bin/ce-bt-tether}"
+[ -x "$BIN" ] || BIN="$(command -v ce-bt-tether || true)"
+exec "$BIN" status

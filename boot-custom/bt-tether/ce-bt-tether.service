@@ -1,0 +1,15 @@
+# [neon] Bluetooth RFCOMM Internet Sharing & ce-scale Tunnel Cell (net.bt.tether@1)
+[Unit]
+Description=ce-os Bluetooth RFCOMM Internet Tether Cell (net.bt.tether@1) [neon]
+After=bluetooth.service network.target
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-bt-tether auto
+Restart=always
+RestartSec=5
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

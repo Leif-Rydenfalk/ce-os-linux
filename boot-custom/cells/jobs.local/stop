@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pkill -f 'ce-jobs serve' 2>/dev/null || true
+echo '{"ok":true,"stopped":"jobs.local@1"}'

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pkill -f 'ce-mail-server serve' 2>/dev/null || true
+echo '{"ok":true,"stopped":"mail.server.local@1"}'

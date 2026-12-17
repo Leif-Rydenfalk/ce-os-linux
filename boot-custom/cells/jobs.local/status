@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_JOBS_BIN:-/usr/local/bin/ce-jobs}"
+[ -x "$BIN" ] || BIN="$(command -v ce-jobs || true)"
+exec "$BIN" status

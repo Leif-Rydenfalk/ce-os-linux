@@ -1,0 +1,30 @@
+{
+  "cell_id": "device.self-reproduce",
+  "version": "1.0.0",
+  "kind": "service",
+  "owner": "ce-net",
+  "runtime": "universal-linux",
+  "entrypoint": "run",
+  "provides": ["device.self-reproduce@1", "fleet.ota.reconcile@1"],
+  "reproduces_cells": [
+    "device.setup.universal",
+    "device.limits.guard",
+    "device.crash.telemetry",
+    "net.bt.mesh",
+    "net.bt.tether",
+    "ai.llm.openrouter-bridge",
+    "market.oracle",
+    "jobs.local",
+    "superapp.fulfill",
+    "mail.server.local",
+    "ui.emergent.dashboard"
+  ],
+  "transport_priority": [
+    "lan-peer-sync",
+    "bluetooth-rfcomm",
+    "wifi-direct-p2p",
+    "ten-seed-mesh",
+    "cloud-ota-fallback"
+  ],
+  "description": "Continuous self-reproduction reconciler guaranteeing EVERY newly onboarded and existing ce-os device automatically receives, installs, verifies, and reconciles all CE-Net cells, drivers, resource limits, crash telemetry, COSMIC/iced native apps, and Bluetooth internet tethering."
+}

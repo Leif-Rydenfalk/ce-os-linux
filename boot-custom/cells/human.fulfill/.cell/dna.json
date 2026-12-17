@@ -1,0 +1,15 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:human.fulfill@1",
+  "name": "human.fulfill",
+  "display_name": "Super-App Real Fulfillment & Alipay/M-Pesa Escrow",
+  "ce_uri": "ce://human/fulfill",
+  "license": "MIT",
+  "open_source": true,
+  "capabilities": ["fulfill.food@1", "fulfill.ride@1", "fulfill.shop@1", "human.fulfill@1", "wallet.superapp@1"],
+  "entrypoint": "/opt/ce-os/cells/human.fulfill/run",
+  "status_cmd": "/opt/ce-os/cells/human.fulfill/status",
+  "stop_cmd": "/opt/ce-os/cells/human.fulfill/stop",
+  "stack": "rust-native-cell",
+  "author": "neon"
+}

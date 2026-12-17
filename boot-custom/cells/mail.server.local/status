@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_MAIL_BIN:-/usr/local/bin/ce-mail-server}"
+[ -x "$BIN" ] || BIN="$(command -v ce-mail-server || true)"
+exec "$BIN" status

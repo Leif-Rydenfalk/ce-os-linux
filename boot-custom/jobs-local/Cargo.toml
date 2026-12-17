@@ -1,0 +1,24 @@
+[package]
+name = "ce-jobs"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "[neon] Pure-Rust Physical Jobs & Real-World Earning Cell (jobs.local@1, ce://jobs/local) with Milestone Escrow, M-Pesa/USD Payouts & Human Auto-Dispatch"
+authors = ["[neon] ce-net"]
+
+[[bin]]
+name = "ce-jobs"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

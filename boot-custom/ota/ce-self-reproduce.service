@@ -1,0 +1,15 @@
+# [neon] Continuous self-reproduction reconciler for all onboarded ce-os devices (500,000+ fleet scale)
+[Unit]
+Description=ce-os Self-Reproduce Fleet Cell & Driver Reconciler [neon]
+After=network-online.target ce-ota.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ce-os/cells/device.self-reproduce/run
+TimeoutStartSec=180
+MemoryMax=256M
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

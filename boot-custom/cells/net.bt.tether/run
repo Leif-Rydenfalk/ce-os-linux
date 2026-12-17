@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_BT_TETHER_BIN:-/usr/local/bin/ce-bt-tether}"
+[ -x "$BIN" ] || BIN="$(command -v ce-bt-tether || true)"
+[ -n "$BIN" ] || { echo '{"ok":false,"error":"ce-bt-tether binary not installed"}' >&2; exit 1; }
+MODE="${1:-auto}"
+shift || true
+nohup "$BIN" "$MODE" "$@" >/tmp/ce-bt-tether.log 2>&1 &
+sleep 0.3
+"$BIN" status || true

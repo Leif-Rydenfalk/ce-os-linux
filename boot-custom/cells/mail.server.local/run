@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN="${CE_MAIL_BIN:-/usr/local/bin/ce-mail-server}"
+[ -x "$BIN" ] || BIN="$(command -v ce-mail-server || true)"
+[ -n "$BIN" ] || { echo '{"ok":false,"error":"ce-mail-server binary not installed"}' >&2; exit 1; }
+nohup "$BIN" serve >/tmp/ce-mail-server.log 2>&1 &
+sleep 0.3
+"$BIN" status || true
