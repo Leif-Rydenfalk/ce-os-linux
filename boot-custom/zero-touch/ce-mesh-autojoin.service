@@ -9,6 +9,7 @@ StartLimitBurst=5
 
 [Service]
 Type=oneshot
+Slice=ce-compute.slice
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/ce-mesh-autojoin
 TimeoutStartSec=25

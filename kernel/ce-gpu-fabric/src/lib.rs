@@ -11,6 +11,7 @@ pub mod dispatch;
 pub mod driver;
 pub mod isolation;
 pub mod protocol;
+pub mod thermal_gate;
 
 pub const AUTHOR: &str = "neon";
 pub const PROTOCOL_VERSION: &str = "ce-vgpu-v1";

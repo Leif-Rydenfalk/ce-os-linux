@@ -46,7 +46,7 @@ if ! command -v mksquashfs >/dev/null 2>&1; then
   exit 1
 fi
 
-# Verify all 5 native Linux binaries exist
+# Verify all 9 native Linux binaries exist
 REQUIRED_BINS=(ce-wayland-shell ce-installer ce-ota ce-gpu-fabric ce-market ce-comms cell-registry ce-datacenter-cell ce-thermald)
 for b in "${REQUIRED_BINS[@]}"; do
   if [ ! -x "${BIN_DIR}/${b}" ]; then
@@ -55,8 +55,9 @@ for b in "${REQUIRED_BINS[@]}"; do
   fi
 done
 
-STAGE="${OUT_DIR}/rootfs-stage"
+STAGE="${CE_BAKE_STAGE_DIR:-${OUT_DIR}/rootfs-stage}"
 GRUB_BUNDLE="${OUT_DIR}/grub-bundle"
+trap 'rm -rf "$STAGE"' EXIT
 rm -rf "$STAGE" "$GRUB_BUNDLE"
 mkdir -p "$OUT_DIR" "$STAGE" "$GRUB_BUNDLE/boot/grub/themes/ce-os" "$GRUB_BUNDLE/boot/grub/fonts"
 

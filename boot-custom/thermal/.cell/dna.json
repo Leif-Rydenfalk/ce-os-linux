@@ -1,7 +1,7 @@
 {
   "id": "ce.thermal",
   "name": "ce-thermald",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "ce_uri": "ce://thermal/governor",
   "kind": "daemon",
   "tier": "fundamental",

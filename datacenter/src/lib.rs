@@ -5,6 +5,8 @@
 //! - CE-DISC-1 Ed25519-signed `ShardNodeCapability` beacon encoding & verification (`239.77.67.69:47769`).
 //! - Zero hardcoded live endpoints.
 
+pub mod thermal_gate;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -385,7 +387,19 @@ pub fn plan_qwen4_fleet(workers: &[Value]) -> Value {
     let mut total_cores: i64 = 0;
 
     for w in workers {
-        if w.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let thermally_admitted = w
+            .get("admit_compute")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+            && !w
+                .get("thermal_paused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            && !w
+                .get("battery_conserve_active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        if w.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false) && thermally_admitted {
             healthy_ids.push(w.get("node_id").and_then(|v| v.as_str()).unwrap_or(""));
             let r = w.get("ram_gb").and_then(|x| x.as_f64()).unwrap_or(0.0);
             let r = if r.is_finite() && r > 0.0 { r } else { 0.0 };
@@ -1550,6 +1564,10 @@ pub struct FleetGpuWorker {
     pub rtt_ms: u16,
     #[serde(default = "default_true_bool")]
     pub healthy: bool,
+    #[serde(default = "default_true_bool")]
+    pub admit_compute: bool,
+    #[serde(default)]
+    pub thermal_paused: bool,
     #[serde(default)]
     pub models: Vec<String>,
 }
@@ -1709,6 +1727,10 @@ pub fn plan_gpu_rpc_pool(
     for w in workers {
         if !w.healthy {
             rejected_nodes.push(format!("{}: unhealthy", w.node_id));
+            continue;
+        }
+        if !w.admit_compute || w.thermal_paused {
+            rejected_nodes.push(format!("{}: thermal/battery paused", w.node_id));
             continue;
         }
         if w.node_id.trim().is_empty() || w.node_id.len() > 128 {
@@ -2509,6 +2531,8 @@ mod tests {
                 cores: 8,
                 rtt_ms: 2,
                 healthy: true,
+                admit_compute: true,
+                thermal_paused: false,
                 models: vec!["qwen4-35b-a3b-q4".into()],
             },
             FleetGpuWorker {
@@ -2525,6 +2549,8 @@ mod tests {
                 cores: 12,
                 rtt_ms: 1,
                 healthy: true,
+                admit_compute: true,
+                thermal_paused: false,
                 models: vec!["qwen4-35b-a3b-q4".into()],
             },
             FleetGpuWorker {
@@ -2541,6 +2567,8 @@ mod tests {
                 cores: 8,
                 rtt_ms: 2,
                 healthy: true,
+                admit_compute: true,
+                thermal_paused: false,
                 models: vec!["qwen4-35b-a3b-q4".into()],
             },
             // Evil public worker MUST be rejected
@@ -2558,7 +2586,28 @@ mod tests {
                 cores: 64,
                 rtt_ms: 1,
                 healthy: true,
+                admit_compute: true,
+                thermal_paused: false,
                 models: vec![],
+            },
+            // Thermally / BatteryConserve paused laptop MUST be excluded from pool!
+            FleetGpuWorker {
+                node_id: "lap-hot-paused".into(),
+                node_name: "nairobi-hot".into(),
+                mesh_ip: "10.77.50.15".into(),
+                rpc_port: 50052,
+                gpu_backend: "cuda".into(),
+                gpu_name: "RTX 4060".into(),
+                vram_total_mb: 8192,
+                vram_free_mb: 7000,
+                ram_total_mb: 16384,
+                ram_free_mb: 12000,
+                cores: 8,
+                rtt_ms: 1,
+                healthy: true,
+                admit_compute: false,
+                thermal_paused: true,
+                models: vec!["qwen4-35b-a3b-q4".into()],
             },
         ];
         let plan = plan_gpu_rpc_pool(&workers, Some("qwen4-35b-a3b-q4"), None).unwrap();
@@ -2566,7 +2615,8 @@ mod tests {
         assert_eq!(plan.coordinator_backend, GpuBackend::Cuda);
         assert_eq!(plan.healthy_nodes, 3);
         assert_eq!(plan.gpu_nodes, 2);
-        assert_eq!(plan.rejected_nodes.len(), 1);
+        assert_eq!(plan.rejected_nodes.len(), 2);
+        assert!(plan.rejected_nodes.iter().any(|r| r.contains("lap-hot-paused") && r.contains("thermal/battery paused")));
         assert_eq!(plan.pooled_vram_free_mb, 17_200);
         assert!(plan.n_gpu_layers > 20, "expected heavy VRAM offload layers, got {}", plan.n_gpu_layers);
         // Verify strict VRAM budget invariant: layers + moe_cache + kv + scratch <= pooled_vram_free_mb!

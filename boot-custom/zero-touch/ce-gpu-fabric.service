@@ -8,6 +8,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+Slice=ce-compute.slice
 ExecStart=/usr/local/bin/ce-gpu-fabric-launch
 Restart=always
 RestartSec=3

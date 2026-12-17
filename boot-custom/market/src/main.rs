@@ -14,6 +14,7 @@
 //! - Strictly lowercase `ce-net` and canonical `ce://` everywhere.
 
 mod catalog;
+mod thermal_gate;
 
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -3078,7 +3079,22 @@ fn probe_compute_earnings(store: &MarketStore, self_port: u16) -> serde_json::Va
     let ram_gb = detect_ram_gb();
     let gpu = detect_gpu_summary();
     let gpu_ready = Path::new("/dev/dri/renderD128").exists() || Path::new("/usr/share/vulkan/icd.d").is_dir();
-    let (ac_online, power_label) = detect_ac_power_online();
+    let (fallback_ac_online, fallback_power_label) = detect_ac_power_online();
+    let thermal = thermal_gate::check_local_thermal_admission();
+    let ac_online = thermal.ac_online.unwrap_or(fallback_ac_online);
+    let admit_compute = thermal.admit_compute && ac_online;
+    let thermal_paused = !admit_compute;
+    let power_label = if thermal.present && !thermal.admit_compute {
+        if thermal.battery_conserve_active {
+            "BatteryConserve Pause (AC Lost / Discharging)".to_string()
+        } else if thermal.power_budget_exceeded {
+            "Wattage Budget Pause".to_string()
+        } else {
+            format!("Thermal Pause ({})", thermal.level)
+        }
+    } else {
+        fallback_power_label
+    };
     let pool_cell = discover_ce_capability(
         &store.registry_dir,
         &["ce://compute/pool", "ce://compute-worker", "compute.worker", "ce://gpu-pool"],
@@ -3087,6 +3103,7 @@ fn probe_compute_earnings(store: &MarketStore, self_port: u16) -> serde_json::Va
     // Honest conservative KES/day estimate scaled from real CPU cores, RAM GiB, and GPU/Vulkan capability
     let base_kes_day = (cores.min(16) * 8) + (ram_gb.min(32) * 3) + if gpu_ready { 45 } else { 0 };
     let est_kes_day = base_kes_day.clamp(60, 480);
+    let active_kes_day = if admit_compute { est_kes_day } else { 0 };
     let est_kes_month = est_kes_day * 30;
     serde_json::json!({
         "ok": true,
@@ -3097,7 +3114,16 @@ fn probe_compute_earnings(store: &MarketStore, self_port: u16) -> serde_json::Va
         "gpu_ready": gpu_ready,
         "ac_power": ac_online,
         "power_label": power_label,
+        "admit_compute": admit_compute,
+        "thermal_paused": thermal_paused,
+        "thermal_level": thermal.level,
+        "max_temp_c": thermal.max_temp_c,
+        "battery_conserve_active": thermal.battery_conserve_active,
+        "battery_pct": thermal.battery_pct,
+        "watts_now": thermal.watts_now,
+        "thermal_reason": thermal.reason,
         "est_kes_per_day": est_kes_day,
+        "active_kes_per_day": active_kes_day,
         "est_kes_per_month": est_kes_month,
         "pool_connected": pool_cell.is_some(),
         "pool_source": pool_cell.map(|c| c.source).unwrap_or_else(|| "ready on ce://compute/pool".into()),

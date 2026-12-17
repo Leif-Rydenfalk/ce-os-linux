@@ -1,6 +1,6 @@
 [package]
 name = "ce-thermald"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Fundamental pure-Rust thermal, battery-safe compute-pause, 40-80% charge-band longevity, and live wattage governor for ce-os and ce-net nodes"
 

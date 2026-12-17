@@ -400,6 +400,19 @@ fn run_announce_cli(args: &[String]) -> Result<Value, String> {
         }
     }
 
+    let thermal = ce_datacenter_cell::thermal_gate::check_local_thermal_admission();
+    if !thermal.admit_compute && (do_broadcast || do_registry) {
+        return Ok(json!({
+            "ok": false,
+            "admit_compute": false,
+            "thermal_paused": true,
+            "reason": thermal.reason,
+            "thermal": thermal,
+            "udp_bytes_sent": null,
+            "registry_announced": false,
+        }));
+    }
+
     let allow_port_zero = !do_broadcast && !do_registry;
     let sa = validate_rpc_addr(&door_addr, allow_port_zero)?;
     let backend_str = backend_override.unwrap_or_else(|| profile.best_backend.as_str().to_string());
@@ -413,6 +426,9 @@ fn run_announce_cli(args: &[String]) -> Result<Value, String> {
         "rpc_peers": rpc_peers,
         "rpc_endpoints": rpc_endpoints,
         "protocol": "ce-disc-1",
+        "admit_compute": thermal.admit_compute,
+        "thermal_level": thermal.level,
+        "battery_conserve_active": thermal.battery_conserve_active,
     })
     .to_string();
 

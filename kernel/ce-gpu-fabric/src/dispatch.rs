@@ -288,9 +288,18 @@ pub fn handle_wire_request(state: &Arc<Mutex<FabricState>>, req: WireRequest) ->
 }
 
 fn handle_list_devices(state: &Arc<Mutex<FabricState>>, include_peers: bool) -> WireResponse {
+    let thermal = crate::thermal_gate::check_local_thermal_admission();
     let (node_id, mut entries, peers) = {
         let mut guard = state.lock().unwrap();
-        let local = guard.list_local_entries();
+        let mut local = guard.list_local_entries();
+        if !thermal.admit_compute {
+            for e in &mut local {
+                e.vram_available_mb = 0;
+                if thermal.battery_conserve_active {
+                    e.device.on_battery = true;
+                }
+            }
+        }
         (guard.node_id.clone(), local, guard.peers.clone())
     };
 
@@ -417,6 +426,24 @@ fn handle_acquire_lease(state: &Arc<Mutex<FabricState>>, req: AcquireLeaseReques
         return WireResponse::Error {
             code: "CAP_DENIED".to_string(),
             message: cap_err.to_string(),
+        };
+    }
+
+    // Host Owner Ceiling 0: Fundamental ce-thermald admission gate (/run/ce-os/thermal-state.json)
+    // Enforces Hot/Critical/SensorBlind, BatteryConserve, site power_budget_watts, and 30s staleness.
+    let thermal = crate::thermal_gate::check_local_thermal_admission();
+    if !thermal.admit_compute {
+        let code = if thermal.battery_conserve_active {
+            "OWNER_CEILING_BATTERY"
+        } else {
+            "OWNER_CEILING_THERMAL"
+        };
+        return WireResponse::Error {
+            code: code.to_string(),
+            message: format!(
+                "ce-thermald blocks GPU lease (level={}, battery_conserve={}): {}",
+                thermal.level, thermal.battery_conserve_active, thermal.reason
+            ),
         };
     }
 

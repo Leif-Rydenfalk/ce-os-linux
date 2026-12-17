@@ -1,0 +1,23 @@
+# [neon] author: neon — ce-os Local LAN Build-Server Node Service
+# Exposes cell.build + src.checkout + ce.mount + local Rust/Cargo/GCC/Git/pkg-config
+# compilation directly on the laptop's own CPUs & NVMe with zero WAN round-trips.
+# Strictly gated by Ed25519 ce-cap/v1 Defab Org Owner policy; strangers isolated in bwrap+scope.
+[Unit]
+Description=ce-os Local LAN Build-Server Node (cell.build + src.checkout + bwrap isolation)
+After=network-online.target ce-sovereign-controller.service ce-scale-worker.service
+Requires=ce-sovereign-controller.service
+
+[Service]
+Type=simple
+Slice=ce-build.slice
+Environment=CARGO_INCREMENTAL=0
+Environment=CARGO_TARGET_DIR=/var/cache/ce-os/cargo-target
+Environment=CE_BUILD_CONFIG=/etc/ce-os/build-server.toml
+Environment=CE_OWNER_POLICY=/etc/ce-os/owner-policy.toml
+ExecStartPre=/bin/mkdir -p /var/lib/ce-os/build-workspaces /var/cache/ce-os/cargo-target
+ExecStart=/usr/local/bin/ce-build-node --config /etc/ce-os/build-server.toml --owner-policy /etc/ce-os/owner-policy.toml --lan-only
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

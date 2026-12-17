@@ -15,14 +15,14 @@ Restart=always
 RestartSec=2
 Nice=-10
 OOMScoreAdjust=-900
-MemoryHigh=16M
-MemoryMax=32M
+MemoryHigh=24M
+MemoryMax=64M
 CPUQuota=5%
 PrivateTmp=yes
 ProtectHome=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_KILL CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_KILL CAP_DAC_OVERRIDE CAP_SYS_PTRACE
 
 [Install]
 WantedBy=sysinit.target multi-user.target

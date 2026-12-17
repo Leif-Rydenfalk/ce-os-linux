@@ -1,8 +1,24 @@
+# [neon] Fundamental pure-Rust thermal, battery-conserve, 40-80% charge-band & wattage governor
 [cell]
+api = "ce.thermal"
 id = "ce.thermal"
 name = "ce-thermald"
-version = "0.2.0"
+kind = "daemon"
+crate = "ce-thermald"
+owner = "neon"
+version = "0.2.1"
 public = false
 entrypoint = "/usr/local/bin/ce-thermald"
 ce_uri = "ce://thermal/governor"
 tier = "fundamental"
+
+[limits]
+disk_bytes = "16M"
+
+[budget]
+idle_cpu_pct = 0.2
+
+[[budget.timer]]
+name = "governor"
+idle_ms = 2000
+busy_ms = 1000

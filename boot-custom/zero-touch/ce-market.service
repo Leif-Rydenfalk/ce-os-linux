@@ -8,6 +8,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+Slice=ce-agent.slice
 ExecStart=/usr/local/bin/ce-market --bind 0.0.0.0:0 --data-dir /var/lib/ce-os/market --registry-dir /run/ce-os/cell-registry
 Restart=always
 RestartSec=2
