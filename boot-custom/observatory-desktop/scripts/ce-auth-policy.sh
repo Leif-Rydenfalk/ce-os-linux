@@ -59,7 +59,7 @@ defab ALL=(ALL:ALL) NOPASSWD: ALL
 EOF
       chmod 0440 "$SUDOERS_FILE" 2>/dev/null || true
     fi
-    if [ -x /usr/local/bin/ce-desktop-always ]; then
+    if [ "$POLICY_FILE" = "/etc/ce-os/auth-policy.json" ] && [ -x /usr/local/bin/ce-desktop-always ]; then
       /usr/local/bin/ce-desktop-always --quiet 2>/dev/null || true
     elif [ -w "$LIGHTDM_CONF" ] 2>/dev/null; then
       sed -i 's/^#autologin-user=/autologin-user=/' "$LIGHTDM_CONF" 2>/dev/null || true
@@ -82,6 +82,11 @@ EOF
     write_policy "optional_password" "true" "$AUTOLOGIN"
     if [ -f "$SUDOERS_FILE" ] && { [ "$(id -u)" -eq 0 ] || [ -w "$(dirname "$SUDOERS_FILE")" ]; }; then
       rm -f "$SUDOERS_FILE"
+    fi
+    if [ "$POLICY_FILE" = "/etc/ce-os/auth-policy.json" ] && [ -x /usr/local/bin/ce-desktop-always ]; then
+      /usr/local/bin/ce-desktop-always --quiet 2>/dev/null || true
+    elif [ -w "$LIGHTDM_CONF" ] 2>/dev/null && [ "$AUTOLOGIN" = "false" ]; then
+      sed -i 's/^autologin-user=/#autologin-user=/' "$LIGHTDM_CONF" 2>/dev/null || true
     fi
     echo "[ce-auth-policy | neon] Active policy: optional_password (password_required=true, autologin=${AUTOLOGIN})"
     ;;

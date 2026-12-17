@@ -1,0 +1,9 @@
+# [neon] author: neon — ce-os Custom Plymouth Boot Splash Descriptor
+[Plymouth Theme]
+Name=ce-os
+Description=Obsidian geometric orbital boot splash with live sovereign mesh milestones [neon]
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/ce-os
+ScriptFile=/usr/share/plymouth/themes/ce-os/ce-os.script

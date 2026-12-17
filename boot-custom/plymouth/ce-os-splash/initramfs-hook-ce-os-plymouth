@@ -1,0 +1,41 @@
+#!/bin/sh
+# [neon] author: neon — initramfs-tools hook for ce-os Plymouth boot splash
+# Install to: /etc/initramfs-tools/hooks/ce-os-plymouth (chmod 0755)
+set -e
+
+PREREQ="plymouth"
+
+prereqs() {
+    echo "$PREREQ"
+}
+
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+if [ -r /usr/share/initramfs-tools/hook-functions ]; then
+    . /usr/share/initramfs-tools/hook-functions
+else
+    exit 0
+fi
+
+THEME_SRC="/usr/share/plymouth/themes/ce-os"
+THEME_DST="${DESTDIR}/usr/share/plymouth/themes/ce-os"
+
+if [ -d "${THEME_SRC}" ]; then
+    mkdir -p "${THEME_DST}"
+    cp -a "${THEME_SRC}/." "${THEME_DST}/"
+fi
+
+if [ -f /etc/plymouth/plymouthd.conf ]; then
+    mkdir -p "${DESTDIR}/etc/plymouth"
+    cp -f /etc/plymouth/plymouthd.conf "${DESTDIR}/etc/plymouth/plymouthd.conf"
+fi
+
+# Ensure KMS/DRM framebuffer drivers are available early for instant obsidian splash
+for mod in drm drm_kms_helper simpledrm i915 amdgpu nouveau virtio_gpu; do
+    manual_add_modules "${mod}" 2>/dev/null || true
+done

@@ -37,6 +37,7 @@ POLICY_FILE="${R}/etc/ce-os/auth-policy.json"
 LIGHTDM_DIR="${R}/etc/lightdm/lightdm.conf.d"
 LIGHTDM_CONF="${LIGHTDM_DIR}/99-ce-os-observatory.conf"
 XSESSIONS_DIR="${R}/usr/share/xsessions"
+WAYLAND_SESSIONS_DIR="${R}/usr/share/wayland-sessions"
 XORG_CONF_DIR="${R}/etc/X11/xorg.conf.d"
 XORG_FALLBACK="${XORG_CONF_DIR}/99-ce-os-gpu-fallback.conf"
 SUDOERS_FILE="${R}/etc/sudoers.d/90-ce-os-approval"
@@ -94,8 +95,15 @@ resolve_desktop_user() {
 }
 
 resolve_xsession() {
+  # 1. Prefer pure-Rust System76 COSMIC Wayland desktop whenever cosmic-session/cosmic-comp is installed!
+  if [ -f "${WAYLAND_SESSIONS_DIR}/cosmic.desktop" ]; then
+    if [ -x "${R}/usr/bin/cosmic-session" ] || [ -x "${R}/usr/bin/start-cosmic" ] || [ -x "${R}/usr/bin/cosmic-comp" ] || { [ -z "$R" ] && command -v cosmic-session >/dev/null 2>&1; }; then
+      printf '%s\n' "cosmic"
+      return 0
+    fi
+  fi
   local cand
-  for cand in xfce ce-os-observatory; do
+  for cand in ce-os-observatory xfce; do
     if [ -f "${XSESSIONS_DIR}/${cand}.desktop" ]; then
       printf '%s\n' "$cand"
       return 0
@@ -109,7 +117,7 @@ resolve_xsession() {
       return 0
     fi
   fi
-  printf '%s\n' "xfce"
+  printf '%s\n' "cosmic"
 }
 
 TARGET_USER="$(resolve_desktop_user || true)"
@@ -182,7 +190,20 @@ if [ -n "$TARGET_USER" ]; then
     fi
   elif [ -w "$GROUP_FILE" ]; then
     if ! grep -q '^autologin:' "$GROUP_FILE"; then
-      printf 'autologin:x:120:%s\n' "$TARGET_USER" >> "$GROUP_FILE"
+      # Compute next unused system GID (100..999) — never collide with existing GID 120 (e.g. ssl-cert)!
+      NEXT_GID="$(awk -F: '
+        { used[$3] = 1 }
+        END {
+          for (g = 120; g <= 999; g++) {
+            if (!used[g]) { print g; exit }
+          }
+          for (g = 100; g < 120; g++) {
+            if (!used[g]) { print g; exit }
+          }
+          print 999
+        }
+      ' "$GROUP_FILE")"
+      printf 'autologin:x:%s:%s\n' "$NEXT_GID" "$TARGET_USER" >> "$GROUP_FILE"
     elif ! awk -F: -v u="$TARGET_USER" '
       $1 == "autologin" {
         n = split($4, a, ",")
@@ -207,7 +228,12 @@ if [ -n "$TARGET_USER" ] && [ -f "$SUDOERS_FILE" ] && ! grep -Eq '"password_requ
     cp -f "$SUDOERS_FILE" "$TMP_SUDO"
     printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$TARGET_USER" >> "$TMP_SUDO"
     chmod 0440 "$TMP_SUDO"
-    mv -f "$TMP_SUDO" "$SUDOERS_FILE"
+    if ! command -v visudo >/dev/null 2>&1 || visudo -cf "$TMP_SUDO" >/dev/null 2>&1; then
+      mv -f "$TMP_SUDO" "$SUDOERS_FILE"
+    else
+      rm -f "$TMP_SUDO"
+      log "WARN: visudo validation rejected sudoers update for ${TARGET_USER}; keeping existing file"
+    fi
   fi
 fi
 
@@ -225,10 +251,20 @@ fi
 
 # 4. Safe GPU / DRM modeset fallback for old or broken laptop GPUs
 # Healthy GPUs with /dev/dri/card* keep 100% native Mesa/Vulkan hardware acceleration!
-# Only when nomodeset is passed OR no DRM card device exists do we drop a safe fbdev/modesetting fallback.
+# Wait for udev DRM probe settle (i915/amdgpu/nouveau can finish 1-3s after systemd-udevd)
+# before concluding HAS_DRM_CARD=0 so we NEVER mistakenly write Driver "fbdev" on healthy laptops!
 HAS_DRM_CARD=0
 if [ -d "$DRI_DIR" ] && compgen -G "${DRI_DIR}/card*" >/dev/null 2>&1; then
   HAS_DRM_CARD=1
+elif [ -z "$R" ] && [ "$DRI_DIR" = "/dev/dri" ]; then
+  command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=5 2>/dev/null || true
+  for _wait in 1 2 3 4 5 6 7 8; do
+    if [ -d "$DRI_DIR" ] && compgen -G "${DRI_DIR}/card*" >/dev/null 2>&1; then
+      HAS_DRM_CARD=1
+      break
+    fi
+    sleep 0.5
+  done
 fi
 FORCE_NOMODESET=0
 printf '%s\n' "$CMDLINE" | grep -Eq '(^|[[:space:]])(nomodeset|ce_safe_gpu=1)([[:space:]]|$)' && FORCE_NOMODESET=1

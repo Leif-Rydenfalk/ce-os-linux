@@ -605,7 +605,12 @@ impl LanReleaseCache {
 
         if manifest.wan_url.starts_with("https://") {
             let tmp = self.local_cache_dir.join(format!(".{expected}.wanhttps.part"));
-            fetch_https_artifact(&manifest.wan_url, &tmp)?;
+            let limit = if manifest.size_bytes > 0 {
+                manifest.size_bytes.saturating_add(4096).min(MAX_OTA_ARTIFACT_BYTES)
+            } else {
+                MAX_OTA_ARTIFACT_BYTES
+            };
+            fetch_https_artifact_bounded(&manifest.wan_url, &tmp, limit)?;
             verify_and_commit_cached(&tmp, &dest, &expected, manifest.size_bytes)
                 .context("WAN HTTPS artifact failed SHA-256 verification (tampered bundle rejected)")?;
             let (_, sz) = sha256_file(&dest)?;
@@ -717,21 +722,31 @@ pub fn fetch_http_artifact(host_port: &str, path: &str, dest: &Path) -> Result<(
     Ok(())
 }
 
-/// Bounded HTTPS (TLSv1.2+) artifact fetch via system `curl`, strictly verified by SHA-256 by caller.
-pub fn fetch_https_artifact(url: &str, dest: &Path) -> Result<()> {
+/// Hard upper ceiling on a single downloaded OTA artifact (1 GiB).
+pub const MAX_OTA_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Bounded HTTPS (TLSv1.2+) artifact fetch via system `curl`, strictly bounded by `max_bytes`
+/// (`--max-filesize` + `--proto-redir =https` + post-download size check) and verified by SHA-256.
+pub fn fetch_https_artifact_bounded(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
     if !url.starts_with("https://") {
         return Err(anyhow!("refusing non-HTTPS WAN URL: {url}"));
     }
+    let bounded = max_bytes.clamp(1, MAX_OTA_ARTIFACT_BYTES);
+    let max_arg = bounded.to_string();
     let status = std::process::Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
+            "=https",
+            "--proto-redir",
             "=https",
             "--tlsv1.2",
             "--connect-timeout",
             "8",
             "--max-time",
             "180",
+            "--max-filesize",
+            &max_arg,
             "-A",
             "ce-ota/0.1.0",
             "-o",
@@ -744,7 +759,19 @@ pub fn fetch_https_artifact(url: &str, dest: &Path) -> Result<()> {
         let _ = fs::remove_file(dest);
         return Err(anyhow!("HTTPS fetch of {url} failed with {status}"));
     }
+    let actual_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if actual_len > bounded {
+        let _ = fs::remove_file(dest);
+        return Err(anyhow!(
+            "HTTPS fetch of {url} exceeded max size ({actual_len} > {bounded} bytes)"
+        ));
+    }
     Ok(())
+}
+
+/// Bounded HTTPS (TLSv1.2+) artifact fetch via system `curl`, strictly verified by SHA-256 by caller.
+pub fn fetch_https_artifact(url: &str, dest: &Path) -> Result<()> {
+    fetch_https_artifact_bounded(url, dest, MAX_OTA_ARTIFACT_BYTES)
 }
 
 /// Built-in lightweight LAN `release-cache` HTTP peer mirror server (pure `std::net::TcpListener`).
@@ -1216,11 +1243,15 @@ impl OtaEngine {
                 self.save_state(&state)?;
                 self.write_grub_slot_env(&state)?;
 
-                for svc in &manifest.reload_services {
-                    reload_actions.push(format!("systemctl reload-or-restart {svc}"));
-                }
+                // Execute real tarball extraction & install when artifact is a verified .tar.gz/.tgz bundle
+                let installed_actions = self.install_verified_ota_payload(
+                    &slot_dir.join(&manifest.artifact_name),
+                    &manifest.artifact_name,
+                    &manifest.reload_services,
+                )?;
+                reload_actions.extend(installed_actions);
                 if reload_actions.is_empty() {
-                    reload_actions.push("systemctl reload-or-restart ce-os-shell ce-gpu-fabric".to_string());
+                    reload_actions.push("slot-switched:shell-fabric".to_string());
                 }
                 target_slot = Some(next_slot);
             }
@@ -1229,7 +1260,8 @@ impl OtaEngine {
                 let next_slot = state.active_slot.other();
                 let os_slot_dir = self.os_slots_dir().join(next_slot.as_str());
                 fs::create_dir_all(&os_slot_dir)?;
-                fs::copy(&fetch.cached_path, os_slot_dir.join(&manifest.artifact_name))?;
+                let staged_artifact = os_slot_dir.join(&manifest.artifact_name);
+                fs::copy(&fetch.cached_path, &staged_artifact)?;
                 fs::write(
                     os_slot_dir.join("release-manifest.json"),
                     serde_json::to_string_pretty(manifest)?,
@@ -1237,6 +1269,10 @@ impl OtaEngine {
                 fs::write(
                     os_slot_dir.join("verified.sha256"),
                     format!("{}  {}\n", fetch.sha256, manifest.artifact_name),
+                )?;
+                atomic_symlink(
+                    &self.os_slots_dir().join("current"),
+                    Path::new(next_slot.as_str()),
                 )?;
                 let pkg_list = FULL_OS_LAYER_TOOLCHAIN_PACKAGES
                     .iter()
@@ -1254,6 +1290,13 @@ impl OtaEngine {
                         manifest.version, pkg_list
                     ),
                 )?;
+
+                let installed_actions = self.install_verified_ota_payload(
+                    &staged_artifact,
+                    &manifest.artifact_name,
+                    &manifest.reload_services,
+                )?;
+                reload_actions.extend(installed_actions);
 
                 if state.state == SlotHealthState::Confirmed {
                     state.last_known_good = state.active_slot;
@@ -1295,6 +1338,144 @@ impl OtaEngine {
             state,
             reload_actions,
         })
+    }
+
+    /// Real payload execution for verified OTA artifacts:
+    /// - `.tar.gz`/`.tgz`: validates archive paths (blocks `..` & absolute paths), extracts into an atomic
+    ///   staging dir, runs `observatory-desktop/install-observatory-desktop-ota.sh` (or `install.sh`),
+    ///   and cleans up staging.
+    /// - `.squashfs`: mirrors into writable `<root>/boot/ce-os/live/<artifact_name>` when present.
+    /// - Live root (`/`): reloads systemd daemon & safe `ce-*` services in `reload_services`.
+    fn install_verified_ota_payload(
+        &self,
+        artifact_path: &Path,
+        artifact_name: &str,
+        reload_services: &[String],
+    ) -> Result<Vec<String>> {
+        let mut actions = Vec::new();
+        let is_live_root = self.root == Path::new("/");
+
+        if artifact_name.ends_with(".tar.gz") || artifact_name.ends_with(".tgz") {
+            let list_out = std::process::Command::new("tar")
+                .args(["-tzf"])
+                .arg(artifact_path)
+                .output()
+                .with_context(|| format!("failed to inspect tar archive {}", artifact_path.display()))?;
+            if !list_out.status.success() {
+                return Err(anyhow!(
+                    "verified artifact {} is not a valid gzip tarball",
+                    artifact_name
+                ));
+            }
+            for entry in String::from_utf8_lossy(&list_out.stdout).lines() {
+                let p = entry.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                if p.starts_with('/')
+                    || Path::new(p)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+                {
+                    return Err(anyhow!(
+                        "refusing unsafe tar archive entry '{p}' in {artifact_name}"
+                    ));
+                }
+            }
+
+            let staging = self.root.join(format!(
+                "var/lib/ce-os/ota/staging-{}-{}",
+                now_unix(),
+                std::process::id()
+            ));
+            fs::create_dir_all(&staging)?;
+            let extract_res = std::process::Command::new("tar")
+                .args(["-xzf"])
+                .arg(artifact_path)
+                .args(["-C"])
+                .arg(&staging)
+                .arg("--no-same-owner")
+                .status();
+
+            let run_result: Result<()> = (|| {
+                let st = extract_res.context("failed to execute tar extraction")?;
+                if !st.success() {
+                    return Err(anyhow!("tar extraction failed for {artifact_name}: {st}"));
+                }
+
+                let ota_script = staging.join("observatory-desktop/install-observatory-desktop-ota.sh");
+                let generic_script = staging.join("install.sh");
+                let chosen = if ota_script.is_file() {
+                    Some(("observatory-desktop-ota", ota_script))
+                } else if generic_script.is_file() {
+                    Some(("bundle-install", generic_script))
+                } else {
+                    None
+                };
+
+                if let Some((tag, script)) = chosen {
+                    let mut cmd = std::process::Command::new("bash");
+                    cmd.arg(&script);
+                    if !is_live_root {
+                        cmd.arg("--root").arg(&self.root);
+                    }
+                    let st = cmd
+                        .status()
+                        .with_context(|| format!("failed to execute {}", script.display()))?;
+                    if !st.success() {
+                        return Err(anyhow!(
+                            "OTA installer script {} failed with {st}",
+                            script.display()
+                        ));
+                    }
+                    actions.push(format!("extracted-and-installed:{tag}"));
+                } else {
+                    actions.push(format!("extracted-verified-tarball:{artifact_name}"));
+                }
+                Ok(())
+            })();
+
+            let _ = fs::remove_dir_all(&staging);
+            run_result?;
+        } else if artifact_name.ends_with(".squashfs") {
+            let live_dir = self.root.join("boot/ce-os/live");
+            if live_dir.is_dir() {
+                let tmp = live_dir.join(format!(".{artifact_name}.tmp.{}", std::process::id()));
+                let dst = live_dir.join(artifact_name);
+                fs::copy(artifact_path, &tmp)?;
+                fs::rename(&tmp, &dst)?;
+                actions.push(format!("staged-live-squashfs:{}", dst.display()));
+            }
+        }
+
+        if is_live_root {
+            let _ = std::process::Command::new("systemctl")
+                .arg("daemon-reload")
+                .status();
+            for svc in reload_services {
+                let valid = !svc.is_empty()
+                    && svc.starts_with("ce-")
+                    && svc
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'));
+                if valid {
+                    let st = std::process::Command::new("systemctl")
+                        .args(["reload-or-restart", svc])
+                        .status();
+                    match st {
+                        Ok(s) if s.success() => actions.push(format!("reloaded:{svc}")),
+                        Ok(s) => actions.push(format!("reload-nonzero:{svc}:{s}")),
+                        Err(_) => actions.push(format!("reload-skipped-no-systemd:{svc}")),
+                    }
+                }
+            }
+        } else {
+            for svc in reload_services {
+                actions.push(format!("queued-reload:{svc}"));
+            }
+        }
+
+        Ok(actions)
     }
 
     /// Perform immediate atomic rollback to `last_known_good` (updates symlink + GRUB env + state).
@@ -1632,7 +1813,81 @@ pub fn compute_watchdog_elapsed(
     now_ts.saturating_sub(state.switched_at_unix)
 }
 
-/// Helper to load a hex Ed25519 signing key file (compatible with `sovereign.key`).
+fn decode_pem_base64(input: &str) -> Result<Vec<u8>> {
+    let mut vals = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => 64,
+            _ => return Err(anyhow!("invalid base64 character in PEM key")),
+        };
+        vals.push(v);
+    }
+    if vals.is_empty() || vals.len() % 4 != 0 {
+        return Err(anyhow!("invalid base64 length in PEM key"));
+    }
+    let mut out = Vec::with_capacity((vals.len() / 4) * 3);
+    for chunk in vals.chunks_exact(4) {
+        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        if a == 64 || b == 64 {
+            return Err(anyhow!("invalid base64 padding in PEM key"));
+        }
+        out.push((a << 2) | (b >> 4));
+        if c != 64 {
+            out.push((b << 4) | (c >> 2));
+            if d != 64 {
+                out.push((c << 6) | d);
+            }
+        } else if d != 64 {
+            return Err(anyhow!("malformed base64 padding in PEM key"));
+        }
+    }
+    Ok(out)
+}
+
+/// Strictly parse an RFC 8410 Ed25519 PKCS#8 DER private key (v1 48-byte or v2 83/85-byte).
+/// Rejects RSA, ECDSA, and any non-Ed25519 OID (`1.3.101.112` = `06 03 2b 65 70`) without shelling out.
+fn parse_ed25519_pkcs8_der(der: &[u8]) -> Result<[u8; 32]> {
+    // RFC 8410 PKCS#8 v1 (48 bytes):
+    // 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 <32-byte-seed>
+    const V1_PREFIX: [u8; 16] = [
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    // RFC 8410 PKCS#8 v2 (with public key attribute, 83 or 85 bytes):
+    // 30 (51|53) 02 01 01 30 05 06 03 2b 65 70 04 22 04 20 <32-byte-seed> ...
+    const V2_OID_AND_SEED_HDR: [u8; 14] = [
+        0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ];
+
+    if der.len() == 48 && der.starts_with(&V1_PREFIX) {
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&der[16..48]);
+        return Ok(seed);
+    }
+    if (der.len() == 83 || der.len() == 85)
+        && der[0] == 0x30
+        && (der[1] as usize) + 2 == der.len()
+        && der[2..16] == V2_OID_AND_SEED_HDR
+    {
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&der[16..48]);
+        return Ok(seed);
+    }
+    Err(anyhow!(
+        "not a valid RFC 8410 Ed25519 PKCS#8 private key (len={}, expected Ed25519 OID 1.3.101.112)",
+        der.len()
+    ))
+}
+
+/// Helper to load a hex or strict RFC 8410 PKCS#8 PEM Ed25519 signing key file (compatible with `sovereign.key`).
 pub fn load_signing_key_file(path: &Path) -> Result<SigningKey> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read Ed25519 key {}", path.display()))?;
@@ -1642,22 +1897,19 @@ pub fn load_signing_key_file(path: &Path) -> Result<SigningKey> {
             return Ok(SigningKey::from_bytes(&arr));
         }
     }
-    if trimmed.contains("BEGIN PRIVATE KEY") {
-        // Extract raw 32-byte Ed25519 seed from PKCS#8 PEM generated by openssl genpkey
-        let out = std::process::Command::new("openssl")
-            .args(["pkey", "-in"])
-            .arg(path)
-            .args(["-outform", "DER"])
-            .output()
-            .context("failed to run openssl pkey to decode PKCS#8 Ed25519 key")?;
-        if out.status.success() && out.stdout.len() >= 32 {
-            let seed = &out.stdout[out.stdout.len() - 32..];
-            let arr: [u8; 32] = seed.try_into().map_err(|_| anyhow!("invalid DER seed"))?;
-            return Ok(SigningKey::from_bytes(&arr));
-        }
+    if trimmed.contains("-----BEGIN PRIVATE KEY-----") && trimmed.contains("-----END PRIVATE KEY-----") {
+        let body: String = trimmed
+            .lines()
+            .filter(|l| !l.trim().starts_with("-----"))
+            .collect();
+        let der = decode_pem_base64(&body)
+            .with_context(|| format!("invalid PEM base64 in {}", path.display()))?;
+        let seed = parse_ed25519_pkcs8_der(&der)
+            .with_context(|| format!("rejected non-Ed25519 PEM key in {}", path.display()))?;
+        return Ok(SigningKey::from_bytes(&seed));
     }
     Err(anyhow!(
-        "expected 32-byte hex or PKCS#8 PEM Ed25519 signing key in {}",
+        "expected 32-byte hex or RFC 8410 Ed25519 PKCS#8 PEM signing key in {}",
         path.display()
     ))
 }
@@ -1665,6 +1917,8 @@ pub fn load_signing_key_file(path: &Path) -> Result<SigningKey> {
 /// Idempotently ensure `<identity_dir>` contains a valid sovereign Ed25519 keypair + `node-id`
 /// + `root-install.cap.json` (`ce.ota.apply`/`ce.ota.rollback`) so newly onboarded laptops can
 /// run unattended signed OTA pulls without bypassing Ed25519 release-signer verification.
+/// If `sovereign.key` is corrupt, quarantines it and atomically persists a fresh keypair (`0600`)
+/// before minting `sovereign.pub` and `root-install.cap.json`.
 pub fn bootstrap_device_ota_cap(identity_dir: &Path) -> Result<crate::cap::SovereignPublicIdentity> {
     fs::create_dir_all(identity_dir)?;
     let key_path = identity_dir.join("sovereign.key");
@@ -1672,12 +1926,19 @@ pub fn bootstrap_device_ota_cap(identity_dir: &Path) -> Result<crate::cap::Sover
     let id_path = identity_dir.join("node-id");
     let cap_path = identity_dir.join("root-install.cap.json");
 
+    let mut rotated_key = false;
     let mut id = if key_path.is_file() {
         match load_signing_key_file(&key_path) {
             Ok(sk) => SovereignIdentity::from_signing_key(sk),
-            Err(_) => SovereignIdentity::generate(),
+            Err(_) => {
+                let quarantine = identity_dir.join(format!("sovereign.key.corrupt.{}", now_unix()));
+                let _ = fs::rename(&key_path, &quarantine);
+                rotated_key = true;
+                SovereignIdentity::generate()
+            }
         }
     } else {
+        rotated_key = true;
         SovereignIdentity::generate()
     };
 
@@ -1689,7 +1950,7 @@ pub fn bootstrap_device_ota_cap(identity_dir: &Path) -> Result<crate::cap::Sover
         }
     }
 
-    if !key_path.is_file() || !pub_path.is_file() || !id_path.is_file() {
+    if rotated_key || !key_path.is_file() || !pub_path.is_file() || !id_path.is_file() {
         id.write_to_dir(identity_dir)
             .map_err(|e| anyhow!("failed to persist sovereign identity: {e}"))?;
     } else {
@@ -1796,16 +2057,16 @@ pub fn bootstrap_ota_in_rootfs(target_root: &Path) -> Result<()> {
         fs::write(
             &channels_conf,
             "# ce-os Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN OTA config\n\
+             # Cache peers are discovered emergently via ce://ota/cache (cell.registry / ce-scale) — zero hardcoded ports.\n\
              MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json\n\
-             CE_OTA_SEED_COUNT=10\n\
-             CE_OTA_LAN_PORT=7840\n",
+             CE_OTA_SEED_COUNT=10\n",
         )?;
     }
     let seed_conf = ota_etc_dir.join("seed-laptops.conf");
     if !seed_conf.exists() {
         fs::write(
             &seed_conf,
-            "# Optional explicit list of up to 10 designated OTA seed laptops (host or host:7840)\n",
+            "# Optional explicit list of up to 10 designated OTA seed laptops (emergent ce://ota/cache endpoints or host:port)\n",
         )?;
     }
 
@@ -2291,5 +2552,177 @@ mod tests {
         assert_eq!(pub_id.node_id, pub_id2.node_id);
 
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn corrupt_sovereign_key_is_quarantined_and_persisted_idempotently() {
+        let work = std::env::temp_dir().join(format!("ce-ota-corrupt-key-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("sovereign.key"), "NOT-A-VALID-KEY\n").unwrap();
+
+        let id1 = bootstrap_device_ota_cap(&work).expect("first bootstrap must heal corrupt key");
+        let id2 = bootstrap_device_ota_cap(&work).expect("second bootstrap must reuse persisted key");
+        assert_eq!(id1.public_key_hex, id2.public_key_hex, "key must NOT rotate across calls");
+        let loaded = load_signing_key_file(&work.join("sovereign.key"))
+            .expect("sovereign.key must now be a valid persisted Ed25519 key");
+        assert_eq!(hex::encode(loaded.verifying_key().as_bytes()), id1.public_key_hex);
+        let has_quarantine = fs::read_dir(&work)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("sovereign.key.corrupt."));
+        assert!(has_quarantine, "corrupt key must be quarantined");
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn load_signing_key_file_rejects_rsa_and_accepts_rfc8410_ed25519_pem() {
+        fn b64_encode(bytes: &[u8]) -> String {
+            const TAB: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b0 = chunk[0] as u32;
+                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TAB[((n >> 18) & 63) as usize] as char);
+                out.push(TAB[((n >> 12) & 63) as usize] as char);
+                out.push(if chunk.len() > 1 { TAB[((n >> 6) & 63) as usize] as char } else { '=' });
+                out.push(if chunk.len() > 2 { TAB[(n & 63) as usize] as char } else { '=' });
+            }
+            out
+        }
+
+        let work = std::env::temp_dir().join(format!("ce-ota-pem-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+
+        // 1. Valid RFC 8410 Ed25519 PKCS#8 v1 PEM
+        let seed: [u8; 32] = [0x42; 32];
+        let mut der_v1 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der_v1.extend_from_slice(&seed);
+        let v1_path = work.join("ed25519-v1.pem");
+        fs::write(
+            &v1_path,
+            format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", b64_encode(&der_v1)),
+        )
+        .unwrap();
+        let sk1 = load_signing_key_file(&v1_path).expect("valid Ed25519 PKCS#8 v1 PEM must load");
+        assert_eq!(sk1.to_bytes(), seed);
+
+        // 2. Valid RFC 8410 Ed25519 PKCS#8 v2 PEM (must extract seed [16..48], NOT trailing pubkey!)
+        let mut der_v2 = vec![
+            0x30, 0x51, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der_v2.extend_from_slice(&seed);
+        der_v2.extend_from_slice(&[0x81, 0x21, 0x00]); // trailing pubkey wrapper
+        der_v2.extend_from_slice(&[0x99; 32]); // distinct pubkey bytes
+        let v2_path = work.join("ed25519-v2.pem");
+        fs::write(
+            &v2_path,
+            format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", b64_encode(&der_v2)),
+        )
+        .unwrap();
+        let sk2 = load_signing_key_file(&v2_path).expect("valid Ed25519 PKCS#8 v2 PEM must load");
+        assert_eq!(sk2.to_bytes(), seed, "must extract seed, never trailing public key");
+
+        // 3. Non-Ed25519 (RSA OID 1.2.840.113549.1.1.1) PKCS#8 PEM MUST BE REJECTED
+        let mut fake_rsa = vec![
+            0x30, 0x40, 0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
+            0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+        ];
+        fake_rsa.extend_from_slice(&[0xaa; 46]);
+        let rsa_path = work.join("rsa.pem");
+        fs::write(
+            &rsa_path,
+            format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", b64_encode(&fake_rsa)),
+        )
+        .unwrap();
+        assert!(load_signing_key_file(&rsa_path).is_err(), "RSA PEM key must be strictly rejected");
+
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn apply_release_executes_real_tarball_installer_into_target_root() {
+        let work = std::env::temp_dir().join(format!("ce-ota-real-extract-{}", now_unix()));
+        let _ = fs::remove_dir_all(&work);
+        let root = work.join("target-root");
+        let wan = work.join("wan");
+        let payload_src = work.join("payload-src");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&wan).unwrap();
+        fs::create_dir_all(payload_src.join("observatory-desktop")).unwrap();
+
+        fs::write(
+            payload_src.join("observatory-desktop/install-observatory-desktop-ota.sh"),
+            "#!/usr/bin/env bash\nset -euo pipefail\nR=''\n[ \"${1:-}\" = '--root' ] && R=\"$2\"\nmkdir -p \"${R}/etc/ce-os\"\necho 'INSTALLED_BY_REAL_OTA' > \"${R}/etc/ce-os/real-ota-proof.txt\"\n",
+        )
+        .unwrap();
+
+        let tar_path = wan.join("ce-os-observatory-desktop.tar.gz");
+        let st = std::process::Command::new("tar")
+            .args(["-C"])
+            .arg(&payload_src)
+            .args(["-czf"])
+            .arg(&tar_path)
+            .arg("observatory-desktop")
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let release_id = SovereignIdentity::generate();
+        let device_id = SovereignIdentity::generate();
+        let cap = device_id.mint_install_capability(3600);
+        let manifest = OtaReleaseManifest::sign_for_artifact(
+            &release_id.signing_key,
+            OtaTier::ShellFabric,
+            "ce-os-observatory-desktop",
+            "2026.12.17-r15",
+            &tar_path,
+            "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz",
+            vec!["ce-ota-cache.service".into()],
+        )
+        .unwrap();
+
+        let mut cache = LanReleaseCache::new(root.join("var/cache/ce-os/release-cache"));
+        cache.wan_staging_dir = Some(wan.clone());
+        let engine = OtaEngine::new(root.clone(), cache);
+
+        let report = engine
+            .apply_release(
+                &manifest,
+                &[release_id.public_key_hex.clone()],
+                &cap,
+                &[device_id.public_key_hex.clone()],
+                &device_id.node_id,
+            )
+            .expect("real tarball OTA apply must succeed");
+
+        assert!(
+            report
+                .reload_actions
+                .iter()
+                .any(|a| a == "extracted-and-installed:observatory-desktop-ota"),
+            "must report real extraction & install action, got {:?}",
+            report.reload_actions
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("etc/ce-os/real-ota-proof.txt"))
+                .unwrap()
+                .trim(),
+            "INSTALLED_BY_REAL_OTA"
+        );
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn fetch_https_artifact_bounded_rejects_non_https() {
+        let dest = std::env::temp_dir().join("ce-ota-nonhttps.tmp");
+        assert!(fetch_https_artifact_bounded("http://example.com/a.bin", &dest, 1024).is_err());
     }
 }

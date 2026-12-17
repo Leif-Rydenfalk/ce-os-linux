@@ -7,7 +7,7 @@
 //! - `ce-ota apply --manifest <m.json> --cap <cap.json> --signer-pk <hex> --cap-root-pk <hex> --node-id <id> [--target-root /] [--lan-peer host:port]... [--wan-root <dir>]`
 //! - `ce-ota watchdog [--target-root /] [--force-now-unix <ts>] [--simulate-healthy | --simulate-unhealthy]`
 //! - `ce-ota rollback --cap <cap.json> --cap-root-pk <hex> --node-id <id> [--target-root /] [--reason <msg>]`
-//! - `ce-ota serve-cache --bind 0.0.0.0:7840 --cache-dir /var/cache/ce-os/release-cache`
+//! - `ce-ota serve-cache --bind 0.0.0.0:0 --cache-dir /var/cache/ce-os/release-cache`
 
 use anyhow::{anyhow, Context, Result};
 use ce_installer::cap::{now_unix, CapabilityToken};
@@ -37,7 +37,7 @@ fn print_usage() {
                         [--lan-peer host:port]... [--wan-root <dir>] [--allow-rollback]\n\
            ce-ota watchdog [--target-root /] [--force-now-unix <ts>] [--simulate-healthy | --simulate-unhealthy]\n\
            ce-ota rollback --cap <cap.json> --cap-root-pk <hex> --node-id <id> [--target-root /] [--reason <msg>]\n\
-           ce-ota serve-cache --bind <0.0.0.0:7840> --cache-dir <dir>\n\
+           ce-ota serve-cache --bind <0.0.0.0:0> --cache-dir <dir> [--registry-dir <dir>]\n\
            ce-ota bootstrap-cap [--identity-dir /etc/ce-os/identity]\n"
     );
 }
@@ -307,14 +307,21 @@ fn main() -> Result<()> {
         }
 
         "serve-cache" => {
-            let mut bind = "0.0.0.0:7840".to_string();
+            let mut bind = std::env::var("CE_OTA_CACHE_BIND").unwrap_or_else(|_| "0.0.0.0:0".to_string());
             let mut cache_dir = PathBuf::from("/var/cache/ce-os/release-cache");
+            let mut registry_dir = PathBuf::from(
+                std::env::var("CE_CELL_REGISTRY_DIR")
+                    .unwrap_or_else(|_| "/run/ce-os/cell-registry".to_string()),
+            );
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--bind" => bind = next_arg(&args, &mut i, "--bind")?,
                     "--cache-dir" => {
                         cache_dir = PathBuf::from(next_arg(&args, &mut i, "--cache-dir")?)
+                    }
+                    "--registry-dir" => {
+                        registry_dir = PathBuf::from(next_arg(&args, &mut i, "--registry-dir")?)
                     }
                     other => return Err(anyhow!("unknown flag for serve-cache: {other}")),
                 }
@@ -323,8 +330,31 @@ fn main() -> Result<()> {
             fs::create_dir_all(&cache_dir)?;
             let listener = TcpListener::bind(&bind)
                 .with_context(|| format!("failed to bind release-cache mirror on {bind}"))?;
+            let actual_addr = listener.local_addr()?;
+            let actual_port = actual_addr.port();
+
+            // Announce emergent ce://ota/cache capability into local cell.registry (zero hardcoded ports)
+            let _ = fs::create_dir_all(&registry_dir);
+            let ann = serde_json::json!({
+                "schema": "ce-cell-registry/v1",
+                "capability": "ota.cache",
+                "cell_uri": "ce://ota/cache",
+                "endpoint": format!("http://127.0.0.1:{actual_port}"),
+                "port": actual_port,
+                "pid": std::process::id(),
+                "announced_unix": now_unix(),
+                "cache_dir": cache_dir.display().to_string(),
+            });
+            let _ = fs::write(
+                registry_dir.join("ota.cache.cell.json"),
+                serde_json::to_string_pretty(&ann).unwrap_or_default(),
+            );
+
             println!(
-                "[neon][ce-ota] Serving LAN release-cache mirror on http://{bind}/release-cache/ ({})",
+                "[neon][ce-ota] Serving LAN release-cache mirror on http://{}/release-cache/ (port={}, registry={}, cache={})",
+                actual_addr,
+                actual_port,
+                registry_dir.display(),
                 cache_dir.display()
             );
             let stop = Arc::new(AtomicBool::new(false));

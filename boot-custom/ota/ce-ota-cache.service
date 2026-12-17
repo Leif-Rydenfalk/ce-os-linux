@@ -1,8 +1,9 @@
-# [neon] author: neon — ce-ota LAN-First release-cache Peer Mirror
-# Serves verified SHA-256 OTA bundles to LAN peers so 50 laptops on slow Nairobi Wi-Fi
+# [neon] author: neon — ce-ota LAN-First release-cache Peer Mirror (Emergent ce://ota/cache)
+# Serves verified SHA-256 OTA bundles to LAN peers on an OS-assigned ephemeral port announced via
+# /run/ce-os/cell-registry/ota.cache.cell.json (zero hardcoded ports) so 50 laptops on slow Nairobi Wi-Fi
 # only download each release ONCE over WAN.
 [Unit]
-Description=ce-os LAN release-cache Peer Mirror (:7840) [neon]
+Description=ce-os LAN release-cache Peer Mirror (ce://ota/cache) [neon]
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -10,7 +11,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ce-ota serve-cache --bind 0.0.0.0:7840 --cache-dir /var/cache/ce-os/release-cache
+ExecStart=/usr/local/bin/ce-ota serve-cache --bind 0.0.0.0:0 --cache-dir /var/cache/ce-os/release-cache --registry-dir /run/ce-os/cell-registry
 Restart=always
 RestartSec=3
 MemoryHigh=96M

@@ -168,8 +168,10 @@ if [ -d "${SCRIPT_DIR}/cosmic-desktop" ]; then
   chmod +x "${STAGE}/usr/local/share/ce-os/cosmic-desktop/"*.sh 2>/dev/null || true
 fi
 if [ -d "${SCRIPT_DIR}/opencode" ]; then
-  mkdir -p "${STAGE}/etc/ce-os/opencode"
+  mkdir -p "${STAGE}/etc/ce-os/opencode" "${STAGE}/etc/skel/.config/opencode"
   cp -a "${SCRIPT_DIR}/opencode/." "${STAGE}/etc/ce-os/opencode/"
+  [ -f "${SCRIPT_DIR}/opencode/opencode-ce-os.json" ] && install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/ce-os/opencode/opencode.json"
+  [ -f "${SCRIPT_DIR}/opencode/opencode-ce-os.json" ] && install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/skel/.config/opencode/opencode.json"
   [ -f "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" ] && install -m 0755 "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" "${STAGE}/usr/local/bin/ce-kindly-tmux"
 fi
 if [ -f "${SCRIPT_DIR}/zero-touch/ce-bt-proxy.sh" ]; then
@@ -180,18 +182,18 @@ mkdir -p "${STAGE}/etc/opt/chrome/policies/managed" "${STAGE}/etc/chromium/polic
 cat > "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
 {
   "ProxyMode": "pac_script",
-  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host){if(isPlainHostName(host)||shExpMatch(host,'127.*')||shExpMatch(host,'192.168.*')||shExpMatch(host,'10.*'))return 'DIRECT';return 'DIRECT; PROXY 127.0.0.1:8118';}"
+  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function%20FindProxyForURL(url%2Chost)%7Bif(isPlainHostName(host)%7C%7CshExpMatch(host%2C'127.*')%7C%7CshExpMatch(host%2C'192.168.*')%7C%7CshExpMatch(host%2C'10.*'))return%20'DIRECT'%3Breturn%20'DIRECT%3B%20PROXY%20127.0.0.1%3A8118'%3B%7D"
 }
 EOF
 cp -f "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
 
-# 2d. Install optional prebuilt native binaries (ce-resolve, ce-agent, ce-grid-daemon, ce-ops, ce-chat, ce-market-app, ce-mail-server, ce-jobs, ce-jobs-app, ce-fulfill, ce-bt-tether, ce-bt-mesh, ce-openrouter-bridge, ce-iced-apps)
-for opt_bin in ce-resolve ce-agent ce-grid-daemon ce-ops ce-chat ce-market-app ce-mail-server ce-jobs ce-jobs-app ce-fulfill ce-bt-tether ce-bt-mesh ce-openrouter-bridge ce-iced-apps; do
+# 2d. Install optional prebuilt native binaries
+for opt_bin in ce-resolve ce-agent ce-ops ce-chat ce-market-app ce-corner-island ce-mail-server ce-jobs ce-jobs-app ce-fulfill ce-bt-tether ce-bt-mesh ce-openrouter-bridge; do
   if [ -x "${BIN_DIR}/${opt_bin}" ]; then
     install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
   fi
 done
-# Install systemd units for Laptop Email Server, Physical Jobs, Super-App Fulfillment, Bluetooth Tether & Self-Reproduce Reconciler
+# Install systemd units for optional cells (guarded with ConditionPathExists to prevent 203/EXEC crash-loops!)
 for cell_unit in \
   "${SCRIPT_DIR}/mail-server/ce-mail-server.service" \
   "${SCRIPT_DIR}/jobs-local/ce-jobs.service" \
@@ -201,6 +203,10 @@ for cell_unit in \
   if [ -f "$cell_unit" ]; then
     unit_name="$(basename "$cell_unit")"
     install -m 0644 "$cell_unit" "${STAGE}/etc/systemd/system/${unit_name}"
+    exec_bin="$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$cell_unit" | head -n1)"
+    if [ -n "$exec_bin" ] && ! grep -q '^ConditionPathExists=' "${STAGE}/etc/systemd/system/${unit_name}"; then
+      sed -i "/^\[Unit\]/a ConditionPathExists=${exec_bin}" "${STAGE}/etc/systemd/system/${unit_name}"
+    fi
     ln -sfn "/etc/systemd/system/${unit_name}" "${STAGE}/etc/systemd/system/multi-user.target.wants/${unit_name}"
   fi
 done
@@ -355,86 +361,17 @@ chmod +x "${SCRIPT_DIR}/observatory-desktop/install-observatory-desktop-ota.sh" 
 chmod +x "${SCRIPT_DIR}/cosmic-desktop/"*.sh
 "${SCRIPT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" --root "$STAGE"
 
-# 4d. Install unrestricted opencode + OpenRouter bridge + ce-scale Bluetooth mesh + Kindly tmux harness
-mkdir -p \
-  "${STAGE}/etc/ce-os/opencode" \
-  "${STAGE}/etc/skel/.config/opencode" \
-  "${STAGE}/usr/local/share/ce-os/tests" \
-  "${STAGE}/opt/ce-os/cells" \
-  "${STAGE}/etc/opt/chrome/policies/managed" \
-  "${STAGE}/etc/chromium/policies/managed" \
-  "${STAGE}/etc/profile.d"
-install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/ce-os/opencode/opencode.json"
-install -m 0644 "${SCRIPT_DIR}/opencode/opencode-ce-os.json" "${STAGE}/etc/skel/.config/opencode/opencode.json"
-install -m 0755 "${SCRIPT_DIR}/opencode/ce-kindly-tmux.sh" "${STAGE}/usr/local/bin/ce-kindly-tmux"
+# 4d. Install ce-bt-open, Corner Island cell manifest, Qwen4 WIN/LOSE test runner, and ConditionPathExists-guarded units for bridge & bt-mesh
+mkdir -p "${STAGE}/usr/local/share/ce-os/tests" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell"
+[ -f "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" ] && install -m 0644 "${SCRIPT_DIR}/ce-corner-island/.cell/dna.json" "${STAGE}/opt/ce-os/cells/ui.corner.island/.cell/dna.json"
+[ -f "${SCRIPT_DIR}/ce-corner-island/ce-corner-island.desktop" ] && install -m 0644 "${SCRIPT_DIR}/ce-corner-island/ce-corner-island.desktop" "${STAGE}/etc/xdg/autostart/ce-corner-island.desktop"
 install -m 0755 "${SCRIPT_DIR}/bt-mesh/mac-ce-bt-open.py" "${STAGE}/usr/local/bin/ce-bt-open"
 install -m 0755 "${SCRIPT_DIR}/tests/ce-qwen4-bt-winlose.py" "${STAGE}/usr/local/share/ce-os/tests/ce-qwen4-bt-winlose.py"
-
-# 4e. Stage ALL fleet self-reproducing cells from ~/dev/ce-os-linux/cells/* AND boot-custom/cells/*
-#     (500,000+ device scale: device.self-reproduce, device.setup.universal, device.limits.guard,
-#      device.crash.telemetry, net.bt.tether, net.bt.mesh, ai.llm.openrouter-bridge + laptop .cell/s)
-for cell_dir in \
-  "${REPO_ROOT}/cells/device.self-reproduce" \
-  "${REPO_ROOT}/cells/device.setup.universal" \
-  "${REPO_ROOT}/cells/device.limits.guard" \
-  "${REPO_ROOT}/cells/device.crash.telemetry" \
-  "${REPO_ROOT}/cells/net.bt.tether" \
-  "${REPO_ROOT}/cells/net.bt.mesh" \
-  "${REPO_ROOT}/cells/ai.llm.openrouter-bridge" \
-  "${SCRIPT_DIR}/cells/"*; do
-  if [ -d "$cell_dir" ]; then
-    cname="$(basename "$cell_dir")"
-    mkdir -p "${STAGE}/opt/ce-os/cells/${cname}"
-    cp -a "${cell_dir}/." "${STAGE}/opt/ce-os/cells/${cname}/"
-  fi
-done
-
-# 4f. Chrome, Chromium, ce-browser, curl, cargo, opencode Bluetooth internet PAC proxy fallback
-#     (`DIRECT; PROXY 127.0.0.1:8118` — zero-touch Bluetooth internet on every onboarded device!)
-cat > "${STAGE}/etc/ce-os/proxy.pac" <<'EOF'
-function FindProxyForURL(url, host) {
-  if (isPlainHostName(host) || shExpMatch(host, "127.*") || shExpMatch(host, "192.168.*") || shExpMatch(host, "10.*")) {
-    return "DIRECT";
-  }
-  return "DIRECT; PROXY 127.0.0.1:8118";
-}
-EOF
-chmod 0644 "${STAGE}/etc/ce-os/proxy.pac"
-
-cat > "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'
-{
-  "ProxyMode": "pac_script",
-  "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host){if(isPlainHostName(host)||shExpMatch(host,'127.*')||shExpMatch(host,'192.168.*')||shExpMatch(host,'10.*'))return 'DIRECT';return 'DIRECT; PROXY 127.0.0.1:8118';}"
-}
-EOF
-cp -f "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" \
-      "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
-chmod 0644 "${STAGE}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" \
-           "${STAGE}/etc/chromium/policies/managed/ce-bt-tether-proxy.json"
-
-cat > "${STAGE}/etc/profile.d/ce-bt-proxy.sh" <<'EOF'
-# [neon] Auto-route curl, cargo, opencode, apt & apps via Bluetooth tether (127.0.0.1:8118) when direct WAN is absent
-if ! ip route get 1.1.1.1 >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q ':8118 '; then
-  export HTTP_PROXY="http://127.0.0.1:8118"
-  export HTTPS_PROXY="http://127.0.0.1:8118"
-  export http_proxy="http://127.0.0.1:8118"
-  export https_proxy="http://127.0.0.1:8118"
-  export NO_PROXY="127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8"
-fi
-EOF
-chmod 0644 "${STAGE}/etc/profile.d/ce-bt-proxy.sh"
-
-for opt_bin in \
-  ce-bt-mesh ce-bt-tether ce-openrouter-bridge ce-resolve ce-agent \
-  ce-ops ce-chat ce-market-app ce-jobs-app ce-jobs-local ce-mail-server ce-superapp-fulfill; do
-  if [ -x "${BIN_DIR}/${opt_bin}" ]; then
-    install -m 0755 "${BIN_DIR}/${opt_bin}" "${STAGE}/usr/local/bin/${opt_bin}"
-  fi
-done
 
 cat > "${STAGE}/etc/systemd/system/ce-openrouter-bridge.service" <<'EOF'
 [Unit]
 Description=ce-os Local Qwen4-35B + OpenRouter Bridge (ce://llm/openrouter-bridge)
+ConditionPathExists=/usr/local/bin/ce-openrouter-bridge
 After=network-online.target
 
 [Service]
@@ -450,6 +387,7 @@ EOF
 cat > "${STAGE}/etc/systemd/system/ce-bt-mesh.service" <<'EOF'
 [Unit]
 Description=ce-os ce-scale Bluetooth Mesh Transport & ce:// Site Host (ce://bt/mesh)
+ConditionPathExists=/usr/local/bin/ce-bt-mesh
 After=bluetooth.target network-online.target
 
 [Service]
@@ -462,39 +400,8 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-cat > "${STAGE}/etc/systemd/system/ce-self-reproduce.service" <<'EOF'
-[Unit]
-Description=ce-os Fleet Self-Reproduction & Reconciliation (device.self-reproduce@1)
-After=local-fs.target network-online.target bluetooth.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/opt/ce-os/cells/device.self-reproduce/run
-TimeoutStartSec=120
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-cat > "${STAGE}/etc/systemd/system/ce-self-reproduce.timer" <<'EOF'
-[Unit]
-Description=Run ce-os device.self-reproduce@1 at boot and every 10 minutes (500k-device scale)
-
-[Timer]
-OnBootSec=30s
-OnUnitActiveSec=10min
-RandomizedDelaySec=20s
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-
 ln -sfn /etc/systemd/system/ce-openrouter-bridge.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-openrouter-bridge.service"
 ln -sfn /etc/systemd/system/ce-bt-mesh.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bt-mesh.service"
-ln -sfn /etc/systemd/system/ce-self-reproduce.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-self-reproduce.service"
-ln -sfn /etc/systemd/system/ce-self-reproduce.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-self-reproduce.timer"
 
 # Default passwordless auth policy (Leif directive: zero password prompts on install/daily use; 1-Click Approval Button default)
 mkdir -p "${STAGE}/etc/ce-os"
@@ -766,17 +673,16 @@ ln -sfn a "${STAGE}/opt/ce-os/os-slots/current"
 cat > "${STAGE}/etc/ce-os/ota/channels.conf" <<'EOF'
 # [neon] author: neon — ce-ota Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN Cache
 # Tier 1: Up to 10 Designated Seed Laptops (shuffled, zero single-point-of-failure)
-# Tier 2: Opportunistic LAN Peer Caches (:7840, shuffled)
+# Tier 2: Opportunistic LAN Peer Caches (emergent ce://ota/cache discovery via cell.registry — zero hardcoded ports)
 # Tier 3: Hybrid Cloud WAN HTTPS (ce-net.com/ota)
 MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json
 CE_OTA_SEED_COUNT=10
-CE_OTA_LAN_PORT=7840
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/ota/channels.conf"
 
 cat > "${STAGE}/etc/ce-os/ota/seed-laptops.conf" <<'EOF'
-# [neon] author: neon — Optional explicit list of up to 10 designated OTA seed laptops (host or host:7840, one per line).
-# When empty (default), ce-ota-sync dynamically elects 10 designated seed laptops across online fleet peers
+# [neon] author: neon — Optional explicit list of up to 10 designated OTA seed laptops (emergent ce://ota/cache endpoints or host:port, one per line).
+# When empty (default), ce-ota-sync dynamically elects 10 designated seed laptops across online LAN fleet peers
 # via deterministic rendezvous hashing (never single-point laptop 1) + opportunistic LAN cache + Hybrid Cloud ce-net.com/ota.
 EOF
 chmod 0644 "${STAGE}/etc/ce-os/ota/seed-laptops.conf"
@@ -1100,6 +1006,31 @@ if [ -L "${STAGE}/etc/systemd/system/lightdm.service" ] || [ -L "${STAGE}/etc/sy
   exit 1
 fi
 
+# Enforce strict lowercase `ce-net` brand across all staged text assets (skins, tokens, scripts, desktop files)
+python3 - "$STAGE" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+text_exts = (".toml", ".json", ".css", ".js", ".desktop", ".conf", ".txt", ".sh", ".py", ".service", ".timer")
+for dirpath, _dirs, files in os.walk(root):
+    for fn in files:
+        p = os.path.join(dirpath, fn)
+        if os.path.islink(p):
+            continue
+        is_text = fn.endswith(text_exts) or "/usr/local/bin/" in p or "/etc/ce-os/" in p or "/opt/ce-os/cells/" in p
+        if not is_text:
+            continue
+        try:
+            raw = open(p, "rb").read()
+            if b"\x00" in raw:
+                continue
+            txt = raw.decode("utf-8")
+        except Exception:
+            continue
+        updated = txt.replace("CE-Net", "ce-net").replace("CE-NET", "ce-net")
+        if updated != txt:
+            open(p, "w", encoding="utf-8").write(updated)
+PYEOF
+
 # 10. Build deterministic zstd-compressed SquashFS layer
 # Named zzzzzzz-ce-os-custom.squashfs (7 z's) so Debian live-boot stacks it lexically AFTER zzzzzz-compute.squashfs!
 SQUASHFS_OUT="${OUT_DIR}/zzzzzzz-ce-os-custom.squashfs"
@@ -1116,12 +1047,18 @@ ln -sfn zzzzzzz-ce-os-custom.squashfs "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs"
 printf '%s  zzzzzz-ce-os-custom.squashfs\n' "$SHA256" > "${OUT_DIR}/zzzzzz-ce-os-custom.squashfs.sha256"
 
 # Also package standalone OTA Dark Observatory desktop bundle for already-installed laptops
+# Excludes __pycache__/*.pyc and bundles static-pie ce-ota for 100% SquashFS <-> OTA parity!
 OTA_DESKTOP_DIR="${OUT_DIR}/ota-channel"
 mkdir -p "$OTA_DESKTOP_DIR"
 OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
 OTA_EXTRA=()
 [ -s "${OTA_DESKTOP_DIR}/release-signer.pub" ] && OTA_EXTRA+=(out/ota-channel/release-signer.pub)
-tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
+[ -x "${BIN_DIR}/ce-ota" ] && OTA_EXTRA+=(bin/linux-x86_64/ce-ota)
+tar -C "${SCRIPT_DIR}" \
+  --exclude='__pycache__' \
+  --exclude='*.pyc' \
+  --exclude='*.pyo' \
+  -czf "$OTA_DESKTOP_TAR" \
   cosmic-desktop \
   opencode \
   bt-mesh/mac-ce-bt-open.py \
@@ -1154,7 +1091,55 @@ tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   ota/ce-observatory-ota-sync.service \
   "${OTA_EXTRA[@]}"
 OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
+OTA_DESKTOP_BYTES="$(wc -c < "$OTA_DESKTOP_TAR" | tr -d ' ')"
 printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
+
+# Regenerate up-to-date OTA release-cache & latest-manifest.json on EVERY bake (matching /ota/ URL & exact SHA-256)
+mkdir -p "${OTA_DESKTOP_DIR}/release-cache"
+cp -f "$OTA_DESKTOP_TAR" "${OTA_DESKTOP_DIR}/release-cache/${OTA_DESKTOP_SHA}.bin"
+cp -f "$SQUASHFS_OUT" "${OTA_DESKTOP_DIR}/release-cache/${SHA256}.bin"
+SIGNING_KEY_CAND="${CE_OTA_RELEASE_SIGNING_KEY:-}"
+if [ -z "$SIGNING_KEY_CAND" ]; then
+  for cand in "${HOME:-/root}/.config/ce-os/ota/release-signer.key" "/etc/ce-os/ota/release-signer.key" "${OTA_DESKTOP_DIR}/release-signer.key"; do
+    if [ -r "$cand" ]; then SIGNING_KEY_CAND="$cand"; break; fi
+  done
+fi
+HOST_OTA_BIN="${CE_HOST_OTA_BIN:-}"
+if [ -z "$HOST_OTA_BIN" ] && [ "$(uname -m)" = "x86_64" ] && [ -x "${BIN_DIR}/ce-ota" ]; then
+  HOST_OTA_BIN="${BIN_DIR}/ce-ota"
+fi
+if [ -n "$SIGNING_KEY_CAND" ] && [ -n "$HOST_OTA_BIN" ] && [ -x "$HOST_OTA_BIN" ]; then
+  "$HOST_OTA_BIN" sign-manifest \
+    --key "$SIGNING_KEY_CAND" \
+    --tier shell-fabric \
+    --component ce-os-observatory-desktop \
+    --version "${LAYER_VERSION}" \
+    --artifact "$OTA_DESKTOP_TAR" \
+    --wan-url "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz" \
+    --reload ce-ota-cache.service \
+    --out "${OTA_DESKTOP_DIR}/latest-manifest.json"
+  cp -f "${OTA_DESKTOP_DIR}/latest-manifest.json" "${OTA_DESKTOP_DIR}/release-cache/latest-manifest.json"
+else
+  SIGNER_PUB_CUR=""
+  [ -r "${OTA_DESKTOP_DIR}/release-signer.pub" ] && SIGNER_PUB_CUR="$(tr -d ' \r\n' < "${OTA_DESKTOP_DIR}/release-signer.pub")"
+  cat > "${OTA_DESKTOP_DIR}/latest-manifest.json" <<EOF
+{
+  "schema_version": "ce-ota-release/v1",
+  "release_id": "ce-os-observatory-desktop@${LAYER_VERSION}",
+  "version": "${LAYER_VERSION}",
+  "tier": "ShellFabric",
+  "component": "ce-os-observatory-desktop",
+  "artifact_name": "ce-os-observatory-desktop.tar.gz",
+  "sha256": "${OTA_DESKTOP_SHA}",
+  "size_bytes": ${OTA_DESKTOP_BYTES},
+  "published_at_unix": $(date -u +%s),
+  "wan_url": "https://ce-net.com/ota/ce-os-observatory-desktop.tar.gz",
+  "reload_services": ["ce-ota-cache.service"],
+  "signer_pk_hex": "${SIGNER_PUB_CUR}",
+  "signature_hex": "UNSIGNED_SET_CE_OTA_RELEASE_SIGNING_KEY_TO_SIGN"
+}
+EOF
+fi
 
 # Write layer metadata manifest
 cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
@@ -1231,7 +1216,6 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "ce-ota-watchdog.service",
     "ce-ota-cache.service",
     "ce-observatory-ota-sync.service",
-    "ce-self-reproduce.timer",
     "ce-mail-server.service",
     "ce-jobs.service",
     "ce-fulfill.service",

@@ -216,10 +216,18 @@ fi
 if command -v nmcli >/dev/null 2>&1; then
   nmcli radio wifi on 2>/dev/null || true
   nmcli connection reload 2>/dev/null || true
-  while IFS=: read -r cname ctype; do
+  while IFS=: read -r uuid ctype; do
+    [ -n "$uuid" ] || continue
     [ "$ctype" = "802-11-wireless" ] || continue
-    nmcli connection modify "$cname" connection.autoconnect yes connection.autoconnect-retries 0 2>/dev/null || true
-  done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null || true)
+    cname="$(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null || true)"
+    autoconn="$(nmcli -g connection.autoconnect connection show uuid "$uuid" 2>/dev/null || true)"
+    if [ "$autoconn" = "yes" ] || [[ "$cname" == ce-auto* ]]; then
+      nmcli connection modify uuid "$uuid" connection.autoconnect-retries 0 2>/dev/null || true
+      if [[ "$cname" == ce-auto* ]] && [ "$autoconn" != "yes" ]; then
+        nmcli connection modify uuid "$uuid" connection.autoconnect yes 2>/dev/null || true
+      fi
+    fi
+  done < <(nmcli -t -f UUID,TYPE connection show 2>/dev/null || true)
   nmcli device wifi rescan 2>/dev/null || true
 
   for pname in "${PROFILES_WRITTEN[@]}"; do

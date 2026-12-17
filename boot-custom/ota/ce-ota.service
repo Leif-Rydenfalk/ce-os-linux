@@ -1,6 +1,6 @@
 # [neon] author: neon — ce-ota Periodic Signed Remote OTA Sync Service
 [Unit]
-Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First + WAN HTTPS ce-net.com/ota) [neon]
+Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First ce://ota/cache + WAN HTTPS ce-net.com/ota) [neon]
 After=ce-clock-heal.service network-online.target ce-sovereign-controller.service ce-mesh-autojoin.service
 Wants=ce-clock-heal.service network-online.target
 StartLimitIntervalSec=120
@@ -9,9 +9,10 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/ce-ota status --target-root /
-# Pull latest Ed25519-signed manifest from LAN release-cache (:7840) first, then WAN HTTPS (ce-net.com/ota),
-# verify signature + SemVer anti-rollback + SHA-256, apply A/B slot, mirror to LAN cache, and sync desktop:
-ExecStartPost=-/usr/local/bin/ce-ota-sync
+# Pull latest Ed25519-signed manifest from LAN release-cache (ce://ota/cache) first, then WAN HTTPS (ce-net.com/ota),
+# verify signature + SemVer anti-rollback + SHA-256, extract/install A/B slot, mirror to LAN cache, and sync desktop.
+# No leading '-' so OTA failures surface visibly to systemd & monitoring!
+ExecStartPost=/usr/local/bin/ce-ota-sync
 Nice=10
 IOSchedulingClass=idle
 MemoryHigh=192M

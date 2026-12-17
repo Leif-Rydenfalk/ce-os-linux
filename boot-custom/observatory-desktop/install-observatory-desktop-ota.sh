@@ -125,7 +125,6 @@ install -m 0644 "${SCRIPT_DIR}/scripts/ce-os-gpu-env.conf" "${R}/etc/environment
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-gpu-run.sh" "${R}/usr/local/bin/ce-gpu-run"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-set-display-1080p.sh" "${R}/usr/local/bin/ce-set-display-1080p"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-workspace-launch.sh" "${R}/usr/local/bin/ce-workspace-launch"
-install -m 0755 "${SCRIPT_DIR}/scripts/ce-ws-place.py" "${R}/usr/local/bin/ce-ws-place.py"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-qwen4.sh" "${R}/usr/local/bin/ce-launch-qwen4"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-comms.sh" "${R}/usr/local/bin/ce-launch-comms"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-games.sh" "${R}/usr/local/bin/ce-launch-games"
@@ -188,35 +187,61 @@ EOF
 cat > "${R}/etc/xdg/autostart/ce-workspace-launch.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=ce-os Workspaces [OBS,DEV,COMMS,MESH]
-Comment=Pre-opens ce://ops/dashboard (OBS), xfce4-terminal (DEV), ce://comms/hub (COMMS), and ce://market (MESH)
+Name=ce-os Native iced Workspace Apps
+Comment=Launches native Rust iced apps (ce-ops, ce-chat Kindly, ce-market-app) into System76 COSMIC auto-tiling grid
 Exec=/usr/local/bin/ce-workspace-launch
-OnlyShowIn=XFCE;
 X-GNOME-Autostart-enabled=true
 EOF
+
+# Remove stale legacy welcome browser autostart to match SquashFS (prevents duplicate browser launch!)
+rm -f "${R}/etc/xdg/autostart/ce-net-browser-welcome.desktop"
 
 # 9. Pre-populate /etc/skel (for all newly created users on fresh installs)
 CE_OBSERVATORY_ASSETS="${R}/usr/local/share/ce-os/observatory-desktop" \
   HOME="${R}/etc/skel" \
   "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" --force --quiet
 
-# 9b. Also install automatic desktop boot guard (ce-desktop-always) and remote OTA pull (ce-ota-sync)
-#     when invoked via OTA bundle on already-onboarded laptops!
+# 9b. Full SquashFS <-> OTA parity: install ALL bundled zero-touch scripts, ce-ota binary,
+#     systemd units + .wants symlinks, LightDM autologin configs, and default.target!
 PARENT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-if [ -r "${PARENT_DIR}/zero-touch/ce-desktop-always.sh" ]; then
-  install -m 0755 "${PARENT_DIR}/zero-touch/ce-desktop-always.sh" "${R}/usr/local/bin/ce-desktop-always"
+
+# Install bundled static-pie ce-ota binary (matching target arch or offline --root staging)
+if [ -x "${PARENT_DIR}/bin/linux-x86_64/ce-ota" ]; then
+  if [ -n "$R" ] || [ "$(uname -m)" = "x86_64" ]; then
+    install -m 0755 "${PARENT_DIR}/bin/linux-x86_64/ce-ota" "${R}/usr/local/bin/ce-ota"
+  fi
 fi
+
+# Install ALL bundled zero-touch scripts (full parity with SquashFS)
+for pair in \
+  "ce-net-browser.sh:ce-net-browser" \
+  "ce-wifi-autoconnect.sh:ce-wifi-autoconnect" \
+  "ce-deploy.sh:ce-deploy" \
+  "ce-cell-launch.sh:ce-cell-launch" \
+  "ce-desktop-always.sh:ce-desktop-always" \
+  "ce-wifi-roam.sh:ce-wifi-roam"; do
+  src_name="${pair%%:*}"
+  dst_name="${pair#*:}"
+  if [ -r "${PARENT_DIR}/zero-touch/${src_name}" ]; then
+    install -m 0755 "${PARENT_DIR}/zero-touch/${src_name}" "${R}/usr/local/bin/${dst_name}"
+  fi
+done
+
+mkdir -p \
+  "${R}/etc/systemd/system/graphical.target.wants" \
+  "${R}/etc/systemd/system/multi-user.target.wants" \
+  "${R}/etc/systemd/system/timers.target.wants" \
+  "${R}/etc/lightdm/lightdm.conf.d" \
+  "${R}/var/lib/lightdm/data" \
+  "${R}/etc/ce-os/ota"
+chmod 0750 "${R}/var/lib/lightdm/data" 2>/dev/null || true
+
 if [ -r "${PARENT_DIR}/zero-touch/ce-desktop-always.service" ]; then
-  mkdir -p "${R}/etc/systemd/system/graphical.target.wants" "${R}/etc/systemd/system/multi-user.target.wants"
   install -m 0644 "${PARENT_DIR}/zero-touch/ce-desktop-always.service" "${R}/etc/systemd/system/ce-desktop-always.service"
   ln -sfn /etc/systemd/system/ce-desktop-always.service "${R}/etc/systemd/system/graphical.target.wants/ce-desktop-always.service"
   ln -sfn /etc/systemd/system/ce-desktop-always.service "${R}/etc/systemd/system/multi-user.target.wants/ce-desktop-always.service"
 fi
-if [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.sh" ]; then
-  install -m 0755 "${PARENT_DIR}/zero-touch/ce-wifi-roam.sh" "${R}/usr/local/bin/ce-wifi-roam"
-fi
 if [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" ]; then
-  mkdir -p "${R}/etc/systemd/system/timers.target.wants"
   [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" "${R}/etc/systemd/system/ce-wifi-roam.service"
   install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" "${R}/etc/systemd/system/ce-wifi-roam.timer"
   ln -sfn /etc/systemd/system/ce-wifi-roam.timer "${R}/etc/systemd/system/timers.target.wants/ce-wifi-roam.timer"
@@ -224,24 +249,40 @@ fi
 if [ -r "${PARENT_DIR}/ota/ce-ota-sync.sh" ]; then
   install -m 0755 "${PARENT_DIR}/ota/ce-ota-sync.sh" "${R}/usr/local/bin/ce-ota-sync"
 fi
-if [ -r "${PARENT_DIR}/ota/ce-ota.service" ]; then
-  mkdir -p "${R}/etc/systemd/system" "${R}/etc/ce-os/ota"
-  install -m 0644 "${PARENT_DIR}/ota/ce-ota.service" "${R}/etc/systemd/system/ce-ota.service"
-  [ -r "${PARENT_DIR}/ota/ce-ota.timer" ] && install -m 0644 "${PARENT_DIR}/ota/ce-ota.timer" "${R}/etc/systemd/system/ce-ota.timer"
-  if [ ! -f "${R}/etc/ce-os/ota/channels.conf" ]; then
-    printf 'MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json\nCE_OTA_SEED_COUNT=10\nCE_OTA_LAN_PORT=7840\n' > "${R}/etc/ce-os/ota/channels.conf"
-    chmod 0644 "${R}/etc/ce-os/ota/channels.conf"
+for unit in ce-ota.service ce-ota.timer ce-ota-cache.service ce-ota-watchdog.service ce-observatory-ota-sync.service; do
+  if [ -r "${PARENT_DIR}/ota/${unit}" ]; then
+    install -m 0644 "${PARENT_DIR}/ota/${unit}" "${R}/etc/systemd/system/${unit}"
   fi
-  if [ ! -f "${R}/etc/ce-os/ota/seed-laptops.conf" ]; then
-    printf '# Optional explicit list of up to 10 designated OTA seed laptops (host or host:7840)\n' > "${R}/etc/ce-os/ota/seed-laptops.conf"
-    chmod 0644 "${R}/etc/ce-os/ota/seed-laptops.conf"
-  fi
-  if [ ! -s "${R}/etc/ce-os/ota/release-signer.pub" ] && [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
-    install -m 0644 "${PARENT_DIR}/out/ota-channel/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
-  fi
+done
+[ -f "${R}/etc/systemd/system/ce-ota.timer" ] && ln -sfn /etc/systemd/system/ce-ota.timer "${R}/etc/systemd/system/timers.target.wants/ce-ota.timer"
+[ -f "${R}/etc/systemd/system/ce-ota-cache.service" ] && ln -sfn /etc/systemd/system/ce-ota-cache.service "${R}/etc/systemd/system/multi-user.target.wants/ce-ota-cache.service"
+[ -f "${R}/etc/systemd/system/ce-ota-watchdog.service" ] && ln -sfn /etc/systemd/system/ce-ota-watchdog.service "${R}/etc/systemd/system/multi-user.target.wants/ce-ota-watchdog.service"
+[ -f "${R}/etc/systemd/system/ce-observatory-ota-sync.service" ] && ln -sfn /etc/systemd/system/ce-observatory-ota-sync.service "${R}/etc/systemd/system/multi-user.target.wants/ce-observatory-ota-sync.service"
+
+# Ensure graphical.target default + LightDM autologin configs exist in both --root and live modes
+ln -sfn /lib/systemd/system/graphical.target "${R}/etc/systemd/system/default.target" 2>/dev/null || true
+if [ -n "$R" ] && [ -x "${R}/usr/local/bin/ce-desktop-always" ]; then
+  "${R}/usr/local/bin/ce-desktop-always" --root "$R" --quiet || true
 fi
 
-# 10. If installing onto a live system (no --root), refresh icon caches, reconcile desktop autologin, apply to all existing users, and reload XFCE
+if [ ! -f "${R}/etc/ce-os/ota/channels.conf" ]; then
+  cat > "${R}/etc/ce-os/ota/channels.conf" <<'EOF'
+# ce-os Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN OTA config
+# LAN cache peers are discovered emergently via ce://ota/cache (zero hardcoded ports).
+MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json
+CE_OTA_SEED_COUNT=10
+EOF
+  chmod 0644 "${R}/etc/ce-os/ota/channels.conf"
+fi
+if [ ! -f "${R}/etc/ce-os/ota/seed-laptops.conf" ]; then
+  printf '# Optional explicit list of up to 10 designated OTA seed laptops (emergent ce://ota/cache endpoints or host:port)\n' > "${R}/etc/ce-os/ota/seed-laptops.conf"
+  chmod 0644 "${R}/etc/ce-os/ota/seed-laptops.conf"
+fi
+if [ ! -s "${R}/etc/ce-os/ota/release-signer.pub" ] && [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
+  install -m 0644 "${PARENT_DIR}/out/ota-channel/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
+fi
+
+# 10. If installing onto a live system (no --root), refresh icon caches, reconcile desktop autologin, enable/start ALL OTA & Wi-Fi units, apply to all existing users, and reload desktop
 if [ -z "${TARGET_ROOT}" ]; then
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -q /usr/share/icons/CE-Observatory 2>/dev/null || true
@@ -249,9 +290,16 @@ if [ -z "${TARGET_ROOT}" ]; then
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload 2>/dev/null || true
-    systemctl enable ce-desktop-always.service ce-ota.timer 2>/dev/null || true
+    systemctl enable --now \
+      ce-desktop-always.service \
+      ce-ota.timer \
+      ce-wifi-roam.timer \
+      ce-ota-cache.service \
+      ce-ota-watchdog.service \
+      ce-observatory-ota-sync.service 2>/dev/null || true
   fi
+  [ -x "${PARENT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" ] && "${PARENT_DIR}/cosmic-desktop/install-cosmic-desktop.sh" || true
   [ -x /usr/local/bin/ce-desktop-always ] && /usr/local/bin/ce-desktop-always || true
   /usr/local/bin/ce-apply-observatory-desktop --all-users --force
-  echo "[install-observatory-desktop-ota] Live Dark Observatory desktop, autologin guard & remote OTA sync installed for all users."
+  echo "[install-observatory-desktop-ota] Live COSMIC + Daylight/Observatory desktop, autologin guard & remote OTA sync installed for all users."
 fi

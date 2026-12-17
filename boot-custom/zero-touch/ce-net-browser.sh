@@ -313,21 +313,24 @@ resolve_uri() {
     fi
   fi
 
-  # 4. Wake on-demand for known core services ONLY (never wake market as fake substitute for a missing hosted site!)
-  case "$u" in
-    ce://market|ce://market/*|ce://home|ce://home/*|ce://ops|ce://ops/*)
-      command -v systemctl >/dev/null 2>&1 && systemctl start ce-market.service 2>/dev/null || true
-      sleep 1
-      ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
-      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-      ;;
-    ce://comms|ce://comms/*)
-      command -v systemctl >/dev/null 2>&1 && systemctl start ce-comms.service 2>/dev/null || true
-      sleep 1
-      ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
-      [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
-      ;;
-  esac
+  # 4. Wake on-demand for known core services ONLY when NOT in --resolve-only mode
+  #    (prevents polkit/pkttyagent side-effects during --dry-run / --resolve-only checks!)
+  if [ "$RESOLVE_ONLY" -eq 0 ]; then
+    case "$u" in
+      ce://market|ce://market/*|ce://home|ce://home/*|ce://ops|ce://ops/*)
+        command -v systemctl >/dev/null 2>&1 && systemctl start ce-market.service 2>/dev/null || true
+        sleep 1
+        ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
+        [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
+        ;;
+      ce://comms|ce://comms/*)
+        command -v systemctl >/dev/null 2>&1 && systemctl start ce-comms.service 2>/dev/null || true
+        sleep 1
+        ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
+        [ -n "$ep" ] && { printf '%s' "$ep"; return 0; }
+        ;;
+    esac
+  fi
 
   return 1
 }
@@ -345,16 +348,21 @@ if [ "$RESOLVE_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-[ -r "${HOME:-/root}/.config/ce-os/hidpi-scale.env" ] && . "${HOME:-/root}/.config/ce-os/hidpi-scale.env" || true
-[ -z "${CE_CHROME_SCALE_FLAG:-}" ] && [ -r /run/ce-os/hidpi-scale.env ] && . /run/ce-os/hidpi-scale.env || true
+[ -r /etc/profile.d/ce-bt-proxy.sh ] && . /etc/profile.d/ce-bt-proxy.sh || true
+if [ -r "${HOME:-/root}/.config/ce-os/hidpi-scale.env" ]; then
+  . "${HOME:-/root}/.config/ce-os/hidpi-scale.env" || true
+elif [ -r /run/ce-os/hidpi-scale.env ]; then
+  . /run/ce-os/hidpi-scale.env || true
+fi
 SCALE_ARGS=()
 [ -n "${CE_CHROME_SCALE_FLAG:-}" ] && SCALE_ARGS+=("${CE_CHROME_SCALE_FLAG}")
+PAC_DATA_URL="data:application/x-ns-proxy-autoconfig,function%20FindProxyForURL(url%2Chost)%7Bif(isPlainHostName(host)%7C%7CshExpMatch(host%2C'127.*')%7C%7CshExpMatch(host%2C'192.168.*')%7C%7CshExpMatch(host%2C'10.*'))return%20'DIRECT'%3Breturn%20'DIRECT%3B%20PROXY%20127.0.0.1%3A8118'%3B%7D"
 
 for bin in google-chrome-stable google-chrome chromium chromium-browser brave-browser firefox-esr firefox epiphany; do
   if command -v "$bin" >/dev/null 2>&1; then
     case "$bin" in
       google-chrome-stable|google-chrome|chromium|chromium-browser|brave-browser)
-        exec "$bin" --ozone-platform-hint=auto --no-first-run "${SCALE_ARGS[@]}" --app="$URL"
+        exec "$bin" --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --ozone-platform-hint=auto --proxy-pac-url="$PAC_DATA_URL" --no-first-run "${SCALE_ARGS[@]}" --app="$URL"
         ;;
       firefox|firefox-esr)
         MOZ_ENABLE_WAYLAND=1 exec "$bin" "$URL"

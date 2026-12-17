@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# [neon] author: neon — Smart 1080p + 4K HiDPI Auto-Display Configuration
-# - If a connected panel supports 1920x1080, switches cleanly to 1920x1080 at scale=1 (96 DPI, cursor=24).
-# - If a 4K/HiDPI-only panel (e.g. Lenovo 3840x2160 eDP without 1920x1080 mode) stays at >=2560w or >=1440h:
-#   automatically sets WindowScalingFactor=2, GDK_SCALE=2, QT_SCALE_FACTOR=2, CursorThemeSize=40,
-#   and exports CE_CHROME_SCALE_FLAG="--force-device-scale-factor=2" for Chromium/Chrome!
+# [neon] author: neon — Smart 1080p + Physical-DPI 4K HiDPI Auto-Display Configuration
+# - Matches exact progressive 1920x1080 modes ONLY (rejects interlaced 1920x1080i).
+# - Computes physical DPI from xrandr panel mm dimensions when available:
+#   scales 2x ONLY when every connected active display is genuinely HiDPI (DPI >= 160,
+#   or >=3200w on a compact <18" laptop display when mm is absent/small).
+# - Never over-scales dual-monitor setups (e.g., 1080p laptop + 27" 2560x1440 monitor -> stays 1x!).
 #
 # Optional testing flags:
 #   --test-xrandr <file>   Use fixture xrandr output (no live X11 needed)
@@ -33,15 +34,39 @@ fi
 
 CURRENT_OUTPUT=""
 HAS_1080=0
+CUR_W=0
+CUR_H=0
+CUR_MM_W=0
+CUR_MM_H=0
 APPLIED_ANY=0
 MAX_ACTIVE_W=0
 MAX_ACTIVE_H=0
+ACTIVE_OUTPUTS=0
+HIDPI_OUTPUTS=0
 
-record_dims() {
-  local w="$1" h="$2"
-  [ -n "$w" ] && [ -n "$h" ] || return 0
+record_output_metrics() {
+  local w="$1" h="$2" mm_w="$3" mm_h="$4"
+  [ "${w:-0}" -gt 0 ] && [ "${h:-0}" -gt 0 ] || return 0
+  ACTIVE_OUTPUTS=$((ACTIVE_OUTPUTS + 1))
   if [ "$w" -gt "$MAX_ACTIVE_W" ]; then MAX_ACTIVE_W="$w"; fi
   if [ "$h" -gt "$MAX_ACTIVE_H" ]; then MAX_ACTIVE_H="$h"; fi
+
+  local is_hidpi=0
+  if [ "${mm_w:-0}" -gt 0 ]; then
+    # Physical DPI = round(w * 25.4 / mm_w) = (w * 254 + mm_w * 5) / (mm_w * 10)
+    local dpi=$(( (w * 254 + mm_w * 5) / (mm_w * 10) ))
+    if [ "$dpi" -ge 160 ] && [ "$w" -ge 2560 ]; then
+      is_hidpi=1
+    fi
+  else
+    # Fallback when EDID physical mm is missing: 4K+ (>=3200w) panels only (never 2560x1440 external monitor)
+    if [ "$w" -ge 3200 ] && [ "$h" -ge 1800 ]; then
+      is_hidpi=1
+    fi
+  fi
+  if [ "$is_hidpi" -eq 1 ]; then
+    HIDPI_OUTPUTS=$((HIDPI_OUTPUTS + 1))
+  fi
 }
 
 apply_output() {
@@ -49,13 +74,15 @@ apply_output() {
   local has1080="$2"
   local cur_w="$3"
   local cur_h="$4"
+  local mm_w="$5"
+  local mm_h="$6"
   [ -z "$out" ] && return 0
 
   if [ -n "$TEST_XRANDR" ]; then
     if [ "$has1080" -eq 1 ]; then
-      record_dims 1920 1080
+      record_output_metrics 1920 1080 "$mm_w" "$mm_h"
     else
-      record_dims "${cur_w:-0}" "${cur_h:-0}"
+      record_output_metrics "${cur_w:-0}" "${cur_h:-0}" "$mm_w" "$mm_h"
     fi
     APPLIED_ANY=1
     return 0
@@ -63,57 +90,65 @@ apply_output() {
 
   if [ "$has1080" -eq 1 ]; then
     if xrandr --output "$out" --mode 1920x1080 --scale 1x1 2>/dev/null; then
-      record_dims 1920 1080
+      record_output_metrics 1920 1080 "$mm_w" "$mm_h"
     else
       xrandr --output "$out" --preferred --scale 1x1 2>/dev/null \
         || xrandr --output "$out" --auto 2>/dev/null || true
-      record_dims "${cur_w:-0}" "${cur_h:-0}"
+      record_output_metrics "${cur_w:-0}" "${cur_h:-0}" "$mm_w" "$mm_h"
     fi
   else
     xrandr --output "$out" --preferred --scale 1x1 2>/dev/null \
       || xrandr --output "$out" --auto 2>/dev/null || true
-    record_dims "${cur_w:-0}" "${cur_h:-0}"
+    record_output_metrics "${cur_w:-0}" "${cur_h:-0}" "$mm_w" "$mm_h"
   fi
   APPLIED_ANY=1
 }
 
-CUR_W=0
-CUR_H=0
 while IFS= read -r line; do
   case "$line" in
     *" connected"*)
       if [ -n "$CURRENT_OUTPUT" ]; then
-        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
+        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H" "$CUR_MM_W" "$CUR_MM_H"
       fi
       CURRENT_OUTPUT="${line%% *}"
       HAS_1080=0
       CUR_W=0
       CUR_H=0
+      CUR_MM_W=0
+      CUR_MM_H=0
       # Parse current geometry from connected header if present (e.g. 3840x2160+0+0)
       if [[ "$line" =~ ([0-9]+)x([0-9]+)\+[0-9]+\+[0-9]+ ]]; then
         CUR_W="${BASH_REMATCH[1]}"
         CUR_H="${BASH_REMATCH[2]}"
       fi
+      # Parse physical dimensions in mm (e.g. 344mm x 194mm)
+      if [[ "$line" =~ ([0-9]+)mm[[:space:]]+x[[:space:]]+([0-9]+)mm ]]; then
+        CUR_MM_W="${BASH_REMATCH[1]}"
+        CUR_MM_H="${BASH_REMATCH[2]}"
+      fi
       ;;
     *" disconnected"*)
       if [ -n "$CURRENT_OUTPUT" ]; then
-        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
+        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H" "$CUR_MM_W" "$CUR_MM_H"
         CURRENT_OUTPUT=""
         HAS_1080=0
         CUR_W=0
         CUR_H=0
-      fi
-      ;;
-    *"1920x1080"*)
-      if [ -n "$CURRENT_OUTPUT" ]; then
-        HAS_1080=1
+        CUR_MM_W=0
+        CUR_MM_H=0
       fi
       ;;
     *)
-      # Fallback: capture preferred (+) or active (*) mode dimensions on 4K-only panels
-      if [ -n "$CURRENT_OUTPUT" ] && [ "$CUR_W" -eq 0 ] && [[ "$line" =~ ^[[:space:]]+([0-9]+)x([0-9]+)[[:space:]].*(\*|\+) ]]; then
-        CUR_W="${BASH_REMATCH[1]}"
-        CUR_H="${BASH_REMATCH[2]}"
+      if [ -n "$CURRENT_OUTPUT" ]; then
+        # Strict progressive 1920x1080 match ONLY (rejects 1920x1080i interlaced modes!)
+        if [[ "$line" =~ ^[[:space:]]+1920x1080[[:space:]] ]]; then
+          HAS_1080=1
+        fi
+        # Fallback: capture preferred (+) or active (*) progressive mode dimensions on 4K-only panels
+        if [ "$CUR_W" -eq 0 ] && [[ "$line" =~ ^[[:space:]]+([0-9]+)x([0-9]+)[[:space:]].*(\*|\+) ]]; then
+          CUR_W="${BASH_REMATCH[1]}"
+          CUR_H="${BASH_REMATCH[2]}"
+        fi
       fi
       ;;
   esac
@@ -122,23 +157,15 @@ $XRANDR_OUT
 EOF
 
 if [ -n "$CURRENT_OUTPUT" ]; then
-  apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
+  apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H" "$CUR_MM_W" "$CUR_MM_H"
 fi
 
-# Re-probe live active resolution after xrandr so we always reflect ACTUAL post-mode-set geometry
-if [ -z "$TEST_XRANDR" ] && [ "$APPLIED_ANY" -eq 1 ]; then
-  POST_DIMS="$(xrandr --query 2>/dev/null | awk '/ connected/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+\+/){split($i,a,"+"); split(a[1],d,"x"); if(d[1]+0 > mw) mw=d[1]+0; if(d[2]+0 > mh) mh=d[2]+0}} END{if(mw>0) print mw, mh}')"
-  if [ -n "$POST_DIMS" ]; then
-    MAX_ACTIVE_W="${POST_DIMS%% *}"
-    MAX_ACTIVE_H="${POST_DIMS##* }"
-  fi
-fi
-
-# Determine integer HiDPI scaling factor: 2x on 4K/QHD+ panels (>=2560w or >=1440h), 1x on 1080p and below
+# Integer HiDPI scaling: 2x ONLY when ALL active connected displays are genuine HiDPI
+# (prevents shrinking a 1080p laptop screen or blowing up a 27" 1440p monitor on dual-display!)
 SCALE=1
 CURSOR_SIZE=24
 CHROME_SCALE_FLAG=""
-if [ "$MAX_ACTIVE_W" -ge 2560 ] || [ "$MAX_ACTIVE_H" -ge 1440 ]; then
+if [ "$ACTIVE_OUTPUTS" -gt 0 ] && [ "$HIDPI_OUTPUTS" -eq "$ACTIVE_OUTPUTS" ]; then
   SCALE=2
   CURSOR_SIZE=40
   CHROME_SCALE_FLAG="--force-device-scale-factor=2"
@@ -148,7 +175,7 @@ write_env_file() {
   local dst="$1"
   mkdir -p "$(dirname "$dst")" 2>/dev/null || return 0
   cat > "$dst" <<EOF
-# [neon] Auto-generated by ce-set-display-1080p (active=${MAX_ACTIVE_W}x${MAX_ACTIVE_H}, scale=${SCALE}x)
+# [neon] Auto-generated by ce-set-display-1080p (active=${MAX_ACTIVE_W}x${MAX_ACTIVE_H}, outputs=${ACTIVE_OUTPUTS}, hidpi=${HIDPI_OUTPUTS}, scale=${SCALE}x)
 export CE_DISPLAY_WIDTH=${MAX_ACTIVE_W}
 export CE_DISPLAY_HEIGHT=${MAX_ACTIVE_H}
 export CE_HIDPI_SCALE=${SCALE}

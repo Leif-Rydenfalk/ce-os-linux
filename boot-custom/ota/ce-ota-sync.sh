@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # [neon] author: neon — ce-ota Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN Cache Sync
-# Resilient 3-tier signed OTA topology (ZERO single-point-of-failure — never single-point laptop 1!):
-#   Tier 1: Up to 10 Designated Seed Laptops (/etc/ce-os/ota/seed-laptops.conf + deterministic top-10 fleet seeds),
-#           queried in shuffled order on port 7840 (/release-cache/latest-manifest.json).
-#   Tier 2: Opportunistic LAN Cache Peers (any other online ce-scale / LAN peer serving :7840),
-#           queried in shuffled order.
+# Resilient 3-tier signed OTA topology (ZERO single-point-of-failure, ZERO hardcoded ports):
+#   Tier 1: Up to 10 Designated Seed Laptops (/etc/ce-os/ota/seed-laptops.conf + deterministic top-10 LAN seeds),
+#           discovered emergently via cell.registry (ce://ota/cache) / ce-scale peer adverts.
+#   Tier 2: Opportunistic LAN Cache Peers (RFC1918/link-local peers advertising ota.cache), shuffled.
 #   Tier 3: Hybrid Cloud WAN HTTPS (https://ce-net.com/ota/latest-manifest.json,
-#           https://releases.ce-net.com/ota/latest-manifest.json) with TLS 1.2+.
-# Designated seed laptops always probe Hybrid Cloud too so fresh signed releases enter the LAN automatically.
-# Every pull is verified fail-closed via Ed25519 signature (pinned /etc/ce-os/ota/release-signer.pub) +
-# SHA-256 artifact digest + anti-rollback version check inside `ce-ota apply`, then mirrored to local :7840 cache.
+#           https://releases.ce-net.com/ota/latest-manifest.json) with TLS 1.2+ & --proto-redir =https.
+# Compares manifests strictly by SemVer/CalVer + published_at_unix (never raw '!=' so stale WAN never overwrites newer LAN).
+# Calls `ce-ota bootstrap-cap` unconditionally (idempotent + auto-heals corrupt keys/caps) before fail-closed `ce-ota apply`.
 set -euo pipefail
 
 TARGET_ROOT="${CE_OTA_TARGET_ROOT:-/}"
@@ -21,6 +19,7 @@ CHANNELS_CONF="${CE_OTA_CHANNELS_CONF:-${R}/etc/ce-os/ota/channels.conf}"
 SEED_CONF="${CE_OTA_SEED_CONF:-${R}/etc/ce-os/ota/seed-laptops.conf}"
 SIGNER_PUB_FILE="${CE_OTA_SIGNER_PUB:-${R}/etc/ce-os/ota/release-signer.pub}"
 ID_DIR="${CE_OTA_ID_DIR:-${R}/etc/ce-os/identity}"
+REGISTRY_DIR="${CE_CELL_REGISTRY_DIR:-${R}/run/ce-os/cell-registry}"
 STATE_DIR="${R}/var/lib/ce-os/ota"
 CACHE_DIR="${R}/var/cache/ce-os/release-cache"
 NEXT_MANIFEST="${STATE_DIR}/next-manifest.json"
@@ -31,7 +30,8 @@ ALLOW_HTTP_WAN="${CE_OTA_ALLOW_HTTP_WAN:-0}"
 CONNECT_TIMEOUT="${CE_OTA_CONNECT_TIMEOUT:-6}"
 MAX_TIME="${CE_OTA_MAX_TIME:-20}"
 SEED_COUNT="${CE_OTA_SEED_COUNT:-10}"
-LAN_PORT="${CE_OTA_LAN_PORT:-7840}"
+# Optional operator override port (blank by default — emergent ce://ota/cache discovery preferred!)
+LAN_PORT="${CE_OTA_LAN_PORT:-}"
 
 log() {
   printf '[ce-ota-sync | neon] %s\n' "$*"
@@ -88,9 +88,17 @@ IS_DESIGNATED_SEED=0
 
 normalize_hp() {
   local hp="$1"
+  hp="${hp#http://}"
+  hp="${hp#https://}"
+  hp="${hp%%/*}"
   case "$hp" in
+    "") return 0 ;;
     *:*) printf '%s' "$hp" ;;
-    *)   printf '%s:%s' "$hp" "$LAN_PORT" ;;
+    *)
+      if [ -n "$LAN_PORT" ]; then
+        printf '%s:%s' "$hp" "$LAN_PORT"
+      fi
+      ;;
   esac
 }
 
@@ -134,7 +142,7 @@ if [ -r "$SEED_CONF" ]; then
   done < "$SEED_CONF"
 fi
 
-# 2b. Static opportunistic LAN peers
+# 2b. Static opportunistic LAN peers + emergent cell.registry ce://ota/cache discovery
 for p in $LAN_PEERS_CONF; do
   add_unique_opp "$p"
 done
@@ -147,9 +155,21 @@ if [ -r "${R}/etc/ce-os/ota/lan-peers" ]; then
   done < "${R}/etc/ce-os/ota/lan-peers"
 fi
 
-# 2c. Dynamic fleet discovery via ce-scale status:
-#     Deterministic top-10 online peers form the Designated Seed ring (never single-point laptop 1!);
-#     all remaining online peers join Opportunistic LAN Cache tier.
+# Emergent cell.registry lookup for ota.cache peers (ce://ota/cache)
+if [ -z "$R" ]; then
+  if command -v ce >/dev/null 2>&1; then
+    ep="$(timeout 2 ce cell resolve ota.cache 2>/dev/null || true)"
+    [ -n "$ep" ] && add_unique_seed "$ep"
+  fi
+  if command -v ce-scale >/dev/null 2>&1; then
+    ep="$(timeout 2 ce-scale resolve ota.cache 2>/dev/null || true)"
+    [ -n "$ep" ] && add_unique_seed "$ep"
+  fi
+fi
+
+# 2c. Dynamic LAN fleet discovery via ce-scale status:
+#     - Always includes `me` in the deterministic rendezvous ring so self_is_seed works even if >10 peers & me absent from peers[].
+#     - Filters remote peer HTTP probing strictly to LAN-local RFC1918/link-local peers or peers explicitly advertising an ota_cache endpoint/port (NEVER sprays remote WAN Tailscale IPs over plaintext HTTP!).
 if [ -z "$R" ] && command -v ce-scale >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   while IFS=' ' read -r role val; do
     case "$role" in
@@ -157,34 +177,70 @@ if [ -z "$R" ] && command -v ce-scale >/dev/null 2>&1 && command -v python3 >/de
       SEED)         [ -n "$val" ] && add_unique_seed "$val" ;;
       OPP)          [ -n "$val" ] && add_unique_opp "$val" ;;
     esac
-  done < <(timeout 4 ce-scale status 2>/dev/null | python3 - "$SEED_COUNT" <<'PYEOF' 2>/dev/null || true
-import hashlib, json, sys
+  done < <(timeout 4 ce-scale status 2>/dev/null | python3 - "$SEED_COUNT" "$LAN_PORT" <<'PYEOF' 2>/dev/null || true
+import hashlib, ipaddress, json, sys
+
 seed_n = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+fallback_port = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+
+def is_lan_local(ip_str):
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        # RFC1918 private LAN or link-local only (excludes CGNAT 100.64.0.0/10 Tailscale WAN & public WAN IPs)
+        if addr.version == 4:
+            if addr in ipaddress.ip_network("100.64.0.0/10"):
+                return False
+        return addr.is_private or addr.is_link_local
+    except Exception:
+        return False
+
 try:
     d = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-me = d.get("node_name", "")
+
+me = (d.get("node_name") or "").strip()
+seen = set()
 online = []
+
 for p in d.get("peers", []):
-    if p.get("online"):
-        name = p.get("name", "")
-        ip = p.get("real_ip") or p.get("cgnat_ip") or ""
-        if name:
-            # Deterministic rendezvous score spreads the 10 designated seeds evenly across the fleet
-            score = hashlib.sha256(f"ce-ota-seed-ring:{name}".encode()).hexdigest()
-            online.append((score, name, ip))
+    if not p.get("online"):
+        continue
+    name = (p.get("name") or "").strip()
+    if not name or name in seen:
+        continue
+    seen.add(name)
+    # Prefer explicit emergent ota_cache_endpoint / ota_cache_port advertisement
+    ep = (p.get("ota_cache_endpoint") or "").strip()
+    port = str(p.get("ota_cache_port") or "").strip()
+    ip = (p.get("lan_ip") or p.get("real_ip") or "").strip()
+    target = ""
+    if ep:
+        target = ep
+    elif ip and is_lan_local(ip):
+        if port:
+            target = f"{ip}:{port}"
+        elif fallback_port:
+            target = f"{ip}:{fallback_port}"
+    score = hashlib.sha256(f"ce-ota-seed-ring:{name}".encode()).hexdigest()
+    online.append((score, name, target))
+
+# Always include self in the rendezvous candidate set so self_is_seed is accurate even when me is omitted from peers[]
+if me and me not in seen:
+    score = hashlib.sha256(f"ce-ota-seed-ring:{me}".encode()).hexdigest()
+    online.append((score, me, ""))
+
 online.sort(key=lambda x: x[0])
 seeds = online[:seed_n]
 opps = online[seed_n:]
-self_is_seed = any(name == me for _, name, _ in seeds) or len(online) <= seed_n
+self_is_seed = (not me) or any(name == me for _, name, _ in seeds) or len(online) <= seed_n
 print(f"SELF_IS_SEED {1 if self_is_seed else 0}")
-for _, name, ip in seeds:
-    if name != me and ip:
-        print(f"SEED {ip}")
-for _, name, ip in opps:
-    if name != me and ip:
-        print(f"OPP {ip}")
+for _, name, target in seeds:
+    if name != me and target:
+        print(f"SEED {target}")
+for _, name, target in opps:
+    if name != me and target:
+        print(f"OPP {target}")
 PYEOF
   )
 fi
@@ -223,6 +279,77 @@ extract_json_field() {
   sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$f" | head -n 1
 }
 
+# Compare two manifest versions (SemVer/CalVer + published_at_unix tie-breaker):
+# prints "1" if file A is strictly newer than file B, "0" if equal, "-1" if A is older than B.
+compare_manifests() {
+  local a="$1" b="$2"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$a" "$b" <<'PYEOF'
+import json, re, sys
+
+def ver_key(v):
+    # Parse numeric/CalVer/SemVer tokens cleanly (e.g. "2026.12.17-r12" -> [(0,2026),(0,12),(0,17),(0,12)])
+    toks = re.findall(r'\d+|[a-zA-Z]+', str(v or ''))
+    out = []
+    for t in toks:
+        if t.isdigit():
+            out.append((1, int(t), ""))
+        else:
+            out.append((0, 0, t.lower()))
+    return out
+
+def load_m(p):
+    with open(p, "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    return (ver_key(d.get("version", "")), int(d.get("published_at_unix", 0) or 0))
+
+ka = load_m(sys.argv[1])
+kb = load_m(sys.argv[2])
+if ka > kb:
+    print(1)
+elif ka < kb:
+    print(-1)
+else:
+    print(0)
+PYEOF
+  else
+    local va vb
+    va="$(extract_json_field "$a" "version")"
+    vb="$(extract_json_field "$b" "version")"
+    if [ "$va" = "$vb" ]; then
+      echo 0
+    elif [ "$(printf '%s\n%s\n' "$va" "$vb" | sort -V | tail -n 1)" = "$va" ]; then
+      echo 1
+    else
+      echo -1
+    fi
+  fi
+}
+
+compare_ver_str() {
+  local va="$1" vb="$2"
+  if [ "$va" = "$vb" ]; then
+    echo 0
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$va" "$vb" <<'PYEOF'
+import re, sys
+def ver_key(v):
+    toks = re.findall(r'\d+|[a-zA-Z]+', str(v or ''))
+    return [(1, int(t), "") if t.isdigit() else (0, 0, t.lower()) for t in toks]
+ka, kb = ver_key(sys.argv[1]), ver_key(sys.argv[2])
+print(1 if ka > kb else (-1 if ka < kb else 0))
+PYEOF
+  else
+    if [ "$(printf '%s\n%s\n' "$va" "$vb" | sort -V | tail -n 1)" = "$va" ]; then
+      echo 1
+    else
+      echo -1
+    fi
+  fi
+}
+
 CUR_VER=""
 if [ -r "$SLOT_STATE" ]; then
   CUR_VER="$(extract_json_field "$SLOT_STATE" "active_version")"
@@ -231,7 +358,7 @@ fi
 # 4. Pull latest signed manifest:
 #    - Tier 1 (10 Designated Seed Laptops, shuffled)
 #    - Tier 2 (Opportunistic LAN Cache Peers, shuffled)
-#    - Tier 3 (Hybrid Cloud WAN HTTPS: ce-net.com/ota) — always checked if LAN has no newer version or if this node is a designated seed!
+#    - Tier 3 (Hybrid Cloud WAN HTTPS: ce-net.com/ota) — strictly SemVer-compared against LAN!
 TMP_LAN="${STATE_DIR}/.fetched-lan.tmp.$$"
 TMP_WAN="${STATE_DIR}/.fetched-wan.tmp.$$"
 trap 'rm -f "$TMP_LAN" "$TMP_WAN"' EXIT
@@ -256,7 +383,6 @@ if command -v curl >/dev/null 2>&1; then
   LAN_VER=""
   [ -n "$FETCHED_FILE" ] && LAN_VER="$(extract_json_field "$FETCHED_FILE" "version")"
 
-  # Probe Hybrid Cloud WAN if: (a) no LAN peer had a manifest, OR (b) LAN peer has same version as current, OR (c) this node is a designated seed laptop
   NEED_WAN=0
   if [ -z "$FETCHED_FILE" ]; then
     NEED_WAN=1
@@ -268,19 +394,26 @@ if command -v curl >/dev/null 2>&1; then
 
   if [ "$NEED_WAN" -eq 1 ]; then
     for url in $MANIFEST_URLS; do
-      proto_flag="--proto =https --tlsv1.2"
+      proto_flag="--proto =https --proto-redir =https --tlsv1.2"
       if [ "$ALLOW_HTTP_WAN" = "1" ]; then
-        proto_flag="--proto =http,https"
+        proto_flag="--proto =http,https --proto-redir =http,https"
       fi
       # shellcheck disable=SC2086
       if curl -fsSL ${proto_flag} --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" --max-filesize 65536 \
            "$url" -o "$TMP_WAN" 2>/dev/null; then
         if validate_manifest_file "$TMP_WAN"; then
-          WAN_VER="$(extract_json_field "$TMP_WAN" "version")"
-          # Prefer WAN manifest if no LAN manifest was found or WAN advertises a different (newer) version
-          if [ -z "$FETCHED_FILE" ] || [ "$WAN_VER" != "$LAN_VER" ]; then
+          if [ -z "$FETCHED_FILE" ]; then
             FETCHED_FROM="wan:${url}"
             FETCHED_FILE="$TMP_WAN"
+          else
+            # Strict SemVer + published_at_unix check: NEVER let stale WAN overwrite a newer LAN manifest!
+            cmp="$(compare_manifests "$TMP_WAN" "$FETCHED_FILE")"
+            if [ "$cmp" = "1" ]; then
+              FETCHED_FROM="wan:${url}"
+              FETCHED_FILE="$TMP_WAN"
+            else
+              log "Keeping newer/equal LAN manifest (${LAN_VER}) over WAN (${url})"
+            fi
           fi
           break
         fi
@@ -302,15 +435,18 @@ else
   exit 0
 fi
 
-# 5. Check if already on this exact version (skip churn, but keep local LAN cache manifest fresh)
+# 5. Anti-rollback / no-op guard (skip if candidate <= active_version; keep local LAN cache manifest fresh)
 NEW_VER="$(extract_json_field "$NEXT_MANIFEST" "version")"
-if [ -n "$NEW_VER" ] && [ "$NEW_VER" = "$CUR_VER" ]; then
-  cp -f "$NEXT_MANIFEST" "$CACHE_MANIFEST" 2>/dev/null || true
-  log "Already running latest OTA version ${NEW_VER}; skipping apply."
-  exit 0
+if [ -n "$NEW_VER" ] && [ -n "$CUR_VER" ]; then
+  ver_cmp="$(compare_ver_str "$NEW_VER" "$CUR_VER")"
+  if [ "$ver_cmp" != "1" ]; then
+    cp -f "$NEXT_MANIFEST" "$CACHE_MANIFEST" 2>/dev/null || true
+    log "Already running equal or newer OTA version (active=${CUR_VER}, candidate=${NEW_VER}); skipping apply."
+    exit 0
+  fi
 fi
 
-# 6. Verify release-signer.pub is pinned & ensure local device root-install.cap.json is bootstrapped
+# 6. Verify release-signer.pub is pinned & ALWAYS run idempotent bootstrap-cap (heals corrupt/expired/mismatched caps)
 if [ ! -s "$SIGNER_PUB_FILE" ]; then
   log "SKIP: pinned release signer public key missing at ${SIGNER_PUB_FILE} (fail-closed)"
   exit 0
@@ -321,10 +457,7 @@ if [ ! -x "$OTA_BIN" ]; then
   exit 1
 fi
 
-if [ ! -s "${ID_DIR}/root-install.cap.json" ] || [ ! -s "${ID_DIR}/sovereign.pub" ] || [ ! -s "${ID_DIR}/node-id" ]; then
-  log "Bootstrapping sovereign device OTA capability at ${ID_DIR} ..."
-  "$OTA_BIN" bootstrap-cap --identity-dir "$ID_DIR" >/dev/null
-fi
+"$OTA_BIN" bootstrap-cap --identity-dir "$ID_DIR" >/dev/null
 
 CAP_FILE="${ID_DIR}/root-install.cap.json"
 CAP_ROOT_PK="$(tr -d ' \r\n' < "${ID_DIR}/sovereign.pub")"
@@ -347,7 +480,7 @@ done
 log "Applying signed OTA version ${NEW_VER:-unknown} via ce-ota (seeds=${#SEED_PEERS[@]}, opp_lan=${#OPP_PEERS[@]}) ..."
 "$OTA_BIN" "${APPLY_ARGS[@]}"
 
-# 7. Mirror verified manifest to local LAN release-cache (:7840) so nearby laptops fetch over LAN!
+# 7. Mirror verified manifest to local LAN release-cache (ce://ota/cache) so nearby laptops fetch over LAN!
 cp -f "$NEXT_MANIFEST" "${CACHE_MANIFEST}.tmp.$$"
 mv -f "${CACHE_MANIFEST}.tmp.$$" "$CACHE_MANIFEST"
 chmod 0644 "$CACHE_MANIFEST"
