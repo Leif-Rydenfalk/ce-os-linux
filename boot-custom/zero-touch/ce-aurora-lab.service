@@ -1,0 +1,30 @@
+# [neon] 24/7 Thermal-Safe (<68C CPU) Aurora-R1 + Qwen4 Algorithmic Trading Rule Lab
+# Auto-starts on ce-os Lenovo laptops (15-31 GB RAM), governed by ce-thermald & ce-agent.slice.
+[Unit]
+Description=ce-os Aurora-R1 + Qwen4 24/7 Thermal-Safe Algorithmic Trading Rule Lab (<68C CPU) [neon]
+After=network-online.target ce-wifi-autoconnect.service ce-thermald.service
+Wants=network-online.target ce-thermald.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Slice=ce-agent.slice
+ExecStart=/usr/local/bin/ce-aurora-lab-launch.sh
+Restart=on-failure
+RestartSec=45
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=60%
+MemoryHigh=12G
+MemoryMax=14G
+TasksMax=128
+OOMScoreAdjust=300
+Environment=AURORA_MAX_TEMP_C=68.0
+Environment=AURORA_EMBARGO_DAYS=180
+Environment=AURORA_SLIPPAGE_BPS=5.0
+Environment=AURORA_COOLDOWN_SECS=60
+
+[Install]
+WantedBy=multi-user.target graphical.target

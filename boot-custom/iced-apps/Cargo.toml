@@ -1,0 +1,40 @@
+# [neon] Pure Rust `iced` Native Wayland/COSMIC Apps for ce-os (60-120 FPS on NVIDIA GTX 1650 Ti)
+# Same toolkit (`iced` + `wgpu`/Vulkan + `tiny-skia` fallback) that powers System76 COSMIC Desktop.
+[package]
+name = "ce-iced-apps"
+version = "0.2.0"
+edition = "2021"
+description = "[neon] Native iced Wayland/COSMIC Rust apps for ce-os: ce-ops, ce-chat (Kindly), ce-market-app"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[lib]
+name = "ce_iced_common"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-ops"
+path = "src/bin/ce_ops.rs"
+
+[[bin]]
+name = "ce-chat"
+path = "src/bin/ce_chat.rs"
+
+[[bin]]
+name = "ce-market-app"
+path = "src/bin/ce_market_app.rs"
+
+[[bin]]
+name = "ce-corner-island"
+path = "src/bin/ce_corner_island.rs"
+
+[dependencies]
+iced = { version = "0.13", default-features = false, features = ["wgpu", "tiny-skia", "tokio", "advanced", "fira-sans"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"
