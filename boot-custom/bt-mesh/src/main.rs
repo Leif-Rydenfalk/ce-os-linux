@@ -1163,9 +1163,10 @@ fn main() {
         }
         "beacon" => {
             // Submit a local/peer beacon JSON into local ce-bt-mesh (if running) AND persist /run/ce-os/bt-self-beacon.json
+            // NOTE: `args` already skipped argv[0] (`args[0] == "beacon"`), so flags start at index 1!
             let mut payload_raw = String::new();
             let mut bridge_addr = String::new();
-            let mut i = 2;
+            let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--payload" if i + 1 < args.len() => {
@@ -1218,6 +1219,7 @@ fn main() {
                 }
             }
             let mut sent = false;
+            let mut bridge_status: u64 = 0;
             if !bridge_addr.is_empty() {
                 let node_name = parsed["node_name"]
                     .as_str()
@@ -1236,8 +1238,10 @@ fn main() {
                     let body = serde_json::to_vec(&enriched).unwrap_or_default();
                     let hdr = json!({"op": "beacon", "node_name": node_name});
                     if write_cebt_frame(&mut stream, &hdr, &body).is_ok() {
-                        let _ = read_cebt_frame(&mut stream);
-                        sent = true;
+                        if let Ok((resp_hdr, _)) = read_cebt_frame(&mut stream) {
+                            bridge_status = resp_hdr["status"].as_u64().unwrap_or(0);
+                            sent = bridge_status == 200;
+                        }
                     }
                 }
             }
@@ -1248,6 +1252,7 @@ fn main() {
                     "bt_tether_channel": BT_TETHER_RFCOMM_CHANNEL,
                     "self_beacon": self_beacon_path.display().to_string(),
                     "forwarded_to_bridge": sent,
+                    "bridge_status": bridge_status,
                 })
             );
         }

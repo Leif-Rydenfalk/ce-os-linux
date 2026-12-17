@@ -349,9 +349,40 @@ if post_ok and bpath.is_file():
         pass
 PYSEND
 
-# 3. Also broadcast self beacon to local ce-bt-mesh daemon if running
+# 3. Also broadcast Ed25519-signed self beacon to local ce-bt-mesh daemon if running
 if command -v ce-bt-mesh >/dev/null 2>&1; then
-  ce-bt-mesh beacon --payload "$PAYLOAD" >/dev/null 2>&1 || true
+  BEACON_JSON="$(python3 - "$PAYLOAD" <<'PYBEAC' 2>/dev/null || true
+import json, os, re, sys
+from pathlib import Path
+
+d = json.loads(sys.argv[1])
+d["node_name"] = d.get("device_id") or d.get("hostname") or "ce-os-node"
+d["bt_tether_channel"] = 7
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    for kp in (os.environ.get("CE_IDENTITY_KEY", ""), "/etc/ce-os/identity/sovereign.key", str(Path.home() / ".config/ce-os/identity/sovereign.key")):
+        if kp and os.path.isfile(kp):
+            raw = Path(kp).read_bytes()
+            sk = None
+            if len(raw) == 32:
+                sk = Ed25519PrivateKey.from_private_bytes(raw)
+            else:
+                txt = raw.decode("utf-8", errors="ignore").strip()
+                if re.fullmatch(r"[0-9a-fA-F]{64}", txt):
+                    sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(txt))
+            if sk is not None:
+                pk_hex = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+                sig_hex = sk.sign(f"ce-bt-beacon-v1\n{d['node_name']}\n{pk_hex}".encode("utf-8")).hex()
+                d["ed25519_pk_hex"] = pk_hex
+                d["sig_hex"] = sig_hex
+                break
+except Exception:
+    pass
+print(json.dumps(d, separators=(",", ":")))
+PYBEAC
+)"
+  [ -n "$BEACON_JSON" ] && ce-bt-mesh beacon --payload "$BEACON_JSON" >/dev/null 2>&1 || true
 fi
 
 if [ "${1:-}" = "--print" ]; then

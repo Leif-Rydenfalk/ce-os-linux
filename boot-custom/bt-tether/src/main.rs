@@ -408,6 +408,16 @@ pub fn verify_wifi_share(
     trusted_pubkeys_hex: &[String],
     now: u64,
 ) -> Result<(), String> {
+    verify_wifi_share_with_pairing(share, expected_nonce, trusted_pubkeys_hex, false, now)
+}
+
+pub fn verify_wifi_share_with_pairing(
+    share: &SignedWifiShare,
+    expected_nonce: &str,
+    trusted_pubkeys_hex: &[String],
+    peer_is_bt_paired: bool,
+    now: u64,
+) -> Result<(), String> {
     validate_wifi_fields(&share.ssid, &share.psk)?;
     if expected_nonce.is_empty() || share.nonce_hex != expected_nonce {
         return Err("wifi share nonce mismatch (replay rejected)".into());
@@ -417,14 +427,16 @@ pub fn verify_wifi_share(
         return Err(format!("wifi share timestamp skew {}s exceeds {}s", skew, WIFI_SHARE_MAX_SKEW_SECS));
     }
     let pk_low = share.signer_pk_hex.trim().to_ascii_lowercase();
-    // FAIL-CLOSED: NEVER accept a Wi-Fi share without at least one pinned fleet/peer trust pubkey!
-    if trusted_pubkeys_hex.is_empty() {
-        return Err("no trusted fleet pubkeys configured — refusing unverified Wi-Fi share (fail-closed)".into());
-    }
-    if !trusted_pubkeys_hex
+    let in_trusted = trusted_pubkeys_hex
         .iter()
-        .any(|t| t.trim().to_ascii_lowercase() == pk_low)
-    {
+        .any(|t| t.trim().to_ascii_lowercase() == pk_low);
+    // FAIL-CLOSED on unpaired/TCP links: require pinned fleet/peer pubkey!
+    // On a real BlueZ-paired Bluetooth RFCOMM link (symmetric with gateway's verify_wifi_request),
+    // accept the paired peer's valid Ed25519 signature + nonce + timestamp and TOFU-pin its pubkey.
+    if !in_trusted && !peer_is_bt_paired {
+        if trusted_pubkeys_hex.is_empty() {
+            return Err("no trusted fleet pubkeys configured — refusing unverified Wi-Fi share (fail-closed)".into());
+        }
         return Err("wifi share signer public key not in trusted fleet set".into());
     }
     let pk_bytes = hex::decode(&pk_low).map_err(|_| "invalid signer_pk_hex".to_string())?;
@@ -446,6 +458,44 @@ pub fn verify_wifi_share(
     );
     vk.verify_strict(&msg, &sig)
         .map_err(|_| "Ed25519 signature verification failed".to_string())
+}
+
+fn is_bt_spec_paired(peer_spec: &str) -> bool {
+    let Some(rest) = peer_spec.strip_prefix("bt:") else {
+        return false;
+    };
+    let mac = rest.split('@').next().unwrap_or(rest).trim();
+    if parse_bdaddr(mac).is_err() {
+        return false;
+    }
+    Command::new("bluetoothctl")
+        .args(["info", mac])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            s.contains("Paired: yes") || s.contains("Trusted: yes")
+        })
+        .unwrap_or(false)
+}
+
+fn pin_trusted_peer_pubkey(pk_hex: &str) {
+    let p = home_dir().join(".config/ce-os/bt-trusted-peers.json");
+    let mut list: Vec<String> = fs::read_to_string(&p)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v["pubkeys"].as_array().cloned())
+        .map(|a| a.into_iter().filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase())).collect())
+        .unwrap_or_default();
+    let low = pk_hex.trim().to_ascii_lowercase();
+    if low.len() == 64 && !list.contains(&low) {
+        list.push(low);
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&p, format!("{}\n", json!({"schema": "ce-bt-trusted-peers/v1", "pubkeys": list})));
+    }
 }
 
 fn random_nonce_hex() -> String {
@@ -1377,6 +1427,14 @@ impl ClientMux {
 
     /// Request Ed25519-signed Wi-Fi credentials from the online Bluetooth gateway and verify signature + nonce + timestamp.
     pub fn request_wifi_credentials(&self, trusted_pubkeys: &[String]) -> Result<SignedWifiShare, String> {
+        self.request_wifi_credentials_for_peer(trusted_pubkeys, false)
+    }
+
+    pub fn request_wifi_credentials_for_peer(
+        &self,
+        trusted_pubkeys: &[String],
+        peer_is_bt_paired: bool,
+    ) -> Result<SignedWifiShare, String> {
         let sid = self.next_id.fetch_add(1, Ordering::Relaxed);
         let nonce = random_nonce_hex();
         let ts = now_unix();
@@ -1413,7 +1471,10 @@ impl ClientMux {
         }
         let share: SignedWifiShare = serde_json::from_value(resp["share"].clone())
             .map_err(|e| format!("malformed signed wifi share: {e}"))?;
-        verify_wifi_share(&share, &nonce, trusted_pubkeys, now_unix())?;
+        verify_wifi_share_with_pairing(&share, &nonce, trusted_pubkeys, peer_is_bt_paired, now_unix())?;
+        if peer_is_bt_paired {
+            pin_trusted_peer_pubkey(&share.signer_pk_hex);
+        }
         Ok(share)
     }
 
@@ -2082,7 +2143,8 @@ fn main() {
                     let mut wifi_ssid = String::new();
                     if request_wifi {
                         let trusted = load_trusted_wifi_pubkeys();
-                        match eps.mux.request_wifi_credentials(&trusted) {
+                        let paired = is_bt_spec_paired(&connected_peer);
+                        match eps.mux.request_wifi_credentials_for_peer(&trusted, paired) {
                             Ok(share) => {
                                 match apply_wifi_credentials(&share.ssid, &share.psk) {
                                     Ok(nm_path) => {
@@ -2169,7 +2231,8 @@ fn main() {
                 std::process::exit(1);
             });
             let trusted = load_trusted_wifi_pubkeys();
-            match mux.request_wifi_credentials(&trusted) {
+            let paired = is_bt_spec_paired(&peer);
+            match mux.request_wifi_credentials_for_peer(&trusted, paired) {
                 Ok(share) => match apply_wifi_credentials(&share.ssid, &share.psk) {
                     Ok(path) => {
                         mux.send_wifi_ack(&share.ssid, true);
@@ -2503,9 +2566,17 @@ mod tests {
         // 4. Stale timestamp (>120s skew) rejected
         assert!(verify_wifi_share(&share, nonce, &[pk_hex.clone()], now + 200).is_err());
 
-        // 5. Untrusted signer AND empty trusted set MUST BOTH be rejected (fail-closed!)
+        // 5. Untrusted signer AND empty trusted set MUST BOTH be rejected (fail-closed!) on unpaired/TCP links
         assert!(verify_wifi_share(&share, nonce, &["00".repeat(32)], now).is_err());
         assert!(verify_wifi_share(&share, nonce, &[], now).is_err());
+
+        // 5a. Two-laptop paired Bluetooth flow (distinct gateway & client keys!):
+        //     On a BlueZ-paired Bluetooth RFCOMM link, a distinct gateway key with valid Ed25519 sig + nonce succeeds,
+        //     while tampered signature STILL fails!
+        let other_client_pk = hex::encode(SigningKey::from_bytes(&[0x99u8; 32]).verifying_key().to_bytes());
+        assert!(verify_wifi_share_with_pairing(&share, nonce, &[other_client_pk.clone()], false, now).is_err());
+        assert!(verify_wifi_share_with_pairing(&share, nonce, &[other_client_pk.clone()], true, now).is_ok());
+        assert!(verify_wifi_share_with_pairing(&bad_sig, nonce, &[other_client_pk], true, now).is_err());
 
         // 5b. Unauthenticated Wi-Fi request on gateway MUST be rejected!
         assert!(verify_wifi_request(&json!({"nonce_hex": nonce}), "AA:BB:CC:DD:EE:FF", &[pk_hex.clone()], now).is_err());
