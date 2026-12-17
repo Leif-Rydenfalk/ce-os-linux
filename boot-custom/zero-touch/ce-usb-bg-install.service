@@ -1,0 +1,15 @@
+# [neon] Fast-Boot Core + Silent Background USB-C Installer (streams JSON to /run/ce-os/usb-bg-install.json)
+[Unit]
+Description=ce-os Silent Background USB-C App & Model Installer [neon]
+After=local-fs.target network.target
+ConditionPathExists=/usr/local/bin/ce-usb-bg-install
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-usb-bg-install
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

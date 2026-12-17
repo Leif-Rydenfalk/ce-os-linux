@@ -38,6 +38,9 @@ enum Message {
     LaunchOpenCodeTmux,
     DispatchCapability(String),
     DispatchResult(String),
+    OpenUrl(String),
+    TriggerMpesaTopup,
+    ApplyThrottle(u32),
 }
 
 struct CeChatApp {
@@ -278,6 +281,25 @@ impl CeChatApp {
             Message::DispatchResult(res) => {
                 self.status_line = res;
             }
+            Message::OpenUrl(url) => {
+                let u = url.clone();
+                let _ = Command::new("/usr/local/bin/ce-net-browser").arg(&u).spawn();
+                self.status_line = format!("Opened {u}");
+            }
+            Message::TriggerMpesaTopup => {
+                let _ = Command::new("/usr/local/bin/ce-ai-openclaw").spawn();
+                self.status_line = "Opened AI tab · Instant M-Pesa QR & STK Push (real pay.mpesa cell).".into();
+            }
+            Message::ApplyThrottle(pct) => {
+                let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+                let quota = if pct == 0 { "1%".to_string() } else { format!("{}%", pct * cores) };
+                for slice in ["ce-ai.slice", "ce-compute.slice"] {
+                    let _ = Command::new("systemctl")
+                        .args(["set-property", "--runtime", slice, &format!("CPUQuota={quota}")])
+                        .status();
+                }
+                self.status_line = format!("Compute throttle updated to {pct}% ({quota}).");
+            }
         }
         Task::none()
     }
@@ -344,17 +366,77 @@ impl CeChatApp {
 
         let mut msgs_col = column![].spacing(10);
         for m in active_list {
-            msgs_col = msgs_col.push(
-                container(
-                    column![
-                        text(format!("{}  ·  {}", m.speaker, m.role_tag)).size(13),
-                        text(&m.body).size(15),
-                    ]
-                    .spacing(4),
-                )
-                .padding(10)
-                .width(Length::Fill),
-            );
+            let mut bubble = column![
+                text(format!("{}  ·  {}", m.speaker, m.role_tag)).size(13),
+            ]
+            .spacing(4);
+
+            // Structured Markdown rendering inside iced chat bubbles (headings, code blocks, tables, lists)
+            let mut in_code = false;
+            let mut code_buf = Vec::new();
+            let mut detected_sites: Vec<String> = Vec::new();
+            for line in m.body.lines() {
+                let t = line.trim();
+                if t.starts_with("```") {
+                    if in_code {
+                        bubble = bubble.push(
+                            container(text(code_buf.join("\n")).size(12))
+                                .padding(8)
+                                .width(Length::Fill),
+                        );
+                        code_buf.clear();
+                        in_code = false;
+                    } else {
+                        in_code = true;
+                    }
+                    continue;
+                }
+                if in_code {
+                    code_buf.push(line);
+                    continue;
+                }
+                if let Some(pos) = t.find("https://") {
+                    let tail = &t[pos + 8..];
+                    let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '/' | ')' | ']')).unwrap_or(tail.len());
+                    if let Some(slug) = tail[..end].strip_suffix(".ce-net.com") {
+                        let url = format!("https://{slug}.ce-net.com");
+                        if !detected_sites.contains(&url) {
+                            detected_sites.push(url);
+                        }
+                    }
+                }
+                if let Some(h) = t.strip_prefix("# ") {
+                    bubble = bubble.push(text(h).size(19));
+                } else if let Some(h) = t.strip_prefix("## ") {
+                    bubble = bubble.push(text(h).size(16));
+                } else if t.starts_with('|') && t.ends_with('|') {
+                    let row_txt = t.trim_matches('|').split('|').map(str::trim).collect::<Vec<_>>().join("  |  ");
+                    bubble = bubble.push(text(row_txt).size(13));
+                } else {
+                    bubble = bubble.push(text(line).size(14));
+                }
+            }
+            if !code_buf.is_empty() {
+                bubble = bubble.push(container(text(code_buf.join("\n")).size(12)).padding(8));
+            }
+
+            // Inline interactive capability buttons inside chat bubbles
+            let mut actions = row![].spacing(6);
+            for url in detected_sites {
+                actions = actions.push(
+                    button(text(format!("Open {url}")).size(11))
+                        .on_press(Message::OpenUrl(url)),
+                );
+            }
+            if m.speaker == "Kindly" {
+                actions = actions
+                    .push(button(text("M-Pesa Pay QR").size(11)).on_press(Message::TriggerMpesaTopup))
+                    .push(button(text("Throttle 50%").size(11)).on_press(Message::ApplyThrottle(50)))
+                    .push(button(text("Run Cell").size(11)).on_press(Message::DispatchCapability("cloud.personal".into())));
+            }
+            bubble = bubble.push(actions);
+
+            msgs_col = msgs_col.push(container(bubble).padding(10).width(Length::Fill));
         }
 
         let placeholder = match self.thread {

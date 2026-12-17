@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AI · OpenClaw
+GenericName=OpenClaw Local, Mesh & Frontier AI
+Comment=1-click OpenClaw AI chat (free Qwen4-35B & SmolLM2 local/mesh + instant M-Pesa QR/STK top-up)
+Exec=/usr/local/bin/ce-ai-openclaw
+Icon=ce-obs-qwen4
+Terminal=false
+Categories=Network;Development;Utility;
+StartupNotify=true

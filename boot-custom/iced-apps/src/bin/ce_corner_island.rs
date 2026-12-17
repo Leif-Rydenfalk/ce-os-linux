@@ -77,6 +77,10 @@ struct LiveTelemetry {
     usd_per_hr: f64,
     today_kes: f64,
     monthly_proj_kes: f64,
+    usb_bg_active: bool,
+    usb_bg_percent: u32,
+    usb_bg_item: String,
+    usb_bg_message: String,
 }
 
 impl LiveTelemetry {
@@ -169,6 +173,24 @@ impl LiveTelemetry {
 
         let heavy_compute = (cpu_pct > 50.0 || ram_pct > 40.0) && throttle_pct > 0;
 
+        // Poll background USB-C installer progress (/run/ce-os/usb-bg-install.json)
+        let mut usb_bg_active = false;
+        let mut usb_bg_percent = 0u32;
+        let mut usb_bg_item = String::new();
+        let mut usb_bg_message = String::from("Still installing...");
+        if let Ok(raw) = fs::read_to_string("/run/ce-os/usb-bg-install.json") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                usb_bg_active = v["active"].as_bool().unwrap_or(false);
+                usb_bg_percent = v["percent"].as_u64().unwrap_or(0).min(100) as u32;
+                usb_bg_item = v["current_item"].as_str().unwrap_or("").to_string();
+                if let Some(m) = v["message"].as_str() {
+                    if !m.trim().is_empty() {
+                        usb_bg_message = m.trim().to_string();
+                    }
+                }
+            }
+        }
+
         Self {
             cpu_pct,
             ram_used_mb,
@@ -182,6 +204,10 @@ impl LiveTelemetry {
             usd_per_hr,
             today_kes,
             monthly_proj_kes,
+            usb_bg_active,
+            usb_bg_percent,
+            usb_bg_item,
+            usb_bg_message,
         }
     }
 }
@@ -358,6 +384,7 @@ struct CornerIslandApp {
     search_query: String,
     search_hits: Vec<SearchHit>,
     status_line: String,
+    spinner_tick: usize,
 }
 
 impl Default for CornerIslandApp {
@@ -374,6 +401,7 @@ impl Default for CornerIslandApp {
             search_query: String::new(),
             search_hits: quick_global_search(""),
             status_line: "Corner Island ready (ui.corner.island@1 · bottom-right · cgroups v2 live throttle).".into(),
+            spinner_tick: 0,
         }
     }
 }
@@ -477,6 +505,7 @@ impl CornerIslandApp {
                 self.status_line = s;
             }
             Message::Tick => {
+                self.spinner_tick = self.spinner_tick.wrapping_add(1);
                 let disk_theme = load_os_theme();
                 if disk_theme != self.theme_mode {
                     self.theme_mode = disk_theme;
@@ -501,21 +530,43 @@ impl CornerIslandApp {
             format!("● ce-os · CPU {:.0}%", self.telemetry.cpu_pct)
         };
 
-        let pill_bar = row![
+        let mut pill_bar = row![
             button(text(badge).size(13)).on_press(Message::ToggleExpanded),
             text(format!(
                 "KES {:.1}/hr (${:.2}/hr)",
                 self.telemetry.kes_per_hr, self.telemetry.usd_per_hr
             ))
             .size(13),
-            horizontal_space(),
-            button(text(if self.expanded { "Collapse" } else { "Expand" }).size(12))
-                .on_press(Message::ToggleExpanded),
-            button(text(if self.theme_mode.is_dark() { "Light" } else { "Dark" }).size(12))
-                .on_press(Message::ToggleTheme),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
+
+        if self.telemetry.usb_bg_active {
+            const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let spin = SPINNER[self.spinner_tick % SPINNER.len()];
+            let detail = if self.telemetry.usb_bg_item.is_empty() {
+                format!("{spin} {} ({}%)", self.telemetry.usb_bg_message, self.telemetry.usb_bg_percent)
+            } else {
+                format!(
+                    "{spin} {} · {} ({}%)",
+                    self.telemetry.usb_bg_message,
+                    self.telemetry.usb_bg_item,
+                    self.telemetry.usb_bg_percent
+                )
+            };
+            pill_bar = pill_bar.push(container(text(detail).size(12)).padding([3, 8]));
+        }
+
+        pill_bar = pill_bar
+            .push(horizontal_space())
+            .push(
+                button(text(if self.expanded { "Collapse" } else { "Expand" }).size(12))
+                    .on_press(Message::ToggleExpanded),
+            )
+            .push(
+                button(text(if self.theme_mode.is_dark() { "Light" } else { "Dark" }).size(12))
+                    .on_press(Message::ToggleTheme),
+            );
 
         if !self.expanded {
             return container(pill_bar).padding(10).width(Length::Fill).into();

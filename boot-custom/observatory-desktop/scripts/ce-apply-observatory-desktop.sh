@@ -17,7 +17,7 @@ WALLPAPER_LIGHT="/usr/share/backgrounds/ce-os/ce-os-daylight-planetary.png"
 WALLPAPER_DARK="/usr/share/backgrounds/ce-os/ce-os-observatory-planetary.png"
 WALLPAPER="$WALLPAPER_LIGHT"
 APP_DIR="/usr/share/applications"
-STAMP_VERSION="observatory-desktop-v5-light-default-2026.12.17"
+STAMP_VERSION="observatory-desktop-v6-win11-light-5ws-2026.12.17"
 
 ALL_USERS=0
 TARGET_USER=""
@@ -202,13 +202,14 @@ EOF
       "${ASSET_ROOT}/xfce4/terminal/terminalrc" > "${cfg}/xfce4/terminal/terminalrc"
   fi
 
-  # 4. Populate bottom dock panel launcher directories (launcher-11..17)
+  # 4. Populate bottom dock panel launcher directories (launcher-10..17, Windows-11 centered Start/Launchpad + AI)
   local -a DOCK_SPECS=(
+    "10:ce-obs-launchpad.desktop"
     "11:ce-obs-browser.desktop"
     "12:ce-obs-terminal.desktop"
     "13:ce-obs-vscode.desktop"
     "14:ce-obs-comms.desktop"
-    "15:ce-obs-qwen4.desktop"
+    "15:ce-obs-ai.desktop"
     "16:ce-obs-market.desktop"
     "17:ce-obs-games.desktop"
   )
@@ -226,37 +227,20 @@ EOF
     fi
   done
 
-  # 5. Create 6 trusted 1-click Desktop shortcuts in ~/Desktop/
-  local -a DESK_SPECS=(
-    "ce-obs-qwen4.desktop:Qwen-4-AI.desktop"
-    "ce-obs-comms.desktop:ce-comms.desktop"
-    "ce-obs-games.desktop:Emberwild.desktop"
-    "ce-obs-chrome.desktop:Google-Chrome.desktop"
-    "ce-obs-vscode.desktop:VS-Code.desktop"
-    "ce-obs-terminal.desktop:Terminal.desktop"
-  )
-  # Clean old truncated shortcut filenames if upgrading from v2
-  rm -f "${home_dir}/Desktop/Qwen-4-AI-Chat.desktop" "${home_dir}/Desktop/Emberwild-Games.desktop" 2>/dev/null || true
-
-  local dname dst
-  for spec in "${DESK_SPECS[@]}"; do
-    fname="${spec%%:*}"
-    dname="${spec#*:}"
-    src="${APP_DIR}/${fname}"
-    [ -r "$src" ] || src="${ASSET_ROOT}/applications/${fname}"
-    dst="${home_dir}/Desktop/${dname}"
-    if [ -r "$src" ]; then
-      cp -f "$src" "$dst"
-      mark_trusted_desktop "$dst"
-    fi
-  done
+  # 5. ZERO desktop icons (clean System76 COSMIC / App Library Launchpad desktop!)
+  if [ -d "${home_dir}/Desktop" ]; then
+    rm -f "${home_dir}/Desktop/"*.desktop 2>/dev/null || true
+  fi
+  if [ -x /usr/local/bin/ce-cosmic-apply ]; then
+    /usr/local/bin/ce-cosmic-apply --home "$home_dir" --theme "$theme_mode" >/dev/null 2>&1 || true
+  fi
 
   printf '%s\n' "$STAMP_VERSION" > "$stamp"
 
   if [ -n "$owner_spec" ] && [ "$(id -u)" -eq 0 ]; then
-    chown -R "$owner_spec" "${cfg}/ce-os" "${cfg}/gtk-3.0" "${cfg}/xfce4" "${home_dir}/Desktop" 2>/dev/null || true
+    chown -R "$owner_spec" "${cfg}/ce-os" "${cfg}/cosmic" "${cfg}/gtk-3.0" "${cfg}/xfce4" 2>/dev/null || true
   fi
-  log "Applied Dark Observatory XFCE4 desktop (${SANS_FONT} / ${MONO_FONT}) to ${home_dir}"
+  log "Applied COSMIC + Daylight/Observatory desktop (${SANS_FONT} / ${MONO_FONT}, zero desktop icons) to ${home_dir}"
 }
 
 apply_live_x11() {

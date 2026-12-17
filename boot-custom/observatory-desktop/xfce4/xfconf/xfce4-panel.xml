@@ -35,11 +35,12 @@
       <property name="size" type="uint" value="56"/>
       <property name="background-style" type="uint" value="0"/>
       <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
+        <value type="int" value="15"/>
         <value type="int" value="11"/>
         <value type="int" value="12"/>
         <value type="int" value="13"/>
         <value type="int" value="14"/>
-        <value type="int" value="15"/>
         <value type="int" value="16"/>
         <value type="int" value="17"/>
       </property>
@@ -98,7 +99,12 @@
         <value type="string" value="-logout-dialog"/>
       </property>
     </property>
-    <!-- Bottom Dock Pinned Launchers: Browser, Terminal, VS Code, ce.comms, Qwen 4 AI, Market, Emberwild -->
+    <!-- Bottom Dock (Windows-11 Centered Taskbar): Start/Launchpad, AI (OpenClaw), Browser, Terminal, Code Studio, Kindly Comms, Market, Games -->
+    <property name="plugin-10" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="ce-obs-launchpad.desktop"/>
+      </property>
+    </property>
     <property name="plugin-11" type="string" value="launcher">
       <property name="items" type="array">
         <value type="string" value="ce-obs-browser.desktop"/>
@@ -121,7 +127,7 @@
     </property>
     <property name="plugin-15" type="string" value="launcher">
       <property name="items" type="array">
-        <value type="string" value="ce-obs-qwen4.desktop"/>
+        <value type="string" value="ce-obs-ai.desktop"/>
       </property>
     </property>
     <property name="plugin-16" type="string" value="launcher">

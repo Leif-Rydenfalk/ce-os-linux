@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Start · Launchpad & App Store
+GenericName=Unified Launchpad + Open-Source App Store
+Comment=Windows-11 style Start Menu, all installed local apps, 65+ open-source apps & ce-net .cell/ store
+Exec=/usr/local/bin/ce-launchpad
+Icon=ce-obs-menu
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
