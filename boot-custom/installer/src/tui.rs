@@ -247,10 +247,18 @@ pub fn run_interactive_wizard(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "layer.squashfs".to_string());
+        // A checksum made from the file itself proves nothing: only one that came with the layer can.
+        let expected = match published_sha256(p) {
+            Some(want) => want,
+            None => {
+                writeln!(writer, "  {name}: NOT CHECKED, no {name}.sha256 came with it")?;
+                sha
+            }
+        };
         layers.push(SquashFsLayer {
             name,
             path: p.clone(),
-            expected_sha256: sha,
+            expected_sha256: expected,
             size_bytes: size,
         });
     }
@@ -302,4 +310,13 @@ pub fn run_interactive_wizard(
         report.plan_path.display()
     )?;
     Ok(())
+}
+
+/// The checksum published beside a layer (`<layer>.sha256`, as `sha256sum` writes it), if there is one.
+fn published_sha256(layer: &std::path::Path) -> Option<String> {
+    let mut side = layer.as_os_str().to_owned();
+    side.push(".sha256");
+    let text = std::fs::read_to_string(side).ok()?;
+    // an empty or damaged file still counts as published, so the install stops instead of skipping the check
+    Some(text.split_whitespace().next().unwrap_or("unreadable").to_ascii_lowercase())
 }

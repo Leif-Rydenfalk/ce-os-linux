@@ -18,6 +18,7 @@ import http.server
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import sqlite3
@@ -77,7 +78,7 @@ def public_listing(row, orders_by_listing):
     d = dict(row)
     d["sample"] = d["id"] in SAMPLE_LISTINGS
     d["orders_count"] = orders_by_listing.get(d["id"], 0)
-    if not str(d.get("url") or "").startswith(("https://", "http://")):
+    if not re.match(r"(https?://|sites/[\w-]+$)", str(d.get("url") or "")):
         d["url"] = ""
     return d
 
@@ -390,8 +391,9 @@ def collect_hardware_triage():
         try:
             s = socket.create_connection((ollama_host, port), timeout=0.15)
             s.close()
-            llm_backend = f"{label}@{port}"
-            break
+            if is_real_model_port(ollama_host, port, label):
+                llm_backend = f"{label}@{port}"
+                break
         except Exception:
             pass
 
@@ -426,6 +428,27 @@ def collect_hardware_triage():
     }
 
 
+def is_pod_stand_in(d):
+    """ce-pod-node answers on the model port even with no model attached: it times a ring pass over made-up numbers and
+    returns that as a chat reply, under big model names. That is a transport test, not an answer."""
+    if not isinstance(d, dict):
+        return False
+    if "ce_pod" in d:
+        return True
+    rows = d.get("data")
+    return bool(rows) and all(m.get("owned_by") in ("ce-os-solar-pod", "alice-kenya-swarm") for m in rows if isinstance(m, dict))
+
+
+def is_real_model_port(host, port, label):
+    if label != "llama-server":
+        return True
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/v1/models", timeout=1.0) as r:
+            return not is_pod_stand_in(json.loads(r.read().decode()))
+    except Exception:
+        return False
+
+
 def query_local_llm(prompt, mode="general"):
     ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
     for url, kind in (
@@ -442,7 +465,7 @@ def query_local_llm(prompt, mode="general"):
                 data = json.loads(resp.read().decode())
                 if kind == "ollama" and data.get("response"):
                     return {"ok": True, "engine": "ollama-local", "reply": data["response"]}
-                if kind == "openai" and data.get("choices"):
+                if kind == "openai" and data.get("choices") and not is_pod_stand_in(data):
                     return {"ok": True, "engine": "llama.cpp-local", "reply": data["choices"][0]["message"]["content"]}
         except Exception:
             pass
@@ -733,6 +756,11 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 req = urllib.request.Request(f"http://{ollama_host}:8081{path}{q_suffix}", method="GET")
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     raw = resp.read()
+                    if path == "/v1/models":
+                        d = json.loads(raw.decode())
+                        if is_pod_stand_in(d):  # list only what really answers: the hashing embedder
+                            d["data"] = [m for m in d["data"] if m.get("id") == "ce-pod-embed-256"]
+                            raw = json.dumps(d).encode()
                     self.send_response(resp.status)
                     self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
                     self.send_header("Access-Control-Allow-Origin", "*")
@@ -931,6 +959,9 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
         if path in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/diloco/round", "/v1/pod/power", "/v1/pod/register", "/v1/pod/deregister", "/v1/pod/prune", "/v1/pod/ring-test", "/v1/pod/federate", "/v1/pod/federation/prune", "/v1/pod/route"):
             ollama_host = os.environ.get("CE_OLLAMA_HOST", "127.0.0.1")
+            if path in ("/v1/chat/completions", "/v1/completions") and not is_real_model_port(ollama_host, 8081, "llama-server"):
+                self.send_json({"error": {"message": "No language model is attached to this server.", "type": "no_model"}}, 503)
+                return
             try:
                 raw_in = json.dumps(body).encode("utf-8")
                 hdrs = {"Content-Type": "application/json"}

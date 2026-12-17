@@ -75,6 +75,7 @@ global.current_status = "Starting ce-os";
 global.boot_progress = 0.08;
 global.frame = 0;
 global.password_mode = 0;
+global.reported = 0;
 
 fun set_milestone_text(msg) {
     global.current_status = msg;
@@ -137,7 +138,8 @@ Plymouth.SetBootProgressFunction(boot_progress_callback);
 fun status_callback(status) {
     if (status && status.SubString(0, 6) == "ce-os:") {
         set_milestone_text(status.SubString(6, status.Length()));
-    } else {
+        global.reported = 1;
+    } else if (global.reported == 0) {
         set_milestone_text(resting_text());
     }
 }
@@ -145,6 +147,7 @@ Plymouth.SetUpdateStatusFunction(status_callback);
 
 fun message_callback(text) {
     if (text && text.Length() > 0) {
+        global.reported = 1;
         set_milestone_text(text);
     }
 }

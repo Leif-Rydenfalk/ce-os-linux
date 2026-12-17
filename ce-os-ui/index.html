@@ -374,7 +374,7 @@ const safe = (v, k) => Array.isArray(v) ? v.map(x => safe(x, k))
   : typeof v !== 'string' ? v
   : k === 'payload_json' ? v
   : /^(id|.*_id|.*_slug)$/.test(k || '') ? v.replace(/[^\w.:-]/g, '')
-  : k === 'url' ? (/^https?:\/\//.test(v) ? esc(v) : '')
+  : k === 'url' ? (/^https?:\/\//.test(v) ? esc(v) : /^sites\/[\w-]+$/.test(v) ? API_BASE + '/' + v : '')
   : esc(v);
 // Answers arrive escaped; cut first and never through an entity, and show plain text where no HTML is drawn.
 const UNESC = Object.fromEntries(Object.entries(ESC).map(([c, e]) => [e, c]));
@@ -457,7 +457,7 @@ window.toggleMax = function(id) {
   document.querySelectorAll('.cell').forEach(el => el.classList.toggle('maximized', el.dataset.id === maxCellId));
 };
 
-const llmName = (b) => 'ce://llm/' + String(b).replace(/@[0-9]+$/, '');
+const llmName = (b) => b === 'offline-built-in' ? 'no model attached' : 'ce://llm/' + String(b).replace(/@[0-9]+$/, '');
 window.inspectCellDna = function(id) {
   const c = CELLS.find(x => x.id === id);
   const kv = $('dnaKv');
@@ -928,7 +928,7 @@ window.pingRustPod = async () => {
   const r = await api('/v1/chat/completions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: 'deepseek-r1-671b-nairobi', messages: [{ role: 'user', content: 'Ping Nairobi Solar Pod — start a business site' }] }) });
   await loadPodMetrics();
   renderCanvas();
-  if (r.ce_pod) toast(`Rust Pod K=5 verified in ${r.ce_pod.ring_ms}ms · Foreman=${r.ce_pod.routed_to_foreman}`);
+  toast(r.choices ? 'The model answered.' : 'No language model is attached to this server.');
 };
 window.runRustDilocoRound = async () => {
   const r = await api('/v1/diloco/round', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ node_id: 'nairobi-pod-t480', workers: 3, local_steps: 50, include_poison: true }) });
