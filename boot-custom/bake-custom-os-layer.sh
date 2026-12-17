@@ -434,7 +434,7 @@ After=bluetooth.target network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ce-bt-mesh serve --bind 0.0.0.0:0
+ExecStart=/usr/local/bin/ce-bt-mesh serve --bind 127.0.0.1:0
 Restart=always
 RestartSec=3
 
@@ -444,6 +444,14 @@ EOF
 
 ln -sfn /etc/systemd/system/ce-openrouter-bridge.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-openrouter-bridge.service"
 ln -sfn /etc/systemd/system/ce-bt-mesh.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-bt-mesh.service"
+
+# Pin fleet Ed25519 trust anchor for fail-closed Bluetooth Wi-Fi sharing (/etc/ce-os/bt-trusted-peers.json)
+mkdir -p "${STAGE}/etc/ce-os"
+if [ -s "${SCRIPT_DIR}/ota/release-signer.pub" ]; then
+  REL_PK="$(tr -d ' \r\n' < "${SCRIPT_DIR}/ota/release-signer.pub")"
+  printf '{"schema":"ce-bt-trusted-peers/v1","pubkeys":["%s"]}\n' "$REL_PK" > "${STAGE}/etc/ce-os/bt-trusted-peers.json"
+  chmod 0644 "${STAGE}/etc/ce-os/bt-trusted-peers.json"
+fi
 
 # Default passwordless auth policy (Leif directive: zero password prompts on install/daily use; 1-Click Approval Button default)
 mkdir -p "${STAGE}/etc/ce-os"
@@ -1127,7 +1135,7 @@ for opt_path in \
   "out/ota-channel/release-signer.pub"; do
   [ -e "${SCRIPT_DIR}/${opt_path}" ] && OTA_EXTRA+=("$opt_path")
 done
-for ota_bin in ce-ota ce-bt-tether ce-bt-mesh ce-resolve; do
+for ota_bin in ce-ota ce-bt-tether ce-bt-mesh ce-resolve ce-market; do
   [ -x "${BIN_DIR}/${ota_bin}" ] && OTA_EXTRA+=("bin/linux-x86_64/${ota_bin}")
 done
 OTA_REPO_EXTRA=()
@@ -1265,7 +1273,7 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
     "browser.rust-fast",
     "android.waydroid"
   ],
-  "bt_internet_pac_proxy": "DIRECT; PROXY 127.0.0.1:8118",
+  "bt_internet_pac_proxy": "PROXY 127.0.0.1:8118; DIRECT (http://127.0.0.1:8118/proxy.pac)",
   "masked_units": [],
   "display_manager": "System76 COSMIC pure-Rust Wayland auto-tiling desktop (drag-reorder, App Library Launchpad, Light/Dark OS theme switcher, ZERO desktop icons) + iced native Rust apps + NVIDIA GTX 1650 Ti 60-120 FPS",
   "wayland_session": "/usr/share/wayland-sessions/cosmic.desktop",

@@ -266,20 +266,65 @@ for dirpath, dirnames, filenames in os.walk(site_src, followlinks=False):
 index_bytes = (dest_dir / "index.html").read_bytes()
 index_sha = hashlib.sha256(index_bytes).hexdigest()
 
-# Sovereign Ed25519 node hex identity (for cloud publisher & registry)
-sovereign_hex = ""
-for pub_p in ("/etc/ce-os/identity/sovereign.pub", str(Path.home() / ".config/ce-os/identity/sovereign.pub")):
-    if os.path.isfile(pub_p):
-        cand = Path(pub_p).read_text(encoding="utf-8", errors="ignore").strip().lower()
-        if re.fullmatch(r"[0-9a-f]{64}", cand):
-            sovereign_hex = cand
-            break
+# Sovereign Ed25519 node identity + signing key (for cryptographically authenticated cloud publish)
+def load_or_create_ed25519():
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+    except Exception:
+        return None, ""
+
+    key_candidates = [
+        os.environ.get("CE_IDENTITY_KEY", ""),
+        "/etc/ce-os/identity/sovereign.key",
+        str(Path.home() / ".config/ce-os/identity/sovereign.key"),
+    ]
+    for kp in key_candidates:
+        if not kp or not os.path.isfile(kp):
+            continue
+        try:
+            raw = Path(kp).read_bytes()
+            if len(raw) == 32:
+                sk = Ed25519PrivateKey.from_private_bytes(raw)
+                return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+            txt = raw.decode("utf-8", errors="ignore").strip()
+            if re.fullmatch(r"[0-9a-fA-F]{64}", txt):
+                sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(txt))
+                return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+            if "BEGIN PRIVATE KEY" in txt:
+                from cryptography.hazmat.primitives.serialization import load_pem_private_key
+                sk = load_pem_private_key(raw, password=None)
+                if isinstance(sk, Ed25519PrivateKey):
+                    return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        except Exception:
+            continue
+
+    sk = Ed25519PrivateKey.generate()
+    pk_hex = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    raw_seed = sk.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    dst = Path.home() / ".config/ce-os/identity/sovereign.key"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(dst, raw_seed.hex().encode("ascii"), 0o600)
+        atomic_write(dst.with_suffix(".pub"), (pk_hex + "\n").encode("ascii"), 0o644)
+    except Exception:
+        pass
+    return sk, pk_hex
+
+ed25519_sk, sovereign_hex = load_or_create_ed25519()
+if not sovereign_hex:
+    for pub_p in ("/etc/ce-os/identity/sovereign.pub", str(Path.home() / ".config/ce-os/identity/sovereign.pub")):
+        if os.path.isfile(pub_p):
+            cand = Path(pub_p).read_text(encoding="utf-8", errors="ignore").strip().lower()
+            if re.fullmatch(r"[0-9a-f]{64}", cand):
+                sovereign_hex = cand
+                break
 if not sovereign_hex:
     sovereign_hex = hashlib.sha256(f"ce-deploy:{socket.gethostname()}".encode("utf-8")).hexdigest()
 
 cloud_cap = os.environ.get("CE_CLOUD_CAP", "").strip()
 if not cloud_cap:
-    for cap_p in ("/etc/ce-os/identity/qwen4-cloud.cap", str(Path.home() / ".config/ce-os/qwen4-cloud.cap")):
+    for cap_p in ("/etc/ce-os/identity/qwen4-cloud.cap", str(Path.home() / ".config/ce-os/qwen4-cloud.cap"), str(Path.home() / ".config/ce-hosting/qwen4-naming.cap")):
         if os.path.isfile(cap_p):
             cloud_cap = Path(cap_p).read_text(encoding="utf-8", errors="ignore").strip()
             break
@@ -335,11 +380,16 @@ if not local_only and cloud_url:
             "node_id": sovereign_hex,
             "files": cloud_files,
         }).encode("utf-8")
+        pub_ts = str(int(time.time()))
         pub_hdrs = {
             "Content-Type": "application/json",
             "User-Agent": "ce-deploy/2.0",
             "X-CE-Node-Id": sovereign_hex,
         }
+        if ed25519_sk is not None:
+            sig_msg = f"ce-cloud-publish-v1\n{pub_ts}\n{sovereign_hex}\n{slug}\n{hashlib.sha256(pub_body).hexdigest()}".encode("utf-8")
+            pub_hdrs["X-CE-Ts"] = pub_ts
+            pub_hdrs["X-CE-Sig"] = ed25519_sk.sign(sig_msg).hex()
         if cloud_cap:
             pub_hdrs["X-CE-Cap"] = cloud_cap
         try:

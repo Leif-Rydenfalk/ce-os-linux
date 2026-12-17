@@ -252,12 +252,28 @@ if [ -r "${PARENT_DIR}/zero-touch/ce-usb-bg-install.service" ]; then
   install -m 0644 "${PARENT_DIR}/zero-touch/ce-usb-bg-install.service" "${R}/etc/systemd/system/ce-usb-bg-install.service"
   ln -sfn /etc/systemd/system/ce-usb-bg-install.service "${R}/etc/systemd/system/multi-user.target.wants/ce-usb-bg-install.service"
 fi
-# Device heartbeat, cloud publisher, Bluetooth Wi-Fi sharing + tether, and Chrome/Firefox PAC parity (OTA == SquashFS)
+# Device heartbeat, cloud publisher, Bluetooth Wi-Fi sharing + tether, opencode/pi/skills & Chrome/Firefox PAC parity (OTA == SquashFS)
 [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.sh" ] && install -m 0755 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.sh" "${R}/usr/local/bin/ce-device-heartbeat"
 [ -r "${PARENT_DIR}/zero-touch/ce-publish-cloud.sh" ] && install -m 0755 "${PARENT_DIR}/zero-touch/ce-publish-cloud.sh" "${R}/usr/local/bin/ce-publish-cloud"
 [ -r "${PARENT_DIR}/zero-touch/ce-bt-proxy.sh" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-bt-proxy.sh" "${R}/etc/profile.d/ce-bt-proxy.sh"
-[ -r "${PARENT_DIR}/zero-touch/pi-system-prompt.md" ] && install -m 0644 "${PARENT_DIR}/zero-touch/pi-system-prompt.md" "${R}/etc/ce-os/pi-system-prompt.md"
-for bname in ce-bt-tether ce-bt-mesh ce-resolve; do
+if [ -r "${PARENT_DIR}/zero-touch/pi-system-prompt.md" ]; then
+  install -m 0644 "${PARENT_DIR}/zero-touch/pi-system-prompt.md" "${R}/etc/ce-os/pi-system-prompt.md"
+  mkdir -p "${R}/etc/skel/.pi/agent"
+  install -m 0644 "${PARENT_DIR}/zero-touch/pi-system-prompt.md" "${R}/etc/skel/.pi/agent/APPEND_SYSTEM.md"
+fi
+if [ -d "${PARENT_DIR}/opencode" ]; then
+  mkdir -p "${R}/etc/ce-os/opencode" "${R}/etc/skel/.config/opencode"
+  cp -a "${PARENT_DIR}/opencode/." "${R}/etc/ce-os/opencode/"
+  [ -r "${PARENT_DIR}/opencode/opencode-ce-os.json" ] && install -m 0644 "${PARENT_DIR}/opencode/opencode-ce-os.json" "${R}/etc/ce-os/opencode/opencode.json"
+  [ -r "${PARENT_DIR}/opencode/opencode-ce-os.json" ] && install -m 0644 "${PARENT_DIR}/opencode/opencode-ce-os.json" "${R}/etc/skel/.config/opencode/opencode.json"
+  [ -r "${PARENT_DIR}/opencode/ce-kindly-tmux.sh" ] && install -m 0755 "${PARENT_DIR}/opencode/ce-kindly-tmux.sh" "${R}/usr/local/bin/ce-kindly-tmux"
+fi
+if [ -d "${PARENT_DIR}/skills" ]; then
+  mkdir -p "${R}/usr/local/share/ce-os/skills" "${R}/etc/skel/.agents/skills"
+  cp -a "${PARENT_DIR}/skills/." "${R}/usr/local/share/ce-os/skills/"
+  cp -a "${PARENT_DIR}/skills/." "${R}/etc/skel/.agents/skills/"
+fi
+for bname in ce-bt-tether ce-bt-mesh ce-resolve ce-market; do
   [ -x "${PARENT_DIR}/bin/linux-x86_64/${bname}" ] && install -m 0755 "${PARENT_DIR}/bin/linux-x86_64/${bname}" "${R}/usr/local/bin/${bname}"
 done
 if [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.timer" ]; then
@@ -268,6 +284,29 @@ fi
 if [ -r "${PARENT_DIR}/bt-tether/ce-bt-tether.service" ]; then
   install -m 0644 "${PARENT_DIR}/bt-tether/ce-bt-tether.service" "${R}/etc/systemd/system/ce-bt-tether.service"
   ln -sfn /etc/systemd/system/ce-bt-tether.service "${R}/etc/systemd/system/multi-user.target.wants/ce-bt-tether.service"
+fi
+cat > "${R}/etc/systemd/system/ce-bt-mesh.service" <<'BTUNIT'
+[Unit]
+Description=ce-os ce-scale Bluetooth Mesh Transport & ce:// Site Host (ce://bt/mesh)
+ConditionPathExists=/usr/local/bin/ce-bt-mesh
+After=bluetooth.target network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-bt-mesh serve --bind 127.0.0.1:0
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+BTUNIT
+ln -sfn /etc/systemd/system/ce-bt-mesh.service "${R}/etc/systemd/system/multi-user.target.wants/ce-bt-mesh.service"
+if [ -s "${PARENT_DIR}/ota/release-signer.pub" ] || [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
+  PUB_SRC="${PARENT_DIR}/ota/release-signer.pub"
+  [ -s "$PUB_SRC" ] || PUB_SRC="${PARENT_DIR}/out/ota-channel/release-signer.pub"
+  REL_PK="$(tr -d ' \r\n' < "$PUB_SRC")"
+  printf '{"schema":"ce-bt-trusted-peers/v1","pubkeys":["%s"]}\n' "$REL_PK" > "${R}/etc/ce-os/bt-trusted-peers.json"
+  chmod 0644 "${R}/etc/ce-os/bt-trusted-peers.json"
 fi
 mkdir -p "${R}/etc/opt/chrome/policies/managed" "${R}/etc/chromium/policies/managed" "${R}/etc/firefox/policies" "${R}/usr/lib/firefox-esr/distribution"
 cat > "${R}/etc/opt/chrome/policies/managed/ce-bt-tether-proxy.json" <<'EOF'

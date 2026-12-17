@@ -252,43 +252,102 @@ for capf in /etc/ce-os/identity/qwen4-cloud.cap "${HOME:-/root}/.config/ce-os/qw
   fi
 done
 
-# 2. Send live heartbeat over WAN/Tailscale/LAN (or transparently over BT tether 127.0.0.1:8118)
-POST_OK=0
-if command -v curl >/dev/null 2>&1; then
-  CURL_ARGS=(-fsS --max-time 8 -X POST -H "Content-Type: application/json" -H "X-CE-Node-Id: ${NODE_ID}")
-  [ -n "$CAP_HDR" ] && CURL_ARGS+=(-H "X-CE-Cap: ${CAP_HDR}")
-  if curl "${CURL_ARGS[@]}" --data "$PAYLOAD" "$DEVICES_URL" >/dev/null 2>&1; then
-    POST_OK=1
-  fi
-  # Relay any nearby Bluetooth-only laptops discovered by ce-bt-mesh so offline BT peers also appear in ce://devices!
-  if [ "$POST_OK" = "1" ] && [ -r "$BT_BEACONS" ]; then
-    python3 - "$BT_BEACONS" "$DEVICES_URL" "$CAP_HDR" <<'PYRELAY' 2>/dev/null || true
-import json, sys, urllib.request
+# 2. Send Ed25519-signed live heartbeat over WAN/Tailscale/LAN (or transparently over BT tether 127.0.0.1:8118)
+python3 - "$PAYLOAD" "$DEVICES_URL" "$BT_BEACONS" <<'PYSEND' 2>/dev/null || true
+import hashlib, json, os, re, sys, time, urllib.request
 from pathlib import Path
 
-bpath, url, cap = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-raw = json.loads(bpath.read_text(encoding="utf-8"))
-items = raw if isinstance(raw, list) else raw.get("peers") or []
-for item in items[:16]:
-    if not isinstance(item, dict) or not (item.get("device_id") or item.get("hostname")):
-        continue
-    item = dict(item)
-    item.setdefault("source", "bluetooth-relay")
-    transports = list(item.get("transports") or [])
-    if "bluetooth" not in transports:
-        transports.append("bluetooth")
-    item["transports"] = transports
-    hdrs = {"Content-Type": "application/json"}
-    if cap:
-        hdrs["X-CE-Cap"] = cap
-    req = urllib.request.Request(url, data=json.dumps(item).encode("utf-8"), method="POST", headers=hdrs)
+payload_str, url, beacons_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+payload_bytes = payload_str.encode("utf-8")
+
+def load_or_create_sk():
     try:
-        urllib.request.urlopen(req, timeout=4).read()
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+    except Exception:
+        return None, ""
+    for kp in (
+        os.environ.get("CE_IDENTITY_KEY", ""),
+        "/etc/ce-os/identity/sovereign.key",
+        str(Path.home() / ".config/ce-os/identity/sovereign.key"),
+    ):
+        if not kp or not os.path.isfile(kp):
+            continue
+        try:
+            raw = Path(kp).read_bytes()
+            if len(raw) == 32:
+                sk = Ed25519PrivateKey.from_private_bytes(raw)
+                return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+            txt = raw.decode("utf-8", errors="ignore").strip()
+            if re.fullmatch(r"[0-9a-fA-F]{64}", txt):
+                sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(txt))
+                return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+            if "BEGIN PRIVATE KEY" in txt:
+                from cryptography.hazmat.primitives.serialization import load_pem_private_key
+                sk = load_pem_private_key(raw, password=None)
+                if isinstance(sk, Ed25519PrivateKey):
+                    return sk, sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        except Exception:
+            continue
+    sk = Ed25519PrivateKey.generate()
+    pk_hex = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    dst = Path.home() / ".config/ce-os/identity/sovereign.key"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(sk.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()).hex(), encoding="ascii")
+        os.chmod(dst, 0o600)
+        dst.with_suffix(".pub").write_text(pk_hex + "\n", encoding="ascii")
     except Exception:
         pass
-PYRELAY
-  fi
-fi
+    return sk, pk_hex
+
+sk, pk_hex = load_or_create_sk()
+cap_hdr = ""
+for capf in (
+    "/etc/ce-os/identity/qwen4-cloud.cap",
+    str(Path.home() / ".config/ce-os/qwen4-cloud.cap"),
+    str(Path.home() / ".config/ce-hosting/qwen4-naming.cap"),
+):
+    if os.path.isfile(capf):
+        cap_hdr = Path(capf).read_text(encoding="utf-8", errors="ignore").strip()
+        break
+
+def send_signed(body_bytes: bytes) -> bool:
+    ts = str(int(time.time()))
+    hdrs = {"Content-Type": "application/json", "User-Agent": "ce-device-heartbeat/2.0"}
+    if sk is not None and pk_hex:
+        sig = sk.sign(f"ce-devices-hb-v1\n{ts}\n{pk_hex}\n{hashlib.sha256(body_bytes).hexdigest()}".encode("utf-8")).hex()
+        hdrs["X-CE-Node-Id"] = pk_hex
+        hdrs["X-CE-Ts"] = ts
+        hdrs["X-CE-Sig"] = sig
+    if cap_hdr:
+        hdrs["X-CE-Cap"] = cap_hdr
+    req = urllib.request.Request(url, data=body_bytes, method="POST", headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+post_ok = send_signed(payload_bytes)
+bpath = Path(beacons_arg)
+if post_ok and bpath.is_file():
+    try:
+        raw = json.loads(bpath.read_text(encoding="utf-8"))
+        items = raw if isinstance(raw, list) else raw.get("peers") or []
+        for item in items[:16]:
+            if not isinstance(item, dict) or not (item.get("device_id") or item.get("hostname")):
+                continue
+            item = dict(item)
+            item.setdefault("source", "bluetooth-relay")
+            transports = list(item.get("transports") or [])
+            if "bluetooth" not in transports:
+                transports.append("bluetooth")
+            item["transports"] = transports
+            send_signed(json.dumps(item, separators=(",", ":")).encode("utf-8"))
+    except Exception:
+        pass
+PYSEND
 
 # 3. Also broadcast self beacon to local ce-bt-mesh daemon if running
 if command -v ce-bt-mesh >/dev/null 2>&1; then

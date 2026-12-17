@@ -32,7 +32,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub const BT_SERVICE_UUID: &str = "ce5ca1e0-0001-4000-8000-00805f9b34fb";
 pub const BLE_GATT_SERVICE_UUID: &str = "ce5ca1e0-0002-4000-8000-00805f9b34fb";
 pub const BT_RFCOMM_CHANNEL: u8 = 17;
-pub const BT_TETHER_RFCOMM_CHANNEL: u8 = 5;
+pub const BT_TETHER_RFCOMM_CHANNEL: u8 = 7;
 pub const CEBT_MAGIC: &[u8; 4] = b"CEBT";
 const MAX_BEACON_CACHE: usize = 256;
 const MAX_BEACON_BODY_BYTES: usize = 16_384;
@@ -1161,8 +1161,98 @@ fn main() {
                 }
             }
         }
+        "beacon" => {
+            // Submit a local/peer beacon JSON into local ce-bt-mesh (if running) AND persist /run/ce-os/bt-self-beacon.json
+            let mut payload_raw = String::new();
+            let mut bridge_addr = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--payload" if i + 1 < args.len() => {
+                        payload_raw = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--bridge" if i + 1 < args.len() => {
+                        bridge_addr = args[i + 1].clone();
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if payload_raw.is_empty() {
+                eprintln!("[ce-bt-mesh] ERROR: beacon requires --payload <json>");
+                std::process::exit(2);
+            }
+            let parsed: Value = match serde_json::from_str::<Value>(&payload_raw) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    eprintln!("[ce-bt-mesh] ERROR: --payload must be a JSON object");
+                    std::process::exit(2);
+                }
+            };
+            let self_beacon_path = PathBuf::from(
+                env::var("CE_BT_SELF_BEACON_PATH").unwrap_or_else(|_| "/run/ce-os/bt-self-beacon.json".into()),
+            );
+            if let Some(parent) = self_beacon_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let self_tmp = self_beacon_path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+            if fs::write(&self_tmp, format!("{}\n", parsed).as_bytes()).is_ok() {
+                let _ = fs::rename(&self_tmp, &self_beacon_path);
+            }
+
+            // Discover local running ce-bt-mesh bridge if --bridge omitted
+            if bridge_addr.is_empty() {
+                let reg = reg_dir().join("net.bluetooth.mesh.cell.json");
+                if let Ok(raw) = fs::read_to_string(&reg) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(ep) = v["local_endpoint"].as_str().or_else(|| v["endpoint"].as_str()) {
+                            bridge_addr = ep
+                                .trim_start_matches("http://")
+                                .trim_start_matches("https://")
+                                .trim_end_matches('/')
+                                .to_string();
+                        }
+                    }
+                }
+            }
+            let mut sent = false;
+            if !bridge_addr.is_empty() {
+                let node_name = parsed["node_name"]
+                    .as_str()
+                    .or_else(|| parsed["device_id"].as_str())
+                    .or_else(|| parsed["hostname"].as_str())
+                    .unwrap_or("ce-os-node")
+                    .to_string();
+                let mut enriched = parsed.clone();
+                if let Some(obj) = enriched.as_object_mut() {
+                    obj.entry("node_name").or_insert_with(|| json!(node_name));
+                    obj.entry("bt_tether_channel").or_insert_with(|| json!(BT_TETHER_RFCOMM_CHANNEL));
+                }
+                if let Ok(mut stream) = TcpStream::connect(&bridge_addr) {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                    let body = serde_json::to_vec(&enriched).unwrap_or_default();
+                    let hdr = json!({"op": "beacon", "node_name": node_name});
+                    if write_cebt_frame(&mut stream, &hdr, &body).is_ok() {
+                        let _ = read_cebt_frame(&mut stream);
+                        sent = true;
+                    }
+                }
+            }
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "bt_tether_channel": BT_TETHER_RFCOMM_CHANNEL,
+                    "self_beacon": self_beacon_path.display().to_string(),
+                    "forwarded_to_bridge": sent,
+                })
+            );
+        }
         _ => {
-            eprintln!("Usage: ce-bt-mesh [status | host <dir> --name <slug> | serve | fetch <ce://site/slug>]");
+            eprintln!("Usage: ce-bt-mesh [status | host <dir> --name <slug> | serve | fetch <ce://site/slug> | beacon --payload <json>]");
             std::process::exit(2);
         }
     }
@@ -1220,7 +1310,7 @@ mod tests {
             "ed25519_pk_hex": pk_a,
             "sig_hex": sig_a,
             "bt_mac": "AA:BB:CC:DD:EE:11",
-            "bt_tether_channel": 5,
+            "bt_tether_channel": 7,
             "internet_gateway": true,
         }))
         .unwrap();
@@ -1228,7 +1318,7 @@ mod tests {
         let (bhdr, bbody) = read_cebt_frame(&mut bs).unwrap();
         assert_eq!(bhdr["status"], 200);
         let bjson: Value = serde_json::from_slice(&bbody).unwrap();
-        assert_eq!(bjson["bt_tether_channel"], 5);
+        assert_eq!(bjson["bt_tether_channel"], 7);
         assert_eq!(bjson["peers"].as_array().unwrap().len(), 1);
         assert_eq!(bjson["peers"][0]["node_name"], "macbook-gw");
 

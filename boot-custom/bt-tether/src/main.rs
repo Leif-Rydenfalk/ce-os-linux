@@ -417,10 +417,13 @@ pub fn verify_wifi_share(
         return Err(format!("wifi share timestamp skew {}s exceeds {}s", skew, WIFI_SHARE_MAX_SKEW_SECS));
     }
     let pk_low = share.signer_pk_hex.trim().to_ascii_lowercase();
-    if !trusted_pubkeys_hex.is_empty()
-        && !trusted_pubkeys_hex
-            .iter()
-            .any(|t| t.trim().to_ascii_lowercase() == pk_low)
+    // FAIL-CLOSED: NEVER accept a Wi-Fi share without at least one pinned fleet/peer trust pubkey!
+    if trusted_pubkeys_hex.is_empty() {
+        return Err("no trusted fleet pubkeys configured — refusing unverified Wi-Fi share (fail-closed)".into());
+    }
+    if !trusted_pubkeys_hex
+        .iter()
+        .any(|t| t.trim().to_ascii_lowercase() == pk_low)
     {
         return Err("wifi share signer public key not in trusted fleet set".into());
     }
@@ -492,14 +495,79 @@ fn load_or_generate_signing_key() -> SigningKey {
     key
 }
 
+fn wifi_req_signing_bytes(ts_unix: u64, nonce_hex: &str, requester_pk_hex: &str) -> Vec<u8> {
+    format!("ce-bt-wifi-req-v1\n{ts_unix}\n{nonce_hex}\n{requester_pk_hex}").into_bytes()
+}
+
+fn verify_wifi_request(req: &Value, peer_label: &str, trusted_pubkeys: &[String], now: u64) -> Result<String, String> {
+    let nonce = req["nonce_hex"].as_str().unwrap_or("").trim();
+    let req_pk = req["requester_pk_hex"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let req_sig = req["sig_hex"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let ts_unix = req["ts_unix"].as_u64().unwrap_or(0);
+    if nonce.len() < 16 || req_pk.len() != 64 || req_sig.len() != 128 {
+        return Err("wifi request requires Ed25519 signature (nonce_hex, ts_unix, requester_pk_hex, sig_hex)".into());
+    }
+    let skew = (now as i64) - (ts_unix as i64);
+    if skew.abs() > WIFI_SHARE_MAX_SKEW_SECS {
+        return Err("wifi request timestamp outside +-120s window".into());
+    }
+    let pk_bytes = hex::decode(&req_pk).map_err(|_| "invalid requester_pk_hex".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| "bad requester_pk_hex length".to_string())?;
+    let vk = VerifyingKey::from_bytes(&pk_arr).map_err(|_| "invalid requester Ed25519 key".to_string())?;
+    let sig_bytes = hex::decode(&req_sig).map_err(|_| "invalid requester sig_hex".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| "bad requester sig_hex length".to_string())?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let msg = wifi_req_signing_bytes(ts_unix, nonce, &req_pk);
+    vk.verify_strict(&msg, &sig)
+        .map_err(|_| "requester Ed25519 signature invalid".to_string())?;
+
+    // Authorization check: requester must EITHER be in trusted fleet pubkeys OR (on real Bluetooth RFCOMM)
+    // be an explicitly BlueZ-paired peer! NEVER disclose Wi-Fi PSK to an unauthenticated/unpaired device.
+    let in_trusted = trusted_pubkeys
+        .iter()
+        .any(|t| t.trim().to_ascii_lowercase() == req_pk);
+    let is_bt_mac = parse_bdaddr(peer_label).is_ok();
+    let bt_paired = if is_bt_mac {
+        Command::new("bluetoothctl")
+            .args(["info", peer_label])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                s.contains("Paired: yes") || s.contains("Trusted: yes")
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if !in_trusted && !bt_paired {
+        return Err("requester not in trusted fleet pubkeys and not a paired Bluetooth device".into());
+    }
+    Ok(nonce.to_string())
+}
+
 fn load_trusted_wifi_pubkeys() -> Vec<String> {
     let mut keys = Vec::new();
+    let mut push_hex = |s: &str| {
+        let p = s.trim().to_ascii_lowercase();
+        if p.len() == 64 && hex::decode(&p).is_ok() && !keys.contains(&p) {
+            keys.push(p);
+        }
+    };
     if let Ok(env_k) = env::var("CE_BT_TRUSTED_PUBKEYS") {
         for part in env_k.split(',') {
-            let p = part.trim().to_ascii_lowercase();
-            if p.len() == 64 && hex::decode(&p).is_ok() {
-                keys.push(p);
-            }
+            push_hex(part);
+        }
+    }
+    // Also read pinned OS release/fleet signer pubkey so every fresh ce-os laptop has a fail-closed trust anchor
+    for pub_file in [
+        PathBuf::from("/etc/ce-os/ota/release-signer.pub"),
+        PathBuf::from("/etc/ce-os/identity/sovereign.pub"),
+    ] {
+        if let Ok(raw) = fs::read_to_string(&pub_file) {
+            push_hex(&raw);
         }
     }
     for path in [
@@ -511,10 +579,7 @@ fn load_trusted_wifi_pubkeys() -> Vec<String> {
                 if let Some(arr) = v.as_array().or_else(|| v["pubkeys"].as_array()) {
                     for item in arr {
                         if let Some(s) = item.as_str() {
-                            let p = s.trim().to_ascii_lowercase();
-                            if p.len() == 64 && hex::decode(&p).is_ok() && !keys.contains(&p) {
-                                keys.push(p);
-                            }
+                            push_hex(s);
                         }
                     }
                 }
@@ -649,7 +714,13 @@ pub fn apply_wifi_credentials_to_dirs(
     if let Some(parent) = wifi_conf_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let conf_txt = format!("SSID=\"{ssid}\"\nPSK=\"{psk}\"\n");
+    let esc = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`")
+    };
+    let conf_txt = format!("SSID=\"{}\"\nPSK=\"{}\"\n", esc(ssid), esc(psk));
     let _ = fs::write(wifi_conf_path, conf_txt);
     #[cfg(target_os = "linux")]
     {
@@ -861,30 +932,35 @@ pub fn run_gateway_session(
             }
             KIND_WIFI_REQUEST => {
                 let req: Value = serde_json::from_slice(&frame.payload).unwrap_or_else(|_| json!({}));
-                let nonce = req["nonce_hex"].as_str().unwrap_or("").trim().to_string();
-                if nonce.len() < 16 {
-                    let err_payload = serde_json::to_vec(&json!({"ok": false, "error": "nonce_hex required"})).unwrap_or_default();
-                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
-                } else if let Some((ssid, psk)) = read_active_wifi_credentials() {
-                    let key = load_or_generate_signing_key();
-                    let host = fs::read_to_string("/etc/hostname")
-                        .unwrap_or_else(|_| "ce-os-gateway".into())
-                        .trim()
-                        .to_string();
-                    match sign_wifi_share(&key, &ssid, &psk, &nonce, now_unix(), &host) {
-                        Ok(signed) => {
-                            let payload = serde_json::to_vec(&json!({"ok": true, "share": signed})).unwrap_or_default();
-                            eprintln!("[ce-bt-tether gateway] sending Ed25519-signed Wi-Fi credentials (ssid={}) to {}", ssid, peer_label);
-                            send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload });
-                        }
-                        Err(e) => {
-                            let err_payload = serde_json::to_vec(&json!({"ok": false, "error": e})).unwrap_or_default();
+                let trusted = load_trusted_wifi_pubkeys();
+                match verify_wifi_request(&req, &peer_label, &trusted, now_unix()) {
+                    Err(auth_err) => {
+                        let err_payload = serde_json::to_vec(&json!({"ok": false, "error": auth_err})).unwrap_or_default();
+                        send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
+                    }
+                    Ok(nonce) => {
+                        if let Some((ssid, psk)) = read_active_wifi_credentials() {
+                            let key = load_or_generate_signing_key();
+                            let host = fs::read_to_string("/etc/hostname")
+                                .unwrap_or_else(|_| "ce-os-gateway".into())
+                                .trim()
+                                .to_string();
+                            match sign_wifi_share(&key, &ssid, &psk, &nonce, now_unix(), &host) {
+                                Ok(signed) => {
+                                    let payload = serde_json::to_vec(&json!({"ok": true, "share": signed})).unwrap_or_default();
+                                    eprintln!("[ce-bt-tether gateway] sending Ed25519-signed Wi-Fi credentials (ssid={}) to authenticated peer {}", ssid, peer_label);
+                                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload });
+                                }
+                                Err(e) => {
+                                    let err_payload = serde_json::to_vec(&json!({"ok": false, "error": e})).unwrap_or_default();
+                                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
+                                }
+                            }
+                        } else {
+                            let err_payload = serde_json::to_vec(&json!({"ok": false, "error": "gateway has no active Wi-Fi credentials to share"})).unwrap_or_default();
                             send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
                         }
                     }
-                } else {
-                    let err_payload = serde_json::to_vec(&json!({"ok": false, "error": "gateway has no active Wi-Fi credentials to share"})).unwrap_or_default();
-                    send_frame(&writer, &metrics, Frame { kind: KIND_WIFI_SHARE, stream_id: frame.stream_id, payload: err_payload });
                 }
             }
             KIND_WIFI_ACK => {
@@ -1303,10 +1379,17 @@ impl ClientMux {
     pub fn request_wifi_credentials(&self, trusted_pubkeys: &[String]) -> Result<SignedWifiShare, String> {
         let sid = self.next_id.fetch_add(1, Ordering::Relaxed);
         let nonce = random_nonce_hex();
+        let ts = now_unix();
+        let my_key = load_or_generate_signing_key();
+        let my_pk_hex = hex::encode(my_key.verifying_key().to_bytes());
+        let sig = my_key.sign(&wifi_req_signing_bytes(ts, &nonce, &my_pk_hex));
         let (tx, rx) = mpsc::channel();
         self.wifi_waiters.lock().unwrap().insert(sid, tx);
         let req_payload = serde_json::to_vec(&json!({
             "nonce_hex": nonce,
+            "ts_unix": ts,
+            "requester_pk_hex": my_pk_hex,
+            "sig_hex": hex::encode(sig.to_bytes()),
             "requester_host": fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "ce-os-client".into()).trim(),
         }))
         .unwrap_or_default();
@@ -1817,11 +1900,21 @@ fn open_client_link(transport: &str) -> Result<LinkStream, String> {
 }
 
 fn has_internet() -> bool {
-    TcpStream::connect_timeout(
-        &"1.1.1.1:443".parse::<SocketAddr>().unwrap(),
-        Duration::from_millis(1200),
-    )
-    .is_ok()
+    for ep in ["1.1.1.1:443", "8.8.8.8:443"] {
+        if let Ok(addr) = ep.parse::<SocketAddr>() {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).is_ok() {
+                return true;
+            }
+        }
+    }
+    if let Ok(mut addrs) = "coms.ce-net.com:443".to_socket_addrs() {
+        if let Some(addr) = addrs.next() {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn main() {
@@ -2410,8 +2503,12 @@ mod tests {
         // 4. Stale timestamp (>120s skew) rejected
         assert!(verify_wifi_share(&share, nonce, &[pk_hex.clone()], now + 200).is_err());
 
-        // 5. Untrusted signer rejected when trusted set is configured
+        // 5. Untrusted signer AND empty trusted set MUST BOTH be rejected (fail-closed!)
         assert!(verify_wifi_share(&share, nonce, &["00".repeat(32)], now).is_err());
+        assert!(verify_wifi_share(&share, nonce, &[], now).is_err());
+
+        // 5b. Unauthenticated Wi-Fi request on gateway MUST be rejected!
+        assert!(verify_wifi_request(&json!({"nonce_hex": nonce}), "AA:BB:CC:DD:EE:FF", &[pk_hex.clone()], now).is_err());
 
         // 6. Control character injection in SSID rejected
         assert!(sign_wifi_share(&key, "Bad\nSSID", "supersecret123", nonce, now, "host").is_err());
@@ -2431,6 +2528,13 @@ mod tests {
 
     #[test]
     fn e2e_bluetooth_wifi_share_and_pac_proxy_over_mux() {
+        let test_key_path = env::temp_dir().join(format!("ce-bt-e2e-key-{}", now_unix()));
+        let seed = [0x77u8; 32];
+        fs::write(&test_key_path, hex::encode(seed)).unwrap();
+        let sk = SigningKey::from_bytes(&seed);
+        let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+        env::set_var("CE_BT_SIGNING_KEY", &test_key_path);
+        env::set_var("CE_BT_TRUSTED_PUBKEYS", &pk_hex);
         env::set_var("CE_BT_SHARE_SSID", "GecoTribe-Office");
         env::set_var("CE_BT_SHARE_PSK", "kenya-solar-2026");
 
@@ -2446,8 +2550,8 @@ mod tests {
         let client_link = LinkStream::Tcp(TcpStream::connect(gw_addr).unwrap());
         let eps = start_client_with_link(client_link, "online-laptop-1".into(), "127.0.0.1:19740".into()).unwrap();
 
-        // 1. Offline laptop requests & verifies Ed25519-signed Wi-Fi credentials from online gateway!
-        let share = eps.mux.request_wifi_credentials(&[]).unwrap();
+        // 1. Offline laptop requests & verifies Ed25519-signed Wi-Fi credentials from online gateway (fail-closed pinned key)!
+        let share = eps.mux.request_wifi_credentials(&[pk_hex]).unwrap();
         assert_eq!(share.ssid, "GecoTribe-Office");
         assert_eq!(share.psk, "kenya-solar-2026");
         eps.mux.send_wifi_ack(&share.ssid, true);
@@ -2464,5 +2568,6 @@ mod tests {
             "PAC must prioritize PROXY before DIRECT for Chromium failover, got: {}",
             pac_resp
         );
+        let _ = fs::remove_file(&test_key_path);
     }
 }
