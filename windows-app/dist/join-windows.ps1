@@ -1,4 +1,4 @@
-﻿# ce-net.com/win — 1-Command Native Windows 10/11 Mesh Joiner & ce-os App Installer
+# ce-net.com/win — 1-Command Native Windows 10/11 Mesh Joiner & ce-os App Installer
 # Usage (Windows PowerShell, zero Admin required, never wipes Windows):
 #   irm https://ce-net.com/win | iex
 #
