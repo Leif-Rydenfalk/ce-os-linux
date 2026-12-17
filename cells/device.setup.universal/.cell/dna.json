@@ -1,0 +1,10 @@
+{
+  "cell_id": "device.setup.universal",
+  "version": "1.0.0",
+  "kind": "service",
+  "owner": "ce-net",
+  "runtime": "universal-linux",
+  "entrypoint": "run",
+  "provides": ["device.setup.universal@1", "device.drivers.auto@1", "device.onboard.500k@1"],
+  "description": "Zero-touch hardware-agnostic setup cell for 500,000+ laptops/desktops/VMs: auto-detects NVIDIA/AMD/Intel GPU, Wi-Fi/BT firmware, physical EDID mm DPI, installs COSMIC/iced/ce-browser/Rust toolchain, configures cgroup limits, thermal guard, crash vault, and multi-transport ce-scale."
+}

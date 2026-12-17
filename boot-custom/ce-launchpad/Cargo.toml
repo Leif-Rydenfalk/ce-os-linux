@@ -1,0 +1,31 @@
+# [neon] ce-launchpad — Unified Windows-11-Style Launchpad + Open-Source & ce-net Network App Store (ui.launchpad.store@1)
+[package]
+name = "ce-launchpad"
+version = "1.0.0"
+edition = "2021"
+description = "[neon] Native iced Rust Unified Launchpad + Open-Source & ce-net Network App Store replacing desktop icons"
+license = "MIT"
+authors = ["[neon] ce-net"]
+
+[lib]
+name = "ce_launchpad"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ce-launchpad"
+path = "src/main.rs"
+
+[features]
+default = ["wgpu"]
+wgpu = ["iced/wgpu"]
+
+[dependencies]
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "advanced", "fira-sans"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+opt-level = "s"

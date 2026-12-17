@@ -1,0 +1,30 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "ui.launchpad.store@1",
+  "cell_id": "ui.launchpad.store",
+  "name": "ui.launchpad.store",
+  "display_name": "Unified Launchpad + Open-Source App Store",
+  "version": "1.0.0",
+  "kind": "ui-launcher",
+  "owner": "ce-net",
+  "runtime": "rust-iced",
+  "ce_uri": "ce://ui/launchpad",
+  "entrypoint": "/usr/local/bin/ce-launchpad",
+  "provides": [
+    "ui.launchpad.store@1",
+    "ui.startmenu.win11@1",
+    "apps.store.unified@1"
+  ],
+  "consumes": [
+    "registry.oss-apps@1",
+    "market.catalog@1",
+    "net.uri.resolve@1"
+  ],
+  "ui": {
+    "dock_button": true,
+    "replaces_desktop_icons": true,
+    "style": "windows11-light-ce-net",
+    "theme_default": "light",
+    "supports_dark_mode": true
+  }
+}

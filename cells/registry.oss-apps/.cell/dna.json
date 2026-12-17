@@ -1,0 +1,19 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "registry.oss-apps@1",
+  "cell_id": "registry.oss-apps",
+  "name": "registry.oss-apps",
+  "display_name": "Curated Open-Source App Registry (65+ Apps)",
+  "version": "1.0.0",
+  "kind": "registry",
+  "owner": "ce-net",
+  "ce_uri": "ce://registry/oss-apps",
+  "catalog_path": "/opt/ce-os/cells/registry.oss-apps/catalog.json",
+  "preinstall_profile_path": "/opt/ce-os/cells/registry.oss-apps/preinstall-profile.json",
+  "provides": [
+    "registry.oss-apps@1",
+    "apps.catalog.oss@1",
+    "apps.preinstall.profile@1"
+  ],
+  "consumes": []
+}

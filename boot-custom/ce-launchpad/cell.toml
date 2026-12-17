@@ -1,0 +1,22 @@
+# [neon] ui.launchpad.store@1 — Unified Launchpad + Network App Store
+[cell]
+api = "ui.launchpad.store"
+kind = "ui"
+crate = "ce-launchpad"
+entrypoint = "/usr/local/bin/ce-launchpad"
+ce_uri = "ce://ui/launchpad"
+owner = "ce-net"
+depends_on = ["registry.oss-apps", "net.uri.resolve"]
+
+[ui]
+dock_button = true
+replaces_desktop_icons = true
+style = "windows11-light-ce-net"
+default_theme = "light"
+supports_dark_mode = true
+toolkit = "iced@0.13"
+
+[limits]
+disk_bytes = 67108864
+memory_bytes = 201326592
+

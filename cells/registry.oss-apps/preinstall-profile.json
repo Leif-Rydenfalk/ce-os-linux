@@ -1,0 +1,68 @@
+{
+  "schema": "ce-os/preinstall-profile@1",
+  "profile": "kenya-windows11-oss-flagship",
+  "description": "Default pre-install suite for USB-C stick (CEPAYLOAD/bg-install) and device.setup.universal: full Microsoft Office & creative clones, torrents, media player, code studio + Qwen4-35B-A3B + fast small model.",
+  "fast_boot_core": true,
+  "background_usb_install_status": "/run/ce-os/usb-bg-install.json",
+  "apt_packages": [
+    "libreoffice",
+    "libreoffice-writer",
+    "libreoffice-calc",
+    "libreoffice-impress",
+    "gimp",
+    "inkscape",
+    "krita",
+    "audacity",
+    "kdenlive",
+    "qbittorrent",
+    "vlc"
+  ],
+  "optional_apt_or_flatpak": [
+    {
+      "id": "vscodium",
+      "friendly_name": "Code Studio (VSCodium)",
+      "apt": "codium",
+      "flatpak": "com.vscodium.codium",
+      "deb_url": "https://github.com/VSCodium/vscodium/releases/latest"
+    }
+  ],
+  "llm_models": [
+    {
+      "id": "qwen4-35b-a3b",
+      "role": "deep_primary",
+      "gguf_hint": "Qwen4-35B-A3B-Q4_K_M.gguf",
+      "ram_min_gb": 16,
+      "fallback_mesh": true,
+      "cost": "free_local"
+    },
+    {
+      "id": "qwen2.5-coder-1.5b",
+      "role": "fast_small_primary",
+      "gguf_hint": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+      "ollama_tag": "qwen2.5-coder:1.5b",
+      "ram_min_gb": 4,
+      "cost": "free_local"
+    },
+    {
+      "id": "smollm2-1.7b",
+      "role": "fast_small_backup",
+      "gguf_hint": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+      "ollama_tag": "smollm2:1.7b",
+      "ram_min_gb": 4,
+      "cost": "free_local"
+    }
+  ],
+  "friendly_aliases": {
+    "libreoffice-writer": "Word (LibreOffice Writer)",
+    "libreoffice-calc": "Excel (LibreOffice Calc)",
+    "libreoffice-impress": "PowerPoint (LibreOffice Impress)",
+    "gimp": "Photo Editor (GIMP)",
+    "krita": "Digital Paint (Krita)",
+    "inkscape": "Vector Design (Inkscape)",
+    "kdenlive": "Video Editor (Kdenlive)",
+    "audacity": "Audio Studio (Audacity)",
+    "qbittorrent": "Torrents (qBittorrent)",
+    "vlc": "Media Player (VLC)",
+    "vscodium": "Code Studio (VSCodium)"
+  }
+}
