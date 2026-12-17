@@ -173,7 +173,7 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
-        let r = r.min(w as f32 * 0.5).min(h as f32 * 0.5);
+        let r = r.min(3.0).min(w as f32 * 0.5).min(h as f32 * 0.5);
         let x0 = x as f32;
         let y0 = y as f32;
         let x1 = (x + w) as f32;
@@ -204,7 +204,7 @@ impl Canvas {
         thickness: f32,
         c: Rgba,
     ) {
-        let r = r.min(w as f32 * 0.5).min(h as f32 * 0.5);
+        let r = r.min(3.0).min(w as f32 * 0.5).min(h as f32 * 0.5);
         let x0 = x as f32;
         let y0 = y as f32;
         let x1 = (x + w) as f32;
@@ -413,65 +413,33 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
 }
 
 // ============================================================================
-// Shared Visual Motifs (Obsidian #07090d + Geometric Orbital Emblem)
+// Shared Visual Motifs (Obsidian #070807 + Geometric Orbital Emblem)
 // ============================================================================
 
 fn paint_obsidian_backdrop(c: &mut Canvas) {
-    c.fill_vertical_gradient(Rgba::from_hex("#07090D"), Rgba::from_hex("#0C1220"));
-    c.draw_radial_glow(
-        c.w as f32 * 0.5,
-        c.h as f32 * 0.24,
-        460.0,
-        Rgba::rgba(56, 189, 248, 30),
-    );
-    c.draw_radial_glow(
-        c.w as f32 * 0.78,
-        c.h as f32 * 0.78,
-        360.0,
-        Rgba::rgba(167, 139, 250, 22),
-    );
-    c.draw_subtle_grid(36, Rgba::rgba(148, 163, 184, 18));
+    c.draw_subtle_grid(36, Rgba::rgba(255, 255, 255, 9));
 }
 
+/// The ce-net reticle: an open ring, one amber block at its centre and an amber bar leaving through the gap (the same
+/// geometry as the logo, 20-unit ring in a 64-unit box). `r` is the ring's radius in pixels. Flat, no glow.
+fn draw_reticle(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
+    use std::f32::consts::{FRAC_PI_4, TAU};
+    let k = r / 20.0;
+    let (ink, amber) = (Rgba::from_hex("#F2F3EF"), Rgba::from_hex("#F5A524"));
+    c.draw_arc_ring(cx, cy, r, 7.0 * k, FRAC_PI_4, TAU - FRAC_PI_4, ink);
+    let px = |v: f32| v.round() as i32;
+    c.fill_rect(px(cx - 5.0 * k), px(cy - 5.0 * k), px(10.0 * k), px(10.0 * k), amber);
+    c.fill_rect(px(cx + 11.0 * k), px(cy - 3.0 * k), px(19.0 * k), px(6.0 * k), amber);
+}
+
+/// The mark inside its thin bearing track with the one block that travels on it.
 fn draw_orbital_emblem(c: &mut Canvas, cx: f32, cy: f32, scale: f32) {
-    let cyan = Rgba::from_hex("#38BDF8");
-    let violet = Rgba::from_hex("#A78BFA");
-    let slate = Rgba::rgba(148, 163, 184, 70);
-
-    c.draw_radial_glow(cx, cy, 98.0 * scale, Rgba::rgba(56, 189, 248, 42));
-    // Outer segmented geometric ring
-    c.draw_arc_ring(cx, cy, 68.0 * scale, 2.4 * scale, 0.0, std::f32::consts::TAU, slate);
-    c.draw_arc_ring(cx, cy, 68.0 * scale, 3.6 * scale, -0.95, 1.55, cyan);
-    c.draw_arc_ring(cx, cy, 68.0 * scale, 3.2 * scale, 2.35, 3.95, violet);
-
-    // Inner counter-rotating ring
-    c.draw_arc_ring(
-        cx,
-        cy,
-        44.0 * scale,
-        2.0 * scale,
-        0.0,
-        std::f32::consts::TAU,
-        Rgba::rgba(56, 189, 248, 60),
-    );
-    c.draw_arc_ring(cx, cy, 44.0 * scale, 3.0 * scale, 0.6, 2.7, cyan);
-    c.draw_arc_ring(cx, cy, 44.0 * scale, 2.5 * scale, 3.6, 5.1, violet);
-
-    // Core sovereign cell node
-    c.fill_circle(cx, cy, 13.0 * scale, Rgba::from_hex("#0F172A"));
-    c.draw_arc_ring(cx, cy, 13.0 * scale, 2.6 * scale, 0.0, std::f32::consts::TAU, cyan);
-    c.fill_circle(cx, cy, 5.0 * scale, Rgba::from_hex("#F8FAFC"));
-
-    // Orbiting cyan & violet mesh satellites
-    let ox1 = cx + 68.0 * scale * (-0.55f32).cos();
-    let oy1 = cy + 68.0 * scale * (-0.55f32).sin();
-    c.draw_radial_glow(ox1, oy1, 18.0 * scale, Rgba::rgba(56, 189, 248, 120));
-    c.fill_circle(ox1, oy1, 5.5 * scale, Rgba::from_hex("#F8FAFC"));
-
-    let ox2 = cx + 44.0 * scale * (2.35f32).cos();
-    let oy2 = cy + 44.0 * scale * (2.35f32).sin();
-    c.draw_radial_glow(ox2, oy2, 16.0 * scale, Rgba::rgba(167, 139, 250, 120));
-    c.fill_circle(ox2, oy2, 4.5 * scale, violet);
+    let track = 68.0 * scale;
+    c.draw_arc_ring(cx, cy, track, 1.5 * scale, 0.0, std::f32::consts::TAU, Rgba::rgba(255, 255, 255, 46));
+    draw_reticle(c, cx - 4.0 * scale, cy, 27.0 * scale);
+    let (ox, oy) = (cx + track * (-0.55f32).cos(), cy + track * (-0.55f32).sin());
+    let d = (9.0 * scale).round() as i32;
+    c.fill_rect(ox.round() as i32 - d / 2, oy.round() as i32 - d / 2, d, d, Rgba::from_hex("#F5A524"));
 }
 
 fn draw_badge(c: &mut Canvas, x: i32, y: i32, text: &str, fg: Rgba, bg: Rgba, border: Rgba) -> i32 {
@@ -489,7 +457,7 @@ fn draw_badge(c: &mut Canvas, x: i32, y: i32, text: &str, fg: Rgba, bg: Rgba, bo
 // ============================================================================
 
 pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
-    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#07090D"));
+    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#070807"));
     paint_obsidian_backdrop(&mut c);
 
     // Top subtle hardware telemetry strip
@@ -498,7 +466,7 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
         30,
         "CE-OS UEFI BOOTLOADER 2.12  |  SECURE ED25519 VERIFIED",
         2,
-        Rgba::from_hex("#64748B"),
+        Rgba::from_hex("#5D625B"),
         false,
     );
     draw_badge(
@@ -506,20 +474,20 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
         1060,
         22,
         "UEFI / GPT",
-        Rgba::from_hex("#38BDF8"),
-        Rgba::rgba(56, 189, 248, 28),
-        Rgba::rgba(56, 189, 248, 110),
+        Rgba::from_hex("#F5A524"),
+        Rgba::rgba(245, 165, 36, 22),
+        Rgba::rgba(245, 165, 36, 110),
     );
 
     // Geometric brand mark + wordmark
     draw_orbital_emblem(&mut c, 640.0, 138.0, 0.72);
-    c.draw_text_centered(640, 206, "ce-os", 5, Rgba::from_hex("#F8FAFC"), true);
+    c.draw_text_centered(640, 206, "ce-os", 5, Rgba::from_hex("#F2F3EF"), true);
     c.draw_text_centered(
         640,
         252,
         "SOVEREIGN CELL OS  ·  ED25519 MESH FABRIC",
         2,
-        Rgba::from_hex("#7C8BA1"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
 
@@ -528,8 +496,8 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
     let my = 294;
     let mw = 680;
     let mh = 276;
-    c.fill_rounded_rect(mx, my, mw, mh, 18.0, Rgba::rgba(15, 23, 42, 210));
-    c.stroke_rounded_rect(mx, my, mw, mh, 18.0, 1.5, Rgba::from_hex("#22304A"));
+    c.fill_rounded_rect(mx, my, mw, mh, 18.0, Rgba::rgba(13, 15, 13, 210));
+    c.stroke_rounded_rect(mx, my, mw, mh, 18.0, 1.5, Rgba::from_hex("#2C312C"));
 
     let entries = [
         ("Boot ce-os Live", "Instant Wayland desktop from USB", false),
@@ -553,7 +521,7 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
     for (idx, (title, sub, active)) in entries.iter().enumerate() {
         let ey = my + 18 + (idx as i32) * 61;
         if *active {
-            c.fill_rounded_rect(mx + 16, ey, mw - 32, 54, 12.0, Rgba::rgba(56, 189, 248, 36));
+            c.fill_rounded_rect(mx + 16, ey, mw - 32, 54, 12.0, Rgba::rgba(245, 165, 36, 22));
             c.stroke_rounded_rect(
                 mx + 16,
                 ey,
@@ -561,24 +529,24 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
                 54,
                 12.0,
                 1.6,
-                Rgba::from_hex("#38BDF8"),
+                Rgba::from_hex("#F5A524"),
             );
             // Left cyan indicator bar
-            c.fill_rounded_rect(mx + 22, ey + 10, 5, 34, 2.5, Rgba::from_hex("#38BDF8"));
-            c.draw_text(mx + 42, ey + 10, title, 2, Rgba::from_hex("#F8FAFC"), true);
-            c.draw_text(mx + 42, ey + 31, sub, 1, Rgba::from_hex("#94A3B8"), false);
+            c.fill_rounded_rect(mx + 22, ey + 10, 5, 34, 2.5, Rgba::from_hex("#F5A524"));
+            c.draw_text(mx + 42, ey + 10, title, 2, Rgba::from_hex("#F2F3EF"), true);
+            c.draw_text(mx + 42, ey + 31, sub, 1, Rgba::from_hex("#8A8F87"), false);
             c.draw_text(
                 mx + mw - 122,
                 ey + 20,
                 "ENTER >",
                 2,
-                Rgba::from_hex("#38BDF8"),
+                Rgba::from_hex("#F5A524"),
                 true,
             );
         } else {
-            c.fill_rounded_rect(mx + 16, ey, mw - 32, 54, 12.0, Rgba::rgba(17, 24, 39, 120));
-            c.draw_text(mx + 42, ey + 10, title, 2, Rgba::from_hex("#CBD5E1"), false);
-            c.draw_text(mx + 42, ey + 31, sub, 1, Rgba::from_hex("#64748B"), false);
+            c.fill_rounded_rect(mx + 16, ey, mw - 32, 54, 12.0, Rgba::rgba(20, 22, 20, 120));
+            c.draw_text(mx + 42, ey + 10, title, 2, Rgba::from_hex("#F2F3EF"), false);
+            c.draw_text(mx + 42, ey + 31, sub, 1, Rgba::from_hex("#5D625B"), false);
         }
     }
 
@@ -586,14 +554,14 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
     let bx = 360;
     let by = 602;
     let bw = 560;
-    c.fill_rounded_rect(bx, by, bw, 10, 5.0, Rgba::from_hex("#162033"));
-    c.fill_rounded_rect(bx, by, 392, 10, 5.0, Rgba::from_hex("#38BDF8"));
+    c.fill_rounded_rect(bx, by, bw, 10, 5.0, Rgba::from_hex("#1C1F1C"));
+    c.fill_rounded_rect(bx, by, 392, 10, 5.0, Rgba::from_hex("#F5A524"));
     c.draw_text_centered(
         640,
         by + 20,
         "Auto-booting selected mode in 3 s",
         2,
-        Rgba::from_hex("#7C8BA1"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
 
@@ -603,7 +571,7 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
         674,
         "[UP/DOWN] Select    [ENTER] Boot    [E] Kernel Args    [C] Console    ce-net",
         2,
-        Rgba::from_hex("#4B5B73"),
+        Rgba::from_hex("#5D625B"),
         false,
     );
 
@@ -615,24 +583,22 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
 // ============================================================================
 
 pub fn render_plymouth_splash_preview(out_path: &Path) -> Result<()> {
-    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#07090D"));
+    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#070807"));
     paint_obsidian_backdrop(&mut c);
 
     // Extra centered orbital aura
-    c.draw_radial_glow(640.0, 260.0, 240.0, Rgba::rgba(56, 189, 248, 34));
-    c.draw_radial_glow(640.0, 260.0, 150.0, Rgba::rgba(167, 139, 250, 28));
 
     // Large geometric dual-ring orbital centerpiece
     draw_orbital_emblem(&mut c, 640.0, 250.0, 1.35);
 
     // Crisp fade-in wordmark
-    c.draw_text_centered(640, 372, "ce-os", 6, Rgba::from_hex("#F8FAFC"), true);
+    c.draw_text_centered(640, 372, "ce-os", 6, Rgba::from_hex("#F2F3EF"), true);
     c.draw_text_centered(
         640,
         426,
         "SOVEREIGN MESH OPERATING SYSTEM",
         2,
-        Rgba::from_hex("#7C8BA1"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
 
@@ -640,23 +606,22 @@ pub fn render_plymouth_splash_preview(out_path: &Path) -> Result<()> {
     let bx = 410;
     let by = 472;
     let bw = 460;
-    c.fill_rounded_rect(bx, by, bw, 10, 5.0, Rgba::from_hex("#162033"));
-    c.stroke_rounded_rect(bx, by, bw, 10, 5.0, 1.0, Rgba::from_hex("#24344D"));
-    c.fill_rounded_rect(bx, by, 352, 10, 5.0, Rgba::from_hex("#38BDF8"));
-    c.draw_radial_glow((bx + 352) as f32, (by + 5) as f32, 22.0, Rgba::rgba(56, 189, 248, 120));
+    c.fill_rounded_rect(bx, by, bw, 10, 5.0, Rgba::from_hex("#1C1F1C"));
+    c.stroke_rounded_rect(bx, by, bw, 10, 5.0, 1.0, Rgba::from_hex("#2C312C"));
+    c.fill_rounded_rect(bx, by, 352, 10, 5.0, Rgba::from_hex("#F5A524"));
 
     // Real systemd boot milestones panel
     let px = 370;
     let py = 508;
     let pw = 540;
     let ph = 132;
-    c.fill_rounded_rect(px, py, pw, ph, 14.0, Rgba::rgba(15, 23, 42, 185));
-    c.stroke_rounded_rect(px, py, pw, ph, 14.0, 1.2, Rgba::from_hex("#1E2D45"));
+    c.fill_rounded_rect(px, py, pw, ph, 14.0, Rgba::rgba(13, 15, 13, 185));
+    c.stroke_rounded_rect(px, py, pw, ph, 14.0, 1.2, Rgba::from_hex("#2C312C"));
 
     let milestones = [
-        ("[OK]", "Initializing kernel & GPU fabric...", Rgba::from_hex("#34D399"), Rgba::from_hex("#94A3B8")),
-        ("[OK]", "Starting sovereign controller...", Rgba::from_hex("#34D399"), Rgba::from_hex("#94A3B8")),
-        ("[>>]", "Joining ce-scale mesh...", Rgba::from_hex("#38BDF8"), Rgba::from_hex("#F8FAFC")),
+        ("[OK]", "Initializing kernel & GPU fabric...", Rgba::from_hex("#9BD16B"), Rgba::from_hex("#8A8F87")),
+        ("[OK]", "Starting sovereign controller...", Rgba::from_hex("#9BD16B"), Rgba::from_hex("#8A8F87")),
+        ("[>>]", "Joining ce-scale mesh...", Rgba::from_hex("#F5A524"), Rgba::from_hex("#F2F3EF")),
     ];
     for (i, (tag, msg, tag_c, msg_c)) in milestones.iter().enumerate() {
         let my = py + 20 + (i as i32) * 34;
@@ -669,7 +634,7 @@ pub fn render_plymouth_splash_preview(out_path: &Path) -> Result<()> {
         674,
         "PLYMOUTH KMS SPLASH  ·  DRIVERS: SIMPLEDRM/I915/AMDGPU  ·  ce-net",
         2,
-        Rgba::from_hex("#475569"),
+        Rgba::from_hex("#5D625B"),
         false,
     );
 
@@ -684,26 +649,26 @@ fn draw_installer_chrome(c: &mut Canvas, active_step: usize, subtitle: &str) {
     paint_obsidian_backdrop(c);
 
     // Main floating installer window frame
-    c.fill_rounded_rect(28, 22, 1224, 676, 20.0, Rgba::rgba(12, 17, 29, 235));
-    c.stroke_rounded_rect(28, 22, 1224, 676, 20.0, 1.5, Rgba::from_hex("#1F2E47"));
+    c.fill_rounded_rect(28, 22, 1224, 676, 20.0, Rgba::rgba(13, 15, 13, 235));
+    c.stroke_rounded_rect(28, 22, 1224, 676, 20.0, 1.5, Rgba::from_hex("#2C312C"));
 
     // Header bar
-    c.fill_rounded_rect(28, 22, 1224, 66, 20.0, Rgba::rgba(17, 24, 39, 245));
-    c.fill_rect(28, 72, 1224, 16, Rgba::rgba(17, 24, 39, 245));
-    c.fill_rect(28, 88, 1224, 1, Rgba::from_hex("#1F2E47"));
+    c.fill_rounded_rect(28, 22, 1224, 66, 20.0, Rgba::rgba(20, 22, 20, 245));
+    c.fill_rect(28, 72, 1224, 16, Rgba::rgba(20, 22, 20, 245));
+    c.fill_rect(28, 88, 1224, 1, Rgba::from_hex("#2C312C"));
 
     draw_orbital_emblem(c, 68.0, 55.0, 0.28);
-    c.draw_text(98, 42, "ce-installer", 3, Rgba::from_hex("#F8FAFC"), true);
-    c.draw_text(336, 48, subtitle, 2, Rgba::from_hex("#7C8BA1"), false);
+    c.draw_text(98, 42, "ce-installer", 3, Rgba::from_hex("#F2F3EF"), true);
+    c.draw_text(336, 48, subtitle, 2, Rgba::from_hex("#8A8F87"), false);
 
     draw_badge(
         c,
         1014,
         41,
         "ED25519 CE-CAP OK",
-        Rgba::from_hex("#34D399"),
-        Rgba::rgba(52, 211, 153, 28),
-        Rgba::rgba(52, 211, 153, 120),
+        Rgba::from_hex("#9BD16B"),
+        Rgba::rgba(155, 209, 107, 28),
+        Rgba::rgba(155, 209, 107, 120),
     );
 
     // 4-step progress ribbon
@@ -721,21 +686,21 @@ fn draw_installer_chrome(c: &mut Canvas, active_step: usize, subtitle: &str) {
         let step_num = idx + 1;
         let (bg, border, fg) = if step_num < active_step {
             (
-                Rgba::rgba(52, 211, 153, 24),
-                Rgba::rgba(52, 211, 153, 110),
-                Rgba::from_hex("#34D399"),
+                Rgba::rgba(155, 209, 107, 24),
+                Rgba::rgba(155, 209, 107, 110),
+                Rgba::from_hex("#9BD16B"),
             )
         } else if step_num == active_step {
             (
-                Rgba::rgba(56, 189, 248, 36),
-                Rgba::from_hex("#38BDF8"),
-                Rgba::from_hex("#F8FAFC"),
+                Rgba::rgba(245, 165, 36, 22),
+                Rgba::from_hex("#F5A524"),
+                Rgba::from_hex("#F2F3EF"),
             )
         } else {
             (
-                Rgba::rgba(17, 24, 39, 160),
-                Rgba::from_hex("#1E293B"),
-                Rgba::from_hex("#64748B"),
+                Rgba::rgba(20, 22, 20, 160),
+                Rgba::from_hex("#2C312C"),
+                Rgba::from_hex("#5D625B"),
             )
         };
         c.fill_rounded_rect(sx, sy, sw, sh, 10.0, bg);
@@ -753,14 +718,14 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
     let surf = Rgba::from_hex(&skin.surface);
 
     let card_bg = if selected {
-        Rgba::rgba(22, 34, 52, 245)
+        Rgba::rgba(28, 31, 28, 245)
     } else {
-        Rgba::rgba(15, 22, 36, 225)
+        Rgba::rgba(13, 15, 13, 225)
     };
     let card_border = if selected {
         accent
     } else {
-        Rgba::from_hex("#23324A")
+        Rgba::from_hex("#2C312C")
     };
     c.fill_rounded_rect(x, y, w, h, 14.0, card_bg);
     c.stroke_rounded_rect(x, y, w, h, 14.0, if selected { 2.4 } else { 1.2 }, card_border);
@@ -780,7 +745,7 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
         );
         c.fill_rect(px + 2, py + row, pw - 4, 1, col);
     }
-    c.stroke_rounded_rect(px, py, pw, ph, 8.0, 1.0, Rgba::rgba(148, 163, 184, 55));
+    c.stroke_rounded_rect(px, py, pw, ph, 8.0, 1.0, Rgba::rgba(255, 255, 255, 55));
 
     // Render authentic chrome style inside miniature thumbnail
     match skin.chrome_style.as_str() {
@@ -826,7 +791,7 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
             px + pw - 118,
             py + 6,
             "SELECTED",
-            Rgba::from_hex("#07130E"),
+            Rgba::from_hex("#070807"),
             accent,
             accent,
         );
@@ -838,7 +803,7 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
         y + 110,
         &skin.name,
         2,
-        Rgba::from_hex("#F8FAFC"),
+        Rgba::from_hex("#F2F3EF"),
         true,
     );
     c.draw_text(
@@ -854,7 +819,7 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
         y + 146,
         &truncate_str(&skin.tagline, 54),
         1,
-        Rgba::from_hex("#94A3B8"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
 
@@ -866,13 +831,13 @@ fn draw_skin_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, skin: &SkinSpe
         y + 161,
         &format!("COMPOSITOR: {}  |  CHROME: {}", skin.compositor.to_uppercase(), skin.chrome_style.to_uppercase()),
         1,
-        Rgba::from_hex("#64748B"),
+        Rgba::from_hex("#5D625B"),
         false,
     );
 }
 
 pub fn render_installer_skin_picker_preview(out_path: &Path) -> Result<()> {
-    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#07090D"));
+    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#070807"));
     draw_installer_chrome(
         &mut c,
         2,
@@ -902,7 +867,7 @@ pub fn render_installer_skin_picker_preview(out_path: &Path) -> Result<()> {
         ry,
         "DEVICE ROLE:",
         2,
-        Rgba::from_hex("#94A3B8"),
+        Rgba::from_hex("#8A8F87"),
         true,
     );
     let roles = [
@@ -922,36 +887,36 @@ pub fn render_installer_skin_picker_preview(out_path: &Path) -> Result<()> {
     for (_, label, active) in roles {
         let w = Canvas::text_width(label, 2) + 34;
         if active {
-            c.fill_rounded_rect(rx, ry - 8, w, 34, 10.0, Rgba::rgba(16, 185, 129, 38));
-            c.stroke_rounded_rect(rx, ry - 8, w, 34, 10.0, 1.6, Rgba::from_hex("#10B981"));
-            c.draw_text(rx + 16, ry + 1, label, 2, Rgba::from_hex("#F8FAFC"), true);
+            c.fill_rounded_rect(rx, ry - 8, w, 34, 10.0, Rgba::rgba(155, 209, 107, 38));
+            c.stroke_rounded_rect(rx, ry - 8, w, 34, 10.0, 1.6, Rgba::from_hex("#9BD16B"));
+            c.draw_text(rx + 16, ry + 1, label, 2, Rgba::from_hex("#F2F3EF"), true);
         } else {
-            c.fill_rounded_rect(rx, ry - 8, w, 34, 10.0, Rgba::rgba(17, 24, 39, 180));
-            c.stroke_rounded_rect(rx, ry - 8, w, 34, 10.0, 1.1, Rgba::from_hex("#243247"));
-            c.draw_text(rx + 16, ry + 1, label, 2, Rgba::from_hex("#94A3B8"), false);
+            c.fill_rounded_rect(rx, ry - 8, w, 34, 10.0, Rgba::rgba(20, 22, 20, 180));
+            c.stroke_rounded_rect(rx, ry - 8, w, 34, 10.0, 1.1, Rgba::from_hex("#2C312C"));
+            c.draw_text(rx + 16, ry + 1, label, 2, Rgba::from_hex("#8A8F87"), false);
         }
         rx += w + 14;
     }
 
     // Bottom action bar
-    c.fill_rect(28, 616, 1224, 1, Rgba::from_hex("#1F2E47"));
+    c.fill_rect(28, 616, 1224, 1, Rgba::from_hex("#2C312C"));
     c.draw_text(
         54,
         644,
         "TARGET: /dev/nvme0n1 (512.1 GB)  |  USB /dev/sda PROTECTED  |  ce-net",
         2,
-        Rgba::from_hex("#64748B"),
+        Rgba::from_hex("#5D625B"),
         false,
     );
 
     // Next Step button
-    c.fill_rounded_rect(932, 630, 294, 44, 12.0, Rgba::from_hex("#38BDF8"));
+    c.fill_rounded_rect(932, 630, 294, 44, 12.0, Rgba::from_hex("#F5A524"));
     c.draw_text_centered(
         1079,
         645,
         "NEXT: MESH & BUILDER >",
         2,
-        Rgba::from_hex("#07090D"),
+        Rgba::from_hex("#070807"),
         true,
     );
 
@@ -963,7 +928,7 @@ pub fn render_installer_skin_picker_preview(out_path: &Path) -> Result<()> {
 // ============================================================================
 
 pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
-    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#07090D"));
+    let mut c = Canvas::new(PREVIEW_W, PREVIEW_H, Rgba::from_hex("#070807"));
     draw_installer_chrome(
         &mut c,
         4,
@@ -975,15 +940,15 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
     let lw = 564;
 
     // Target disk card
-    c.fill_rounded_rect(lx, 156, lw, 114, 14.0, Rgba::rgba(15, 23, 42, 225));
-    c.stroke_rounded_rect(lx, 156, lw, 114, 14.0, 1.3, Rgba::from_hex("#22324A"));
-    c.draw_text(lx + 18, 170, "TARGET DISK & SAFETY LOCK", 2, Rgba::from_hex("#38BDF8"), true);
+    c.fill_rounded_rect(lx, 156, lw, 114, 14.0, Rgba::rgba(13, 15, 13, 225));
+    c.stroke_rounded_rect(lx, 156, lw, 114, 14.0, 1.3, Rgba::from_hex("#2C312C"));
+    c.draw_text(lx + 18, 170, "TARGET DISK & SAFETY LOCK", 2, Rgba::from_hex("#F5A524"), true);
     c.draw_text(
         lx + 18,
         198,
         "/dev/nvme0n1  ·  Samsung PM991a NVMe 512.1 GB (UEFI/GPT)",
         1,
-        Rgba::from_hex("#F8FAFC"),
+        Rgba::from_hex("#F2F3EF"),
         true,
     );
     c.draw_text(
@@ -991,28 +956,28 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
         216,
         "CONSENT: ERASE-NVME0N1   |   SKIN: foreman-observatory   |   ROLE: Full Desktop",
         1,
-        Rgba::from_hex("#94A3B8"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
-    c.fill_rounded_rect(lx + 18, 236, lw - 36, 22, 6.0, Rgba::rgba(251, 191, 36, 24));
+    c.fill_rounded_rect(lx + 18, 236, lw - 36, 22, 6.0, Rgba::rgba(245, 165, 36, 22));
     c.draw_text(
         lx + 26,
         243,
         "PROTECTED: /dev/sda (SanDisk Live USB 31.0 GB) EXCLUDED AUTOMATICALLY",
         1,
-        Rgba::from_hex("#FBBF24"),
+        Rgba::from_hex("#F5A524"),
         true,
     );
 
     // SHA-256 SquashFS Layer Verification Table
-    c.fill_rounded_rect(lx, 286, lw, 212, 14.0, Rgba::rgba(15, 23, 42, 225));
-    c.stroke_rounded_rect(lx, 286, lw, 212, 14.0, 1.3, Rgba::from_hex("#22324A"));
+    c.fill_rounded_rect(lx, 286, lw, 212, 14.0, Rgba::rgba(13, 15, 13, 225));
+    c.stroke_rounded_rect(lx, 286, lw, 212, 14.0, 1.3, Rgba::from_hex("#2C312C"));
     c.draw_text(
         lx + 18,
         302,
         "SQUASHFS SHA-256 INTEGRITY VERIFICATION",
         2,
-        Rgba::from_hex("#34D399"),
+        Rgba::from_hex("#9BD16B"),
         true,
     );
 
@@ -1023,14 +988,14 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
     ];
     for (idx, (name, sz, hash)) in layers.iter().enumerate() {
         let ly = 338 + (idx as i32) * 50;
-        c.fill_rounded_rect(lx + 16, ly, lw - 32, 42, 8.0, Rgba::rgba(17, 24, 39, 190));
-        c.draw_text(lx + 26, ly + 8, name, 2, Rgba::from_hex("#F8FAFC"), false);
+        c.fill_rounded_rect(lx + 16, ly, lw - 32, 42, 8.0, Rgba::rgba(20, 22, 20, 190));
+        c.draw_text(lx + 26, ly + 8, name, 2, Rgba::from_hex("#F2F3EF"), false);
         c.draw_text(
             lx + 26,
             ly + 27,
             &format!("SHA256: {hash}  ({sz})"),
             1,
-            Rgba::from_hex("#7C8BA1"),
+            Rgba::from_hex("#8A8F87"),
             false,
         );
         draw_badge(
@@ -1038,21 +1003,21 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
             lx + lw - 128,
             ly + 7,
             "VERIFIED",
-            Rgba::from_hex("#34D399"),
-            Rgba::rgba(52, 211, 153, 28),
-            Rgba::rgba(52, 211, 153, 120),
+            Rgba::from_hex("#9BD16B"),
+            Rgba::rgba(155, 209, 107, 28),
+            Rgba::rgba(155, 209, 107, 120),
         );
     }
 
     // Sovereign Identity + Owner Ceilings summary box
-    c.fill_rounded_rect(lx, 514, lw, 84, 14.0, Rgba::rgba(15, 23, 42, 225));
-    c.stroke_rounded_rect(lx, 514, lw, 84, 14.0, 1.3, Rgba::from_hex("#22324A"));
+    c.fill_rounded_rect(lx, 514, lw, 84, 14.0, Rgba::rgba(13, 15, 13, 225));
+    c.stroke_rounded_rect(lx, 514, lw, 84, 14.0, 1.3, Rgba::from_hex("#2C312C"));
     c.draw_text(
         lx + 18,
         528,
         "SOVEREIGN IDENTITY & OWNER CEILINGS",
         2,
-        Rgba::from_hex("#A78BFA"),
+        Rgba::from_hex("#8A8F87"),
         true,
     );
     c.draw_text(
@@ -1060,7 +1025,7 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
         554,
         "NODE: ce-node-a94e12f08c31   |   MESH: tech-shop.ce-net.com",
         1,
-        Rgba::from_hex("#F8FAFC"),
+        Rgba::from_hex("#F2F3EF"),
         false,
     );
     c.draw_text(
@@ -1068,21 +1033,21 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
         572,
         "CEILINGS: AC-POWER-ONLY=ON  |  NON-METERED-WIFI=ON  |  PAUSE=Super+Shift+P",
         1,
-        Rgba::from_hex("#94A3B8"),
+        Rgba::from_hex("#8A8F87"),
         false,
     );
 
     // Right column: Live 7-step execution log + Builder Kit card
     let rx = 640;
     let rw = 586;
-    c.fill_rounded_rect(rx, 156, rw, 442, 14.0, Rgba::rgba(15, 23, 42, 225));
-    c.stroke_rounded_rect(rx, 156, rw, 442, 14.0, 1.3, Rgba::from_hex("#22324A"));
+    c.fill_rounded_rect(rx, 156, rw, 442, 14.0, Rgba::rgba(13, 15, 13, 225));
+    c.stroke_rounded_rect(rx, 156, rw, 442, 14.0, 1.3, Rgba::from_hex("#2C312C"));
     c.draw_text(
         rx + 20,
         172,
         "LIVE PROVISIONING PIPELINE",
         2,
-        Rgba::from_hex("#F8FAFC"),
+        Rgba::from_hex("#F2F3EF"),
         true,
     );
 
@@ -1110,24 +1075,24 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
         let py = 208 + (idx as i32) * 53;
         let (bg, tag_c, title_c) = match state {
             1 => (
-                Rgba::rgba(52, 211, 153, 16),
-                Rgba::from_hex("#34D399"),
-                Rgba::from_hex("#E2E8F0"),
+                Rgba::rgba(155, 209, 107, 16),
+                Rgba::from_hex("#9BD16B"),
+                Rgba::from_hex("#F2F3EF"),
             ),
             2 => (
-                Rgba::rgba(56, 189, 248, 30),
-                Rgba::from_hex("#38BDF8"),
-                Rgba::from_hex("#F8FAFC"),
+                Rgba::rgba(245, 165, 36, 22),
+                Rgba::from_hex("#F5A524"),
+                Rgba::from_hex("#F2F3EF"),
             ),
             _ => (
-                Rgba::rgba(17, 24, 39, 130),
-                Rgba::from_hex("#64748B"),
-                Rgba::from_hex("#64748B"),
+                Rgba::rgba(20, 22, 20, 130),
+                Rgba::from_hex("#5D625B"),
+                Rgba::from_hex("#5D625B"),
             ),
         };
         c.fill_rounded_rect(rx + 18, py, rw - 36, 46, 9.0, bg);
         if *state == 2 {
-            c.stroke_rounded_rect(rx + 18, py, rw - 36, 46, 9.0, 1.4, Rgba::from_hex("#38BDF8"));
+            c.stroke_rounded_rect(rx + 18, py, rw - 36, 46, 9.0, 1.4, Rgba::from_hex("#F5A524"));
         }
         c.draw_text(rx + 30, py + 9, tag, 2, tag_c, true);
         c.draw_text(rx + 92, py + 9, title, 2, title_c, *state == 2);
@@ -1137,28 +1102,27 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
             detail,
             1,
             if *state == 2 {
-                Rgba::from_hex("#38BDF8")
+                Rgba::from_hex("#F5A524")
             } else {
-                Rgba::from_hex("#7C8BA1")
+                Rgba::from_hex("#8A8F87")
             },
             false,
         );
     }
 
     // Bottom overall progress bar
-    c.fill_rect(28, 616, 1224, 1, Rgba::from_hex("#1F2E47"));
+    c.fill_rect(28, 616, 1224, 1, Rgba::from_hex("#2C312C"));
     c.draw_text(
         54,
         630,
         "INSTALLING CE-OS  ·  BUILDER KIT + CE-PUBLISH *.CE-NET.COM",
         2,
-        Rgba::from_hex("#CBD5E1"),
+        Rgba::from_hex("#F2F3EF"),
         true,
     );
-    c.draw_text(1152, 630, "84%", 2, Rgba::from_hex("#38BDF8"), true);
-    c.fill_rounded_rect(54, 658, 1172, 14, 7.0, Rgba::from_hex("#162033"));
-    c.fill_rounded_rect(54, 658, 984, 14, 7.0, Rgba::from_hex("#38BDF8"));
-    c.draw_radial_glow(1038.0, 665.0, 26.0, Rgba::rgba(56, 189, 248, 130));
+    c.draw_text(1152, 630, "84%", 2, Rgba::from_hex("#F5A524"), true);
+    c.fill_rounded_rect(54, 658, 1172, 14, 7.0, Rgba::from_hex("#1C1F1C"));
+    c.fill_rounded_rect(54, 658, 984, 14, 7.0, Rgba::from_hex("#F5A524"));
 
     c.save_png(out_path)
 }
@@ -1194,7 +1158,7 @@ pub fn render_boot_assets(
         fs::create_dir_all(dir)?;
 
         // background.png (1280x720 obsidian canvas)
-        let mut bg = Canvas::new(1280, 720, Rgba::from_hex("#07090D"));
+        let mut bg = Canvas::new(1280, 720, Rgba::from_hex("#070807"));
         paint_obsidian_backdrop(&mut bg);
         let bg_p = dir.join("background.png");
         bg.save_png(&bg_p)?;
@@ -1203,32 +1167,32 @@ pub fn render_boot_assets(
         // logo.png (360x110 transparent emblem + wordmark)
         let mut logo = Canvas::new(360, 110, Rgba::rgba(0, 0, 0, 0));
         draw_orbital_emblem(&mut logo, 68.0, 55.0, 0.56);
-        logo.draw_text(132, 34, "ce-os", 5, Rgba::from_hex("#F8FAFC"), true);
+        logo.draw_text(132, 34, "ce-os", 5, Rgba::from_hex("#F2F3EF"), true);
         let logo_p = dir.join("logo.png");
         logo.save_png(&logo_p)?;
         created.push(logo_p);
 
         // select_c.png (active row highlight slice)
-        let mut sel = Canvas::new(64, 46, Rgba::rgba(56, 189, 248, 38));
-        sel.fill_rect(0, 0, 64, 2, Rgba::from_hex("#38BDF8"));
-        sel.fill_rect(0, 44, 64, 2, Rgba::from_hex("#38BDF8"));
+        let mut sel = Canvas::new(64, 46, Rgba::rgba(245, 165, 36, 22));
+        sel.fill_rect(0, 0, 64, 2, Rgba::from_hex("#F5A524"));
+        sel.fill_rect(0, 44, 64, 2, Rgba::from_hex("#F5A524"));
         let sel_p = dir.join("select_c.png");
         sel.save_png(&sel_p)?;
         created.push(sel_p);
 
         // menu_c.png (obsidian container fill)
-        let menu = Canvas::new(32, 32, Rgba::rgba(15, 23, 42, 210));
+        let menu = Canvas::new(32, 32, Rgba::rgba(13, 15, 13, 210));
         let menu_p = dir.join("menu_c.png");
         menu.save_png(&menu_p)?;
         created.push(menu_p);
 
         // progress_bar_c.png & progress_highlight_c.png
-        let pbar = Canvas::new(16, 10, Rgba::from_hex("#162033"));
+        let pbar = Canvas::new(16, 10, Rgba::from_hex("#1C1F1C"));
         let pbar_p = dir.join("progress_bar_c.png");
         pbar.save_png(&pbar_p)?;
         created.push(pbar_p);
 
-        let phigh = Canvas::new(16, 10, Rgba::from_hex("#38BDF8"));
+        let phigh = Canvas::new(16, 10, Rgba::from_hex("#F5A524"));
         let phigh_p = dir.join("progress_highlight_c.png");
         phigh.save_png(&phigh_p)?;
         created.push(phigh_p);
@@ -1237,59 +1201,52 @@ pub fn render_boot_assets(
     if let Some(dir) = plymouth_dir {
         fs::create_dir_all(dir)?;
 
-        // ring_outer.png (192x192)
+        // ring_outer.png (192x192): the bearing track, four notches so its slow turn can be seen
         let mut ro = Canvas::new(192, 192, Rgba::rgba(0, 0, 0, 0));
-        ro.draw_arc_ring(96.0, 96.0, 74.0, 2.5, 0.0, std::f32::consts::TAU, Rgba::rgba(148, 163, 184, 70));
-        ro.draw_arc_ring(96.0, 96.0, 74.0, 4.2, -0.8, 1.6, Rgba::from_hex("#38BDF8"));
-        ro.draw_arc_ring(96.0, 96.0, 74.0, 3.6, 2.4, 4.0, Rgba::from_hex("#A78BFA"));
+        for q in 0..4 {
+            let a = q as f32 * std::f32::consts::FRAC_PI_2;
+            ro.draw_arc_ring(96.0, 96.0, 74.0, 1.5, a + 0.05, a + 1.52, Rgba::rgba(255, 255, 255, 56));
+        }
         let ro_p = dir.join("ring_outer.png");
         ro.save_png(&ro_p)?;
         created.push(ro_p);
 
-        // ring_inner.png (136x136)
+        // ring_inner.png (136x136): the mark itself; it stands still
         let mut ri = Canvas::new(136, 136, Rgba::rgba(0, 0, 0, 0));
-        ri.draw_arc_ring(68.0, 68.0, 48.0, 2.0, 0.0, std::f32::consts::TAU, Rgba::rgba(56, 189, 248, 55));
-        ri.draw_arc_ring(68.0, 68.0, 48.0, 3.5, 0.5, 2.7, Rgba::from_hex("#38BDF8"));
-        ri.draw_arc_ring(68.0, 68.0, 48.0, 3.0, 3.6, 5.2, Rgba::from_hex("#A78BFA"));
-        ri.fill_circle(68.0, 68.0, 14.0, Rgba::from_hex("#0F172A"));
-        ri.draw_arc_ring(68.0, 68.0, 14.0, 2.8, 0.0, std::f32::consts::TAU, Rgba::from_hex("#38BDF8"));
-        ri.fill_circle(68.0, 68.0, 5.5, Rgba::from_hex("#F8FAFC"));
+        draw_reticle(&mut ri, 64.0, 68.0, 30.0);
         let ri_p = dir.join("ring_inner.png");
         ri.save_png(&ri_p)?;
         created.push(ri_p);
 
-        // orb_cyan.png (28x28)
+        // orb_cyan.png (28x28): the block that travels on the track (the file keeps its first name, installs list it)
         let mut oc = Canvas::new(28, 28, Rgba::rgba(0, 0, 0, 0));
-        oc.draw_radial_glow(14.0, 14.0, 13.0, Rgba::rgba(56, 189, 248, 170));
-        oc.fill_circle(14.0, 14.0, 5.0, Rgba::from_hex("#F8FAFC"));
+        oc.fill_rect(9, 9, 10, 10, Rgba::from_hex("#F5A524"));
         let oc_p = dir.join("orb_cyan.png");
         oc.save_png(&oc_p)?;
         created.push(oc_p);
 
-        // orb_violet.png (24x24)
-        let mut ov = Canvas::new(24, 24, Rgba::rgba(0, 0, 0, 0));
-        ov.draw_radial_glow(12.0, 12.0, 11.0, Rgba::rgba(167, 139, 250, 170));
-        ov.fill_circle(12.0, 12.0, 4.5, Rgba::from_hex("#A78BFA"));
+        // orb_violet.png (24x24): no longer drawn on screen, kept empty for installs that list it
+        let ov = Canvas::new(24, 24, Rgba::rgba(0, 0, 0, 0));
         let ov_p = dir.join("orb_violet.png");
         ov.save_png(&ov_p)?;
         created.push(ov_p);
 
         // logo.png (320x72)
         let mut plogo = Canvas::new(320, 72, Rgba::rgba(0, 0, 0, 0));
-        plogo.draw_text_centered(160, 16, "ce-os", 6, Rgba::from_hex("#F8FAFC"), true);
+        plogo.draw_text_centered(160, 16, "ce-os", 6, Rgba::from_hex("#F2F3EF"), true);
         let plogo_p = dir.join("logo.png");
         plogo.save_png(&plogo_p)?;
         created.push(plogo_p);
 
         // bar_track.png & bar_fill.png (420x10)
         let mut bt = Canvas::new(420, 10, Rgba::rgba(0, 0, 0, 0));
-        bt.fill_rounded_rect(0, 0, 420, 10, 5.0, Rgba::from_hex("#162033"));
+        bt.fill_rounded_rect(0, 0, 420, 10, 5.0, Rgba::from_hex("#1C1F1C"));
         let bt_p = dir.join("bar_track.png");
         bt.save_png(&bt_p)?;
         created.push(bt_p);
 
         let mut bf = Canvas::new(420, 10, Rgba::rgba(0, 0, 0, 0));
-        bf.fill_rounded_rect(0, 0, 420, 10, 5.0, Rgba::from_hex("#38BDF8"));
+        bf.fill_rounded_rect(0, 0, 420, 10, 5.0, Rgba::from_hex("#F5A524"));
         let bf_p = dir.join("bar_fill.png");
         bf.save_png(&bf_p)?;
         created.push(bf_p);

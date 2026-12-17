@@ -17,11 +17,11 @@ use anyhow::{anyhow, Result};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-const CYAN: &str = "\x1b[38;2;56;189;248m";
-const GREEN: &str = "\x1b[38;2;52;211;153m";
-const AMBER: &str = "\x1b[38;2;251;191;36m";
-const RED: &str = "\x1b[38;2;251;113;133m";
-const MUTED: &str = "\x1b[38;2;124;139;161m";
+const CYAN: &str = "\x1b[38;2;245;165;36m";
+const GREEN: &str = "\x1b[38;2;155;209;107m";
+const AMBER: &str = "\x1b[38;2;245;165;36m";
+const RED: &str = "\x1b[38;2;239;68;68m";
+const MUTED: &str = "\x1b[38;2;138;143;135m";
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 

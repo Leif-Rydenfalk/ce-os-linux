@@ -45,9 +45,9 @@ terminal-border: "0"
     width = 56%
     height = 44%
     item_font = "DejaVu Sans Regular 15"
-    item_color = "#CBD5E1"
+    item_color = "#F2F3EF"
     selected_item_font = "DejaVu Sans Bold 15"
-    selected_item_color = "#F8FAFC"
+    selected_item_color = "#F2F3EF"
     item_height = 42
     item_padding = 10
     item_spacing = 8

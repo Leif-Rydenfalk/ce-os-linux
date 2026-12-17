@@ -1,10 +1,10 @@
 // [neon] author: neon — ce-os Custom Plymouth Boot Splash Script
-// Obsidian #07090d canvas, dual rotating geometric orbital ring, smooth fade-in
+// Obsidian #070807 canvas, the ce-net reticle inside a slow bearing track, smooth fade-in
 // wordmark `ce-os`, and real systemd boot milestone status lines.
 
-// 1. Obsidian canvas (#07090d = RGB 7/255, 9/255, 13/255)
-Window.SetBackgroundTopColor(0.02745, 0.03529, 0.05098);
-Window.SetBackgroundBottomColor(0.03922, 0.05490, 0.09412);
+// 1. Obsidian canvas (#070807)
+Window.SetBackgroundTopColor(0.02745, 0.03137, 0.02745);
+Window.SetBackgroundBottomColor(0.02745, 0.03137, 0.02745);
 
 screen.w = Window.GetWidth();
 screen.h = Window.GetHeight();
@@ -15,7 +15,6 @@ screen.cy = screen.h / 2;
 ring_outer_img = Image("ring_outer.png");
 ring_inner_img = Image("ring_inner.png");
 orb_cyan_img   = Image("orb_cyan.png");
-orb_violet_img = Image("orb_violet.png");
 logo_img       = Image("logo.png");
 bar_track_img  = Image("bar_track.png");
 bar_fill_img   = Image("bar_fill.png");
@@ -37,9 +36,6 @@ ring_inner_sprite.SetZ(11);
 orb_cyan_sprite = Sprite(orb_cyan_img);
 orb_cyan_sprite.SetZ(15);
 
-orb_violet_sprite = Sprite(orb_violet_img);
-orb_violet_sprite.SetZ(15);
-
 // Wordmark fade-in
 logo_sprite = Sprite(logo_img);
 logo_sprite.SetX(screen.cx - logo_img.GetWidth() / 2);
@@ -48,7 +44,7 @@ logo_sprite.SetOpacity(0.0);
 logo_sprite.SetZ(20);
 
 // Subtitle label
-subtitle_img = Image.Text("SOVEREIGN MESH OPERATING SYSTEM", 0.486, 0.545, 0.631, 1.0, "DejaVu Sans Mono 10");
+subtitle_img = Image.Text("SOVEREIGN MESH OPERATING SYSTEM", 0.541, 0.561, 0.529, 1.0, "DejaVu Sans Mono 10");
 subtitle_sprite = Sprite(subtitle_img);
 subtitle_sprite.SetX(screen.cx - subtitle_img.GetWidth() / 2);
 subtitle_sprite.SetY(orbit_cy + 180);
@@ -82,7 +78,7 @@ global.password_mode = 0;
 
 fun set_milestone_text(msg) {
     global.current_status = msg;
-    img = Image.Text(msg, 0.796, 0.835, 0.882, 1.0, "DejaVu Sans Mono 11");
+    img = Image.Text(msg, 0.949, 0.953, 0.937, 1.0, "DejaVu Sans Mono 11");
     status_sprite.SetImage(img);
     status_sprite.SetX(screen.cx - img.GetWidth() / 2);
     status_sprite.SetY(bar_y + 24);
@@ -122,32 +118,18 @@ fun refresh_callback() {
     logo_sprite.SetOpacity(ease);
     subtitle_sprite.SetOpacity(ease * 0.92);
 
-    // Rotate outer & inner geometric rings in opposite directions
-    angle_outer = (global.frame * 0.022) % (2.0 * 3.14159265);
-    angle_inner = (-(global.frame * 0.036)) % (2.0 * 3.14159265);
-
+    // The track turns slowly; the mark in the middle stands still
+    angle_outer = (global.frame * 0.006) % (2.0 * 3.14159265);
     rot_outer = ring_outer_img.Rotate(angle_outer);
     ring_outer_sprite.SetImage(rot_outer);
     ring_outer_sprite.SetX(orbit_cx - rot_outer.GetWidth() / 2);
     ring_outer_sprite.SetY(orbit_cy - rot_outer.GetHeight() / 2);
 
-    rot_inner = ring_inner_img.Rotate(angle_inner);
-    ring_inner_sprite.SetImage(rot_inner);
-    ring_inner_sprite.SetX(orbit_cx - rot_inner.GetWidth() / 2);
-    ring_inner_sprite.SetY(orbit_cy - rot_inner.GetHeight() / 2);
-
-    // Orbiting cyan & violet sovereign mesh nodes
+    // One amber block travels on the track
     r_outer = 74;
-    r_inner = 48;
-    cx1 = orbit_cx + Math.Cos(angle_outer) * r_outer;
-    cy1 = orbit_cy + Math.Sin(angle_outer) * r_outer;
-    orb_cyan_sprite.SetX(cx1 - orb_cyan_img.GetWidth() / 2);
-    orb_cyan_sprite.SetY(cy1 - orb_cyan_img.GetHeight() / 2);
-
-    cx2 = orbit_cx + Math.Cos(angle_inner + 1.2) * r_inner;
-    cy2 = orbit_cy + Math.Sin(angle_inner + 1.2) * r_inner;
-    orb_violet_sprite.SetX(cx2 - orb_violet_img.GetWidth() / 2);
-    orb_violet_sprite.SetY(cy2 - orb_violet_img.GetHeight() / 2);
+    angle_orb = (global.frame * 0.03) % (2.0 * 3.14159265);
+    orb_cyan_sprite.SetX(orbit_cx + Math.Cos(angle_orb) * r_outer - orb_cyan_img.GetWidth() / 2);
+    orb_cyan_sprite.SetY(orbit_cy + Math.Sin(angle_orb) * r_outer - orb_cyan_img.GetHeight() / 2);
 
     // Smoothly advance fill bar
     fill_w = Math.Int(bar_w * global.boot_progress);
@@ -193,7 +175,7 @@ bullets_sprite.SetZ(30);
 
 fun display_password_callback(prompt, bullets) {
     global.password_mode = 1;
-    p_img = Image.Text(prompt, 0.973, 0.980, 0.988, 1.0, "DejaVu Sans 12");
+    p_img = Image.Text(prompt, 0.949, 0.953, 0.937, 1.0, "DejaVu Sans 12");
     prompt_sprite.SetImage(p_img);
     prompt_sprite.SetX(screen.cx - p_img.GetWidth() / 2);
     prompt_sprite.SetY(bar_y + 58);
@@ -203,7 +185,7 @@ fun display_password_callback(prompt, bullets) {
     for (i = 0; i < bullets; i++) {
         bullet_str = bullet_str + "● ";
     }
-    b_img = Image.Text(bullet_str, 0.220, 0.741, 0.973, 1.0, "DejaVu Sans Mono 14");
+    b_img = Image.Text(bullet_str, 0.961, 0.647, 0.141, 1.0, "DejaVu Sans Mono 14");
     bullets_sprite.SetImage(b_img);
     bullets_sprite.SetX(screen.cx - b_img.GetWidth() / 2);
     bullets_sprite.SetY(bar_y + 88);
