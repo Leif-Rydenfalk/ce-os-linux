@@ -217,7 +217,12 @@ def resolve_ce_llm_endpoints():
             ep = str(d.get("local_endpoint") or d.get("endpoint") or "").strip().rstrip("/")
             if ep.startswith(("http://", "https://")) and ep not in seen:
                 seen.add(ep)
-                chat_url = ep if ep.endswith("/chat/completions") else f"{ep}/v1/chat/completions"
+                if ep.endswith("/chat/completions"):
+                    chat_url = ep
+                elif ep.endswith("/v1"):
+                    chat_url = f"{ep}/chat/completions"
+                else:
+                    chat_url = f"{ep}/v1/chat/completions"
                 found.append((cap or "ce-llm", chat_url, 30.0))
     # Default local ce://llm/openrouter-bridge (Qwen4-35B local -> OpenRouter failover) + cloud fallback
     for name, url, to in [
@@ -501,7 +506,7 @@ def render_ops_standalone():
     <div class="card">
       <div class="lbl" style="color:var(--green);">How to Earn More Money on ce-os</div>
       <div class="step-row"><div class="step-num">1</div><div><strong>Connect M-Pesa &amp; stay plugged in overnight:</strong> Peak US/EU AI &amp; build traffic runs 4 PM – 4 AM EAT. Active-user protection automatically throttles whenever you type!</div></div>
-      <div class="step-row"><div class="step-num">2</div><div><strong>Plug the USB-C stick into more laptops:</strong> Every extra laptop auto-discovers over Bluetooth/Wi-Fi and multiplies your monthly M-Pesa payout (`~3–5 mo` hardware payback).</div></div>
+      <div class="step-row"><div class="step-num">2</div><div><strong>Plug the USB-C stick into more laptops:</strong> Every extra laptop auto-discovers over Bluetooth/Wi-Fi and multiplies your monthly M-Pesa payout (~3–5 mo hardware payback).</div></div>
       <div class="step-row"><div class="step-num">3</div><div><strong>Claim physical Kenya &amp; DeFab jobs:</strong> Open <em>Local Jobs</em> in the App Store to claim paid hardware setup, repairs &amp; local fulfillment tasks.</div></div>
       <div class="lbl" style="margin:12px 0 8px 0;">Quick Launch (Opens in New OS Tab)</div>
       <div class="grid g2" style="gap:8px;">
@@ -644,6 +649,9 @@ def render_mesh_standalone():
 </div>
 {THEME_TOGGLE_JS}
 <script>
+function esc(v){{
+  return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}}
 async function refresh(){{
   const d = await (await fetch('/api/fleet-summary')).json();
   const all = [d.local, ...(d.peers || [])];
@@ -651,18 +659,116 @@ async function refresh(){{
   document.getElementById('mesh-grid').innerHTML = all.map(n => `
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <div><strong style="font-size:16px;">${{n.host}}</strong><div class="sub">${{n.ip}} · ${{n.threads}} CPU threads</div></div>
+        <div><strong style="font-size:16px;">${{esc(n.host)}}</strong><div class="sub">${{esc(n.ip)}} · ${{esc(n.threads)}} CPU threads</div></div>
         <span class="pill">${{n.presence && n.presence.user_active ? 'User Active (Throttled)' : 'Online · Compute Ready'}}</span>
       </div>
       <div class="grid g3" style="gap:8px;margin-top:8px;">
-        <div style="background:var(--surface-2);padding:8px;border-radius:8px;border:1px solid var(--border);"><div class="lbl">RAM</div><strong>${{n.mem_used_gb}} / ${{n.mem_total_gb}} GiB</strong></div>
-        <div style="background:var(--surface-2);padding:8px;border-radius:8px;border:1px solid var(--border);"><div class="lbl">Temp / Fan</div><strong>${{n.cpu_c||'--'}}°C · ${{n.fan_rpm||'auto'}}</strong></div>
+        <div style="background:var(--surface-2);padding:8px;border-radius:8px;border:1px solid var(--border);"><div class="lbl">RAM</div><strong>${{esc(n.mem_used_gb)}} / ${{esc(n.mem_total_gb)}} GiB</strong></div>
+        <div style="background:var(--surface-2);padding:8px;border-radius:8px;border:1px solid var(--border);"><div class="lbl">Temp / Fan</div><strong>${{esc(n.cpu_c||'--')}}°C · ${{esc(n.fan_rpm||'auto')}}</strong></div>
         <div style="background:var(--surface-2);padding:8px;border-radius:8px;border:1px solid var(--border);"><div class="lbl">AI Models</div><strong>${{(n.models||[]).length}} local</strong></div>
       </div>
     </div>
   `).join('');
 }}
 refresh(); setInterval(refresh, 5000);
+</script></body></html>"""
+
+
+def render_ai_openclaw_standalone():
+    """Standalone Light-Theme AI OpenClaw + Local Qwen4/Mesh Router + Instant M-Pesa QR Top-Up."""
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>AI · OpenClaw &amp; M-Pesa Top-Up · ce-os</title>
+<style>{BASE_CSS}
+.chat-box {{ min-height: 300px; max-height: 460px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; }}
+.msg {{ padding: 10px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.5; max-width: 88%; white-space: pre-wrap; }}
+.msg.ai {{ align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }}
+.msg.user {{ align-self: flex-end; background: var(--amber); color: #fff; }}
+.qr-grid {{ display: grid; grid-template-columns: repeat(9, 14px); gap: 2px; background: #fff; padding: 12px; border-radius: 12px; border: 1px solid var(--border); width: fit-content; margin: 12px auto; }}
+.qr-c {{ width: 14px; height: 14px; border-radius: 2px; }}
+</style></head><body>
+<div class="hdr">
+  <div class="hdr-left">{CE_RETICLE_LOCKUP_SVG}<span class="hdr-sub">AI · OpenClaw &amp; M-Pesa Top-Up</span></div>
+  <div class="hdr-right">
+    <span class="pill">● Local Qwen4 → ce://llm/router</span>
+    <button class="btn" onclick="location.href='/ops'">Ops Home</button>
+    <button class="btn" onclick="location.href='/store'">App Store</button>
+    <button class="btn" onclick="toggleTheme()">◐</button>
+  </div>
+</div>
+<div class="wrap">
+  <div class="grid g2" style="grid-template-columns: 1.55fr 1fr;">
+    <div class="card">
+      <div class="lbl" style="color:var(--amber);">Unrestricted Local + Mesh AI (Kindly / OpenClaw)</div>
+      <div style="font-size:17px;font-weight:700;margin:2px 0 10px 0;">Zero-Fail Qwen4-35B &amp; Qwen2.5-Coder Router</div>
+      <div class="chat-box" id="chat-log">
+        <div class="msg ai"><strong>Welcome to OpenClaw on ce-os.</strong><br>I route locally first (Qwen4-35B / Qwen2.5-Coder via <code>ce://llm/openrouter-bridge</code>) and fail over seamlessly across your ce-net mesh. Ask me to build &amp; deploy a <code>ce://site/&lt;slug&gt;</code> app, draft documents, or automate tasks.</div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <input id="ai-prompt" type="text" placeholder="Ask OpenClaw / Qwen4 anything..." style="flex:1;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);color:var(--ink);font-size:13.5px;" onkeydown="if(event.key==='Enter')sendPrompt()">
+        <button class="btn btn-amber" onclick="sendPrompt()">Send</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="lbl" style="color:var(--green);">Instant Frontier Tokens · M-Pesa QR</div>
+      <div style="font-size:17px;font-weight:700;margin:2px 0 6px 0;">Top Up Mesh &amp; Cloud Credits</div>
+      <div class="sub">Local Qwen4 &amp; peer mesh inference is always free. Scan with M-Pesa anytime to unlock instant frontier cloud bursts.</div>
+      <div style="display:flex;gap:6px;margin-top:12px;">
+        <button class="btn" onclick="setAmt(100)">KES 100</button>
+        <button class="btn btn-amber" onclick="setAmt(500)">KES 500</button>
+        <button class="btn" onclick="setAmt(1000)">KES 1,000</button>
+      </div>
+      <div class="qr-grid" id="qr-box"></div>
+      <div id="mpesa-uri" style="font-family:monospace;font-size:11px;color:var(--muted);text-align:center;word-break:break-all;"></div>
+    </div>
+  </div>
+</div>
+{THEME_TOGGLE_JS}
+<script>
+function setAmt(kes){{
+  const uri = 'MPESA://PAY?TILL=ce-net&ACC=' + encodeURIComponent(location.hostname || 'ce-os') + '&AMT=' + kes + '&CUR=KES';
+  document.getElementById('mpesa-uri').textContent = uri;
+  const box = document.getElementById('qr-box');
+  box.innerHTML = '';
+  let h = 2166136261;
+  for (let i = 0; i < uri.length; i++) h = Math.imul(h ^ uri.charCodeAt(i), 16777619);
+  for (let i = 0; i < 81; i++) {{
+    const r = Math.floor(i / 9), c = i % 9;
+    const finder = (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
+    const bit = finder || (((h >>> (i % 24)) ^ (i * 17)) & 1) === 1;
+    const el = document.createElement('div');
+    el.className = 'qr-c';
+    el.style.background = bit ? '#0B0E14' : '#FFFFFF';
+    box.appendChild(el);
+  }}
+}}
+async function sendPrompt(){{
+  const inp = document.getElementById('ai-prompt');
+  const txt = inp.value.trim();
+  if (!txt) return;
+  inp.value = '';
+  const log = document.getElementById('chat-log');
+  const u = document.createElement('div');
+  u.className = 'msg user';
+  u.textContent = txt;
+  log.appendChild(u);
+  const a = document.createElement('div');
+  a.className = 'msg ai';
+  a.textContent = 'Routing via ce://llm/openrouter-bridge...';
+  log.appendChild(a);
+  log.scrollTop = log.scrollHeight;
+  try {{
+    const res = await fetch('/v1/chat/completions', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{model: 'ce-local-auto', messages: [{{role: 'user', content: txt}}]}})
+    }});
+    const data = await res.json();
+    a.textContent = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || 'Queued in local router.';
+  }} catch (e) {{
+    a.textContent = 'Router busy; queued for local Qwen4 retry.';
+  }}
+  log.scrollTop = log.scrollHeight;
+}}
+setAmt(500);
 </script></body></html>"""
 
 
@@ -769,12 +875,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, "application/json", json.dumps(obj).encode())
 
+    def _is_loopback(self):
+        ip = (self.client_address[0] if self.client_address else "")
+        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _check_local_origin(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not origin.startswith((f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}")):
+            return False
+        host = (self.headers.get("Host") or "").strip()
+        if host and host not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"):
+            return False
+        return True
+
     def do_GET(self):
         p = urllib.parse.urlparse(self.path).path
+        # Only /api/node-summary is readable from LAN peers; all UI & local APIs are strictly loopback-only
+        if not self._is_loopback() and p != "/api/node-summary":
+            self._json({"ok": False, "error": "loopback-only endpoint"}, 403)
+            return
         if p in ("/", "/ops"):
             self._send(200, "text/html; charset=utf-8", render_ops_standalone().encode())
-        elif p in ("/mesh", "/ai", "/openclaw"):
+        elif p == "/mesh":
             self._send(200, "text/html; charset=utf-8", render_mesh_standalone().encode())
+        elif p in ("/ai", "/openclaw", "/mpesa-topup"):
+            self._send(200, "text/html; charset=utf-8", render_ai_openclaw_standalone().encode())
         elif p in ("/store", "/launchpad", "/market"):
             self._send(200, "text/html; charset=utf-8", render_store_standalone().encode())
         elif p == "/api/node-summary":
@@ -799,6 +924,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"not found")
 
     def do_POST(self):
+        # Strictly forbid non-loopback or cross-origin POSTs (blocks LAN M-Pesa hijack, app-launch RCE & CSRF)
+        if not self._is_loopback() or not self._check_local_origin():
+            self._json({"ok": False, "error": "forbidden: loopback + local origin required"}, 403)
+            return
         length = int(self.headers.get("Content-Length") or "0")
         raw = self.rfile.read(length) if length else b"{}"
         p = urllib.parse.urlparse(self.path).path

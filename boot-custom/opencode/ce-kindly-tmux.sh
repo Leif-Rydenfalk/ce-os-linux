@@ -13,8 +13,9 @@ set -euo pipefail
 CMD="${1:-status}"
 shift || true
 
-SESSION="${1:-kindly-opencode}"
+SESSION="kindly-opencode"
 if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
+  SESSION="$1"
   shift
 fi
 
@@ -116,7 +117,7 @@ EOF
       PROMPT_FILE="${STATE_DIR}/${SESSION}.prompt.txt"
       printf '%s' "$PROMPT" > "$PROMPT_FILE"
       tmux new-session -d -s "$SESSION" -c "$WORK_DIR" \
-        "OPENCODE_CONFIG='${CFG_FILE}' '${OPENCODE_BIN}' run --model ce-qwen4/qwen4-35b-a3b \"\$(cat '${PROMPT_FILE}')\" 2>&1 | tee '${LOG_FILE}'; echo __CE_OPENCODE_DONE__=\$? >> '${LOG_FILE}'"
+        "bash -c 'set -o pipefail; OPENCODE_CONFIG=\"${CFG_FILE}\" \"${OPENCODE_BIN}\" run --model ce-qwen4/qwen4-35b-a3b \"\$(cat \"${PROMPT_FILE}\")\" 2>&1 | tee \"${LOG_FILE}\"; rc=\${PIPESTATUS[0]}; echo __CE_OPENCODE_DONE__=\${rc} >> \"${LOG_FILE}\"'"
     else
       tmux new-session -d -s "$SESSION" -c "$WORK_DIR" \
         "OPENCODE_CONFIG='${CFG_FILE}' '${OPENCODE_BIN}' --model ce-qwen4/qwen4-35b-a3b"

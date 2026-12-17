@@ -6,15 +6,23 @@ set -euo pipefail
 VAULT="/var/lib/ce-os/crash-vault"
 mkdir -p "$VAULT" /var/log/journal
 
-# 1. Force persistent systemd-journald storage (survives sudden power loss & kernel panic!)
+# 1. Force persistent systemd-journald storage (only restart journald when config actually changes!)
 mkdir -p /etc/systemd/journald.conf.d
-cat <<CONF > /etc/systemd/journald.conf.d/10-ce-persistent.conf
+JCONF="/etc/systemd/journald.conf.d/10-ce-persistent.conf"
+JCONF_TMP="$(mktemp)"
+cat <<CONF > "$JCONF_TMP"
 [Journal]
 Storage=persistent
 SystemMaxUse=512M
 SyncIntervalSec=5s
 CONF
-systemctl restart systemd-journald 2>/dev/null || true
+if ! cmp -s "$JCONF_TMP" "$JCONF" 2>/dev/null; then
+  mv -f "$JCONF_TMP" "$JCONF"
+  chmod 0644 "$JCONF"
+  systemctl restart systemd-journald 2>/dev/null || true
+else
+  rm -f "$JCONF_TMP"
+fi
 
 # 2. Capture previous boot crash evidence, OOM kills, GPU hangs, pstore panics & battery deaths
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -32,4 +40,6 @@ OUT="${VAULT}/boot-forensics-${TS}.log"
   cat /var/lib/ce-os/thermal-live.json 2>/dev/null || true
 } > "$OUT"
 ln -sf "$OUT" "${VAULT}/latest.log"
+# Prune old forensics logs, retaining the latest 10 snapshots so the vault never grows unboundedly
+ls -1t "${VAULT}"/boot-forensics-*.log 2>/dev/null | tail -n +11 | xargs -r rm -f
 echo "[device.crash.telemetry] Crash vault persisted -> ${VAULT}/latest.log"

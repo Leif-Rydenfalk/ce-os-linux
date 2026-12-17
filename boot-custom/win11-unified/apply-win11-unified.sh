@@ -117,12 +117,12 @@ xfconf-query -c xfwm4 -p /general/workspace_names -n -t string -s "Ops" -t strin
 HIDPI
 chmod +x /usr/local/bin/ce-hidpi-converge
 
-# Clean /etc/environment to GDK_SCALE=1 (eliminating double-scaling mismatch!)
-cat > /etc/environment <<'ENV'
+# Non-destructively write HiDPI defaults via /etc/environment.d/ (never clobber /etc/environment or override ce-theme!)
+mkdir -p /etc/environment.d
+cat > /etc/environment.d/61-ce-os-hidpi.conf <<'ENV'
 GDK_SCALE=1
 GDK_DPI_SCALE=1
 QT_SCALE_FACTOR=1
-GTK_THEME=Adwaita:light
 ENV
 
 # 6. Apply LIVE right now on current desktop session!

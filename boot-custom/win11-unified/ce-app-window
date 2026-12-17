@@ -1,0 +1,21 @@
+#!/bin/bash
+CLS="${1:-ce-win-ops}"
+TITLE="${2:-ce-os}"
+URL="${3:-http://127.0.0.1:19690/}"
+W=$(DISPLAY=:0 xrandr --current 2>/dev/null | awk "/current /{print \$8; exit}" | tr -d ",")
+SCALE="1"
+[ "${W:-1920}" -ge 3000 ] && SCALE="2"
+EXTRA=""
+ls /dev/dri/card* >/dev/null 2>&1 || EXTRA="--disable-gpu"
+CACHE_DIR="${HOME:-/home/defab}/.cache/ce-app-${CLS}"
+if command -v google-chrome >/dev/null 2>&1; then
+  exec google-chrome --app="$URL" --class="$CLS" --user-data-dir="$CACHE_DIR" \
+    --force-device-scale-factor="$SCALE" --no-first-run --no-default-browser-check \
+    --password-store=basic --no-proxy-server --disable-dev-shm-usage $EXTRA >/dev/null 2>&1
+elif command -v chromium >/dev/null 2>&1; then
+  exec chromium --app="$URL" --class="$CLS" --user-data-dir="$CACHE_DIR" \
+    --force-device-scale-factor="$SCALE" --no-first-run --no-default-browser-check \
+    --password-store=basic --no-proxy-server $EXTRA >/dev/null 2>&1
+else
+  exec /usr/local/bin/ce-browser "$URL" >/dev/null 2>&1
+fi

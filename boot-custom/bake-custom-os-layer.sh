@@ -1135,7 +1135,7 @@ for opt_path in \
   "out/ota-channel/release-signer.pub"; do
   [ -e "${SCRIPT_DIR}/${opt_path}" ] && OTA_EXTRA+=("$opt_path")
 done
-for ota_bin in ce-ota ce-bt-tether ce-bt-mesh ce-resolve ce-market; do
+for ota_bin in ce-ota ce-bt-tether ce-bt-mesh ce-openrouter-bridge ce-resolve ce-market; do
   [ -x "${BIN_DIR}/${ota_bin}" ] && OTA_EXTRA+=("bin/linux-x86_64/${ota_bin}")
 done
 OTA_REPO_EXTRA=()

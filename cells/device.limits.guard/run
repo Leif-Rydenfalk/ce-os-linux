@@ -4,12 +4,13 @@
 set -euo pipefail
 
 TOTAL_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
-# Reserve at least 25% of RAM (minimum 2560 MB) strictly for OS compositor, networking & core cells!
+# Always reserve >= 25% of RAM strictly for OS compositor, networking & core cells (even on <= 4 GB hosts!)
 AI_MAX_MB=$(( TOTAL_MB * 65 / 100 ))
 APP_MAX_MB=$(( TOTAL_MB * 35 / 100 ))
 UNTRUSTED_MAX_MB=$(( TOTAL_MB * 25 / 100 ))
-[ "$AI_MAX_MB" -lt 2048 ] && AI_MAX_MB=2048
-[ "$APP_MAX_MB" -lt 1024 ] && APP_MAX_MB=1024
+[ "$AI_MAX_MB" -lt 256 ] && AI_MAX_MB=256
+[ "$APP_MAX_MB" -lt 256 ] && APP_MAX_MB=256
+[ "$UNTRUSTED_MAX_MB" -lt 128 ] && UNTRUSTED_MAX_MB=128
 
 mkdir -p /etc/systemd/system
 

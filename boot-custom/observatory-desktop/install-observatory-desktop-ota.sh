@@ -273,9 +273,25 @@ if [ -d "${PARENT_DIR}/skills" ]; then
   cp -a "${PARENT_DIR}/skills/." "${R}/usr/local/share/ce-os/skills/"
   cp -a "${PARENT_DIR}/skills/." "${R}/etc/skel/.agents/skills/"
 fi
-for bname in ce-bt-tether ce-bt-mesh ce-resolve ce-market; do
+for bname in ce-bt-tether ce-bt-mesh ce-openrouter-bridge ce-resolve ce-market; do
   [ -x "${PARENT_DIR}/bin/linux-x86_64/${bname}" ] && install -m 0755 "${PARENT_DIR}/bin/linux-x86_64/${bname}" "${R}/usr/local/bin/${bname}"
 done
+cat > "${R}/etc/systemd/system/ce-openrouter-bridge.service" <<'ORUNIT'
+[Unit]
+Description=ce-os Local Qwen4-35B + OpenRouter Bridge (ce://llm/openrouter-bridge)
+ConditionPathExists=/usr/local/bin/ce-openrouter-bridge
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-openrouter-bridge serve --bind 127.0.0.1:18435
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+ORUNIT
+ln -sfn /etc/systemd/system/ce-openrouter-bridge.service "${R}/etc/systemd/system/multi-user.target.wants/ce-openrouter-bridge.service"
 if [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.timer" ]; then
   [ -r "${PARENT_DIR}/zero-touch/ce-device-heartbeat.service" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.service" "${R}/etc/systemd/system/ce-device-heartbeat.service"
   install -m 0644 "${PARENT_DIR}/zero-touch/ce-device-heartbeat.timer" "${R}/etc/systemd/system/ce-device-heartbeat.timer"
@@ -360,6 +376,9 @@ UNIT
   fi
   if [ -r "${PARENT_DIR}/win11-unified/apply-win11-unified.sh" ]; then
     install -m 0755 "${PARENT_DIR}/win11-unified/apply-win11-unified.sh" "${R}/usr/local/bin/ce-apply-win11-unified"
+  fi
+  if [ -r "${PARENT_DIR}/win11-unified/ce-app-window" ]; then
+    install -m 0755 "${PARENT_DIR}/win11-unified/ce-app-window" "${R}/usr/local/bin/ce-app-window"
   fi
   if [ -r "${PARENT_DIR}/win11-unified/mark.svg" ]; then
     install -m 0644 "${PARENT_DIR}/win11-unified/mark.svg" "${R}/usr/share/pixmaps/ce-net-logo.svg"
@@ -471,11 +490,11 @@ HDAUTO
   border-radius: 6px;
 }
 CSS
-  cat > "${R}/etc/environment" <<'ENV'
+  mkdir -p "${R}/etc/environment.d"
+  cat > "${R}/etc/environment.d/61-ce-os-hidpi.conf" <<'ENV'
 GDK_SCALE=1
 GDK_DPI_SCALE=1
 QT_SCALE_FACTOR=1
-GTK_THEME=Adwaita:light
 ENV
 fi
 if [ -r "${PARENT_DIR}/ce-ai-openclaw/prompts/openclaw-ce-net-system.md" ]; then
@@ -543,6 +562,8 @@ if [ -z "${TARGET_ROOT}" ]; then
       ce-wifi-roam.timer \
       ce-device-heartbeat.timer \
       ce-bt-tether.service \
+      ce-bt-mesh.service \
+      ce-openrouter-bridge.service \
       ce-ota-cache.service \
       ce-ota-watchdog.service \
       ce-observatory-ota-sync.service 2>/dev/null || true
