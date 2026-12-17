@@ -464,7 +464,7 @@ pub fn render_grub_boot_preview(out_path: &Path) -> Result<()> {
     c.draw_text(
         48,
         30,
-        "CE-OS UEFI BOOTLOADER 2.12  |  SECURE ED25519 VERIFIED",
+        "CE-OS BOOT MENU  |  DRAWING, NOT A SCREENSHOT",
         2,
         Rgba::from_hex("#5D625B"),
         false,
@@ -610,29 +610,12 @@ pub fn render_plymouth_splash_preview(out_path: &Path) -> Result<()> {
     c.stroke_rounded_rect(bx, by, bw, 10, 5.0, 1.0, Rgba::from_hex("#2C312C"));
     c.fill_rounded_rect(bx, by, 352, 10, 5.0, Rgba::from_hex("#F5A524"));
 
-    // Real systemd boot milestones panel
-    let px = 370;
-    let py = 508;
-    let pw = 540;
-    let ph = 132;
-    c.fill_rounded_rect(px, py, pw, ph, 14.0, Rgba::rgba(13, 15, 13, 185));
-    c.stroke_rounded_rect(px, py, pw, ph, 14.0, 1.2, Rgba::from_hex("#2C312C"));
-
-    let milestones = [
-        ("[OK]", "Initializing kernel & GPU fabric...", Rgba::from_hex("#9BD16B"), Rgba::from_hex("#8A8F87")),
-        ("[OK]", "Starting sovereign controller...", Rgba::from_hex("#9BD16B"), Rgba::from_hex("#8A8F87")),
-        ("[>>]", "Joining ce-scale mesh...", Rgba::from_hex("#F5A524"), Rgba::from_hex("#F2F3EF")),
-    ];
-    for (i, (tag, msg, tag_c, msg_c)) in milestones.iter().enumerate() {
-        let my = py + 20 + (i as i32) * 34;
-        c.draw_text(px + 24, my, tag, 2, *tag_c, true);
-        c.draw_text(px + 90, my, msg, 2, *msg_c, i == 2);
-    }
+    c.draw_text_centered(640, 500, "Starting ce-os", 2, Rgba::from_hex("#F2F3EF"), false);
 
     c.draw_text_centered(
         640,
         674,
-        "PLYMOUTH KMS SPLASH  ·  DRIVERS: SIMPLEDRM/I915/AMDGPU  ·  ce-net",
+        "DRAWING OF THE BOOT SPLASH, NOT A SCREENSHOT",
         2,
         Rgba::from_hex("#5D625B"),
         false,
@@ -665,7 +648,7 @@ fn draw_installer_chrome(c: &mut Canvas, active_step: usize, subtitle: &str) {
         c,
         1014,
         41,
-        "ED25519 CE-CAP OK",
+        "DRAWING",
         Rgba::from_hex("#9BD16B"),
         Rgba::rgba(155, 209, 107, 28),
         Rgba::rgba(155, 209, 107, 120),
@@ -1002,7 +985,7 @@ pub fn render_installer_progress_preview(out_path: &Path) -> Result<()> {
             &mut c,
             lx + lw - 128,
             ly + 7,
-            "VERIFIED",
+            "SAMPLE",
             Rgba::from_hex("#9BD16B"),
             Rgba::rgba(155, 209, 107, 28),
             Rgba::rgba(155, 209, 107, 120),

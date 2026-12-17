@@ -67,11 +67,11 @@ bar_fill_sprite.SetX(bar_x);
 bar_fill_sprite.SetY(bar_y);
 bar_fill_sprite.SetZ(21);
 
-// Live systemd milestone message line
+// One status line
 status_sprite = Sprite();
 status_sprite.SetZ(25);
 
-global.current_status = "Initializing kernel & GPU fabric...";
+global.current_status = "Starting ce-os";
 global.boot_progress = 0.08;
 global.frame = 0;
 global.password_mode = 0;
@@ -86,25 +86,11 @@ fun set_milestone_text(msg) {
 
 set_milestone_text(global.current_status);
 
-// Map real systemd / plymouth status events onto clean ce-os milestones
-fun map_boot_milestone(raw) {
-    if (!raw) return global.current_status;
-    if (Plymouth.GetMode() == "shutdown" || Plymouth.GetMode() == "reboot") {
-        return "Draining mesh workloads & syncing sovereign state...";
-    }
-    if (raw.SubString(0, 6) == "ce-os:") {
-        return raw.SubString(6, raw.Length());
-    }
-    if (global.boot_progress < 0.35) {
-        return "Initializing kernel & GPU fabric...";
-    }
-    if (global.boot_progress < 0.70) {
-        return "Starting sovereign controller...";
-    }
-    if (global.boot_progress < 0.92) {
-        return "Joining ce-scale mesh...";
-    }
-    return "Launching ce-os Dark Observatory...";
+// Only what is known: a service may report a step as "ce-os:<text>"; otherwise the line says what the machine is doing.
+fun resting_text() {
+    if (Plymouth.GetMode() == "shutdown") return "Shutting down";
+    if (Plymouth.GetMode() == "reboot") return "Restarting";
+    return "Starting ce-os";
 }
 
 // 3. Smooth 50fps orbital ring + fade-in animation loop
@@ -145,18 +131,15 @@ fun boot_progress_callback(time, progress) {
     if (progress > global.boot_progress) {
         global.boot_progress = progress;
     }
-    if (progress >= 0.72) {
-        set_milestone_text("Joining ce-scale mesh...");
-    } else if (progress >= 0.36) {
-        set_milestone_text("Starting sovereign controller...");
-    } else {
-        set_milestone_text("Initializing kernel & GPU fabric...");
-    }
 }
 Plymouth.SetBootProgressFunction(boot_progress_callback);
 
 fun status_callback(status) {
-    set_milestone_text(map_boot_milestone(status));
+    if (status && status.SubString(0, 6) == "ce-os:") {
+        set_milestone_text(status.SubString(6, status.Length()));
+    } else {
+        set_milestone_text(resting_text());
+    }
 }
 Plymouth.SetUpdateStatusFunction(status_callback);
 
