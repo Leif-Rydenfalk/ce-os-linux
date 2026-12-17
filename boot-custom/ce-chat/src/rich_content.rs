@@ -460,7 +460,7 @@ pub fn render_rich_bubble(
             MdBlock::BlockQuote(spans) => {
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .stroke(egui::Stroke::new(1.0, theme::amber().gamma_multiply(0.5)))
+                    .stroke(egui::Stroke::new(1.0_f32, theme::amber().gamma_multiply(0.5)))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
@@ -478,7 +478,7 @@ pub fn render_rich_bubble(
                 };
                 egui::Frame::new()
                     .fill(code_bg)
-                    .stroke(egui::Stroke::new(1.0, theme::border()))
+                    .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
@@ -509,7 +509,7 @@ pub fn render_rich_bubble(
                 ui.add_space(4.0);
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .stroke(egui::Stroke::new(1.0, theme::border()))
+                    .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
@@ -768,7 +768,7 @@ fn render_action_card(ui: &mut egui::Ui, card: &ChatActionCard) -> Option<CardCl
             let qr_payload = format!("MPESA|CH={ch}|TO={tgt}|KES={amount_kes}|REF={r}|APP=ce-net");
             egui::Frame::new()
                 .fill(theme::emerald().gamma_multiply(0.10))
-                .stroke(egui::Stroke::new(1.0, theme::emerald()))
+                .stroke(egui::Stroke::new(1.0_f32, theme::emerald()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -836,7 +836,7 @@ fn render_action_card(ui: &mut egui::Ui, card: &ChatActionCard) -> Option<CardCl
         } => {
             egui::Frame::new()
                 .fill(theme::amber().gamma_multiply(0.11))
-                .stroke(egui::Stroke::new(1.0, theme::amber()))
+                .stroke(egui::Stroke::new(1.0_f32, theme::amber()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -873,7 +873,7 @@ fn render_action_card(ui: &mut egui::Ui, card: &ChatActionCard) -> Option<CardCl
         } => {
             egui::Frame::new()
                 .fill(theme::cyan().gamma_multiply(0.10))
-                .stroke(egui::Stroke::new(1.0, theme::cyan()))
+                .stroke(egui::Stroke::new(1.0_f32, theme::cyan()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -896,7 +896,7 @@ fn render_action_card(ui: &mut egui::Ui, card: &ChatActionCard) -> Option<CardCl
         ChatActionCard::ThrottleCompute { label, current_pct } => {
             egui::Frame::new()
                 .fill(theme::bg_surface())
-                .stroke(egui::Stroke::new(1.0, theme::border()))
+                .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -929,7 +929,7 @@ fn render_action_card(ui: &mut egui::Ui, card: &ChatActionCard) -> Option<CardCl
         } => {
             egui::Frame::new()
                 .fill(theme::bg_surface())
-                .stroke(egui::Stroke::new(1.0, theme::cyan().gamma_multiply(0.6)))
+                .stroke(egui::Stroke::new(1.0_f32, theme::cyan().gamma_multiply(0.6)))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {

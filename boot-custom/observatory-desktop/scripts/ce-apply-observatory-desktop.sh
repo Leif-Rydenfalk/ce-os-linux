@@ -285,7 +285,7 @@ apply_live_x11() {
     xfconf-query -c xfwm4 -p /general/title_font -n -t string -s "${SANS_FONT} Bold 9" 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_frame_shadow -n -t bool -s false 2>/dev/null || true
     xfconf-query -c xfwm4 -p /general/show_dock_shadow -n -t bool -s false 2>/dev/null || true
-    xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 2 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 0 2>/dev/null || true
     xfconf-query -c xfce4-desktop -p /desktop-icons/single-click -n -t bool -s true 2>/dev/null || true
     xfconf-query -c xfce4-desktop -p /desktop-icons/icon-size -n -t uint -s 56 2>/dev/null || true
     xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-home -n -t bool -s false 2>/dev/null || true

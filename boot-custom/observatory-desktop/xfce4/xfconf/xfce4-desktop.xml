@@ -69,7 +69,7 @@
     <property name="single-workspace-number" type="int" value="0"/>
   </property>
   <property name="desktop-icons" type="empty">
-    <property name="style" type="int" value="2"/>
+    <property name="style" type="int" value="0"/>
     <property name="icon-size" type="uint" value="56"/>
     <property name="gravity" type="int" value="0"/>
     <property name="single-click" type="bool" value="true"/>
