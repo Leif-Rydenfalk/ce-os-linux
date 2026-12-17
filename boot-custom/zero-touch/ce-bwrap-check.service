@@ -1,0 +1,13 @@
+# [neon] author: neon — Wave-1 RT-6 bubblewrap (bwrap) availability check hook
+[Unit]
+Description=ce-os Bubblewrap (bwrap) Sandbox Availability Check [neon]
+After=local-fs.target
+Before=ce-gpu-fabric.service ce-mesh-autojoin.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-bwrap-check
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

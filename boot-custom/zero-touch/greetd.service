@@ -1,0 +1,22 @@
+# [neon] author: neon — Native Wayland Display Manager (activates ONLY when /usr/sbin/greetd is installed)
+[Unit]
+Description=ce-os Greeter Daemon (greetd + ce-wayland-shell) [neon]
+ConditionPathExists=/usr/sbin/greetd
+After=systemd-user-sessions.service plymouth-quit-wait.service getty@tty1.service ce-wifi-autoconnect.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ce-os-greeter-launch
+Restart=on-failure
+RestartSec=2
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+[Install]
+WantedBy=graphical.target

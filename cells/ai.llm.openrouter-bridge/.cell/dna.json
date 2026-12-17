@@ -1,0 +1,25 @@
+{
+  "cell_id": "ai.llm.openrouter-bridge",
+  "version": "0.1.0",
+  "kind": "service",
+  "owner": "ce-net",
+  "runtime": "python",
+  "entrypoint": "install.sh",
+  "provides": [
+    "ai.llm.openrouter@1",
+    "ai.llm.opencode-config@1",
+    "ai.llm.pi-config@1"
+  ],
+  "consumes": [
+    "ai.llm.qwen4@1"
+  ],
+  "health": {
+    "endpoint": "http://127.0.0.1:19777/health",
+    "lifecycle_prefix": "/lifecycle"
+  },
+  "resource_dna": {
+    "tier": "light_gateway",
+    "max_rss_mb": 48,
+    "scale_to_zero": false
+  }
+}

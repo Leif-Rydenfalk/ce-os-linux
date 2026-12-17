@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Sanctioned Mac-to-Laptop Bluetooth 5.2 Wi-Fi Provisioner (net.bt.mesh)
+# Usage: ce-wifi-bt-share "Geco Tribe" [optional-password]
+# 1. Checks ce-key first (instant, zero prompt).
+# 2. If not in ce-key and no password arg given, uses documented macOS Keychain
+#    `security find-generic-password` (prompts native macOS Touch ID / Allow once)
+#    and caches encrypted into ce-key for future zero-touch laptop onboarding.
+# 3. Pushes {"kind":"wifi_provision","ssid":...,"psk":...} over Bluetooth RFCOMM ch 4
+#    directly to all nearby offline Lenovo laptops!
+set -euo pipefail
+
+SSID="${1:-Geco Tribe}"
+PSK="${2:-}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="${SCRIPT_DIR}/mac-bt-send"
+
+if [ ! -x "$BIN" ]; then
+  swiftc -O "${SCRIPT_DIR}/mac-bt-send.swift" -o "$BIN" -framework IOBluetooth -framework Foundation
+fi
+
+KEY_NAME="WIFI_PSK_$(echo "$SSID" | tr '[:lower:] -' '[:upper:]__' | tr -cd 'A-Z0-9_')"
+
+if [ -z "$PSK" ]; then
+  PSK="$("$HOME/.local/bin/ce-key" get "$KEY_NAME" 2>/dev/null || true)"
+fi
+
+if [ -z "$PSK" ]; then
+  echo "Key $KEY_NAME not in ce-key yet; requesting '$SSID' from macOS Keychain (approve Touch ID / Allow once)..."
+  PSK="$(security find-generic-password -wa "$SSID" 2>/dev/null || true)"
+fi
+
+if [ -z "$PSK" ]; then
+  echo "Could not read password for '$SSID'. Run:"
+  echo "  $0 \"$SSID\" \"<password>\""
+  exit 1
+fi
+
+# Cache encrypted in ce-key so future shares & laptop onboards are automatic
+printf '%s' "$PSK" | "$HOME/.local/bin/ce-key" set "$KEY_NAME" >/dev/null 2>&1 || true
+
+PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"kind":"wifi_provision","ssid":sys.argv[1],"psk":sys.argv[2]}))' "$SSID" "$PSK")"
+
+for MAC in "18-CC-18-D3-47-BB" "F8-5E-A0-2C-1A-5E"; do
+  echo "Provisioning '$SSID' over Bluetooth RFCOMM ch 4 -> $MAC ..."
+  "$BIN" "$MAC" "$PAYLOAD" || true
+done

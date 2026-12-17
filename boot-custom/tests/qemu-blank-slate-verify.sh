@@ -110,6 +110,7 @@ done
 echo "DESKTOP_READY=${DESKTOP_READY}"
 echo "UNAME=$(uname -a)"
 echo "DEFAULT_TARGET=$(systemctl get-default 2>/dev/null || true)"
+echo "FAILED_UNITS=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 echo "GRAPHICAL_ACTIVE=$(systemctl is-active graphical.target 2>/dev/null || true)"
 echo "LIGHTDM_ACTIVE=$(systemctl is-active lightdm.service 2>/dev/null || true)"
 echo "DESKTOP_ALWAYS=$(systemctl is-active ce-desktop-always.service 2>/dev/null || true)"
@@ -228,7 +229,7 @@ qemu-system-x86_64 \
   -initrd "${WORK}/initrd.gz" \
   -append "console=tty0 console=ttyS0 systemd.mask=serial-getty@ttyS0.service systemd.mask=serial-getty@ttyS1.service systemd.mask=apparmor.service systemd.mask=NetworkManager-wait-online.service systemd.mask=cups.service trial=1 panic=1 random.trust_cpu=on" \
   -device virtio-net-pci,netdev=net0 \
-  -netdev user,id=net0 \
+  -netdev user,id=net0,restrict=on \
   "${BASE_DRIVE_ARGS[@]}" \
   -drive "file=${LAB_DIR}/layers/zz-ce.squashfs,if=none,id=l1,format=raw,readonly=on" -device virtio-blk-pci,drive=l1 \
   -drive "file=${LAB_DIR}/layers/zzz-office.squashfs,if=none,id=l2,format=raw,readonly=on" -device virtio-blk-pci,drive=l2 \

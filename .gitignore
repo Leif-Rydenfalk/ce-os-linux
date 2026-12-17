@@ -7,3 +7,7 @@ __pycache__/
 *.log
 target/
 pods/ce-pod-node-arm64
+target-*/
+bench/ram-check-*/
+pods/ce-pod-node-x86
+cells/net.bt.mesh/mac-bt-send

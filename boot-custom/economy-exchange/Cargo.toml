@@ -1,0 +1,16 @@
+[package]
+name = "ce-economy"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Open-source ce-net Compute-for-AI Credits Exchange, Owner Pricing, Job Approval Queue & Frontier/Foreman Escalation Cell (ce://econ/exchange)"
+
+[[bin]]
+name = "ce-economy"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
