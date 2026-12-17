@@ -671,7 +671,8 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             items = [public_listing(r, counts) for r in rows if r["title"] != "Nairobi Open Venture — Nairobi Open Venture"]
             seen = set()  # the same post sent twice is one post
             items = [x for x in items if not ((x["title"], x["seller"]) in seen or seen.add((x["title"], x["seller"])))]
-            items.sort(key=lambda x: (x["sample"], -x["orders_count"], -int(x["created_at"])))
+            # Drafts made by the public intake form are unchecked visitor text: they never lead the market.
+            items.sort(key=lambda x: (x["id"].startswith("lst_fm_"), x["sample"], -x["orders_count"], -int(x["created_at"])))
             if cat and cat != "all":
                 items = [x for x in items if x["category"] == cat]
             if q:

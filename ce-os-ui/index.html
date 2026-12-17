@@ -13,7 +13,7 @@
     color-scheme: dark;
     --ground: #070807; --surface: #0d0f0d; --well: #141614; --raise: #1c1f1c;
     --panel: rgba(10, 12, 10, 0.88);
-    --ink: #f2f3ef; --ink-2: #8a8f87; --ink-3: #5d625b;
+    --ink: #f2f3ef; --ink-2: #9aa097; --ink-3: #8b9187;
     --line: rgba(255, 255, 255, 0.10); --line-2: rgba(255, 255, 255, 0.16);
     --hover: rgba(255, 255, 255, 0.04); --press: rgba(255, 255, 255, 0.08);
     --acc: #f5a524; --acc-hi: #ffc35a; --acc-ink: #130d00; --acc-soft: rgba(245, 165, 36, 0.14);
@@ -29,15 +29,16 @@
     color-scheme: light;
     --ground: #f2f2ee; --surface: #ffffff; --well: #e8e8e3; --raise: #f7f7f4;
     --panel: rgba(255, 255, 255, 0.90);
-    --ink: #0d0f0d; --ink-2: #5d625b; --ink-3: #8a8f87;
+    --ink: #0d0f0d; --ink-2: #4a4f48; --ink-3: #585d55;
     --line: rgba(13, 15, 13, 0.12); --line-2: rgba(13, 15, 13, 0.22);
     --hover: rgba(13, 15, 13, 0.04); --press: rgba(13, 15, 13, 0.07);
-    --acc: #b8730a; --acc-hi: #d98a10; --acc-ink: #ffffff; --acc-soft: rgba(184, 115, 10, 0.12);
-    --live: #3f8f2a; --bad: #dc2626;
+    --acc: #855200; --acc-hi: #6e4400; --acc-ink: #ffffff; --acc-soft: rgba(184, 115, 10, 0.12);
+    --live: #2b6e1c; --bad: #b91c1c;
     --grid-dot: rgba(13, 15, 13, 0.10);
   }
 
   * { box-sizing: border-box; }
+  ::placeholder { color: var(--ink-2); opacity: 1; }
   html, body { margin: 0; padding: 0; height: 100%; background: var(--ground); color: var(--ink);
     font: 400 12.5px/1.45 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
   :focus-visible { outline: 1px solid var(--acc); outline-offset: 1px; }
@@ -126,6 +127,10 @@
   .cell-ctrls button:hover { color: var(--acc); border-color: var(--acc); }
 
   .cell-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 7px; min-height: 0; scrollbar-width: thin; }
+  .cell-body > *, .cell-body .item { flex-shrink: 0; }
+  .cell-body > .chat-box { flex-shrink: 1; }
+  .cell:not(.maximized) .cell-body .cut { display: none !important; }
+  .cell.maximized .cell-body .more { display: none; }
   .cell-foot { padding: 5px 10px; border-top: 1px solid var(--line); background: var(--ground);
     font: 400 9.5px var(--mono); color: var(--ink-3); display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .link-chip { cursor: pointer; padding: 2px 6px; border-radius: var(--r-sm); background: var(--surface);
@@ -363,7 +368,19 @@
 
 <script>
 const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');
-const api = (p, opt) => fetch(API_BASE + p, opt).then(r => r.ok ? r.json() : {}).then(safe).catch(() => ({}));
+// The operator token lives in this tab only. Without it the server refuses every op that changes operator state.
+const TOKEN_KEY = 'ce-os-token';
+const api = (p, opt = {}) => {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) opt = { ...opt, headers: { ...opt.headers, Authorization: 'Bearer ' + token } };
+  return fetch(API_BASE + p, opt).then(r => {
+    if (r.status === 401 || r.status === 429) {
+      const why = r.status === 401 ? 'Only the operator can do this. Sign in from Command (⌘K).' : 'Too many requests. Try again in a minute.';
+      setTimeout(() => toast(why), 50);  // after whatever the caller says about an empty answer
+    }
+    return r.ok ? r.json() : {};
+  }).then(safe).catch(() => ({}));
+};
 const $ = (id) => document.getElementById(id);
 // Titles, notes and links are written by whoever posts them. Every row is escaped here, once, before any template sees
 // it; ids (used inside onclick) keep only name characters and links must be http(s).
@@ -505,6 +522,7 @@ function buildCmdRows(q) {
     { title: 'Spawn New Isolated Cell', uri: 'ce://cell.spawn', kind: 'action', run: () => $('btnSpawnCell').click() },
     { title: 'Inspect this device', uri: 'ce://device', kind: 'action', run: () => window.inspectCellDna(null) },
     { title: 'Auto-Tile Spatial Canvas (100%)', uri: 'ce://canvas/tile', kind: 'action', run: () => $('btnResetLayout').click() },
+    { title: 'Operator sign-in', uri: 'ce://os/sign-in', kind: 'action', run: () => { const t = prompt('Operator token'); if (t !== null) { t.trim() ? sessionStorage.setItem(TOKEN_KEY, t.trim()) : sessionStorage.removeItem(TOKEN_KEY); toast(t.trim() ? 'Token kept for this tab.' : 'Signed out.'); } } },
     { title: 'Toggle Dark Observatory / Light Theme', uri: 'ce://theme/toggle', kind: 'action', run: () => toggleTheme() },
   ];
   return ql ? base.filter(r => (r.title + ' ' + r.uri + ' ' + r.kind).toLowerCase().includes(ql)) : base.slice(0, 14);
@@ -822,8 +840,45 @@ function renderCanvas() {
 
     plane.appendChild(el);
   }
+  fitCells();
+}
+
+/* A cell is as tall as its content, so no card is ever cut in half. Past CELL_MAX whole cards are left out and counted;
+   MAX shows them all. */
+const CELL_MAX = 620;
+function fitCells() {
+  if (innerWidth > 820) {
+    for (const c of CELLS) {
+      const el = document.querySelector(`.cell[data-id="${c.id}"]`);
+      if (!el || maxCellId === c.id) continue;
+      const body = el.querySelector('.cell-body');
+      body.querySelectorAll('.cut').forEach(x => x.classList.remove('cut'));
+      body.querySelector('.more')?.remove();
+      el.style.height = 'auto';
+      if (el.offsetHeight > CELL_MAX) {
+        const items = [...body.querySelectorAll('.item')];
+        const more = document.createElement('button');
+        more.type = 'button'; more.className = 'more quiet';
+        more.onclick = () => toggleMax(c.id);
+        body.appendChild(more);
+        let hidden = 0;
+        for (let i = items.length - 1; i > 0 && el.offsetHeight > CELL_MAX; i--, hidden++) items[i].classList.add('cut');
+        if (hidden) more.textContent = `${hidden} more · open cell`; else more.remove();
+      }
+      c.h = Math.max(300, el.offsetHeight);
+      el.style.height = c.h + 'px';
+    }
+    tile(true);
+    for (const c of CELLS) {
+      const el = document.querySelector(`.cell[data-id="${c.id}"]`);
+      if (el) { el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; el.style.width = c.w + 'px'; }
+    }
+  }
   drawWires();
 }
+document.fonts?.ready.then(() => fitCells());
+let fitT = null;  // a picture that arrives late makes its cell taller
+$('plane').addEventListener('load', () => { clearTimeout(fitT); fitT = setTimeout(fitCells, 50); }, true);
 
 window.setMarketCat = (cat) => { curMarketCat = cat; renderCanvas(); };
 window.orderItem = async (id) => {
