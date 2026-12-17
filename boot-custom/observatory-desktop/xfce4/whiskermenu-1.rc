@@ -1,5 +1,5 @@
-button-icon=ce-obs-menu
-button-title= CE-OS
+button-icon=start-here
+button-title=Start
 button-single-row=true
 show-button-title=true
 show-button-icon=true
