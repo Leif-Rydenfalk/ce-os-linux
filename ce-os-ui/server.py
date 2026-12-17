@@ -17,6 +17,7 @@ import hashlib
 import threading
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 import platform
@@ -521,7 +522,7 @@ PUBLIC_POSTS = frozenset((
 MAX_POST_BYTES = 1024 * 1024
 RATE_WINDOW_S = 60.0
 RATE_PER_CLIENT = 20
-RATE_ALL_CLIENTS = 200
+RATE_ALL_CLIENTS = 200  # per route, so flooding one route does not close the others
 RATE_DENIED_PER_CLIENT = 30
 _RATE_LOCK = threading.Lock()
 _HITS = {}
@@ -566,7 +567,13 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
 
     def client_id(self):
         # The server listens on loopback behind Cloudflare and the play-hub proxy, which pass the visitor's address on.
-        return (self.headers.get("CF-Connecting-IP") or self.client_address[0]).strip()[:64]
+        addr = (self.headers.get("CF-Connecting-IP") or self.client_address[0]).strip()[:64]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return addr
+        # one IPv6 subscriber holds a whole /64, so it counts as one visitor
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else addr
 
     def refuse(self, code, error):
         self.send_json({"ok": False, "error": error}, code)
@@ -582,7 +589,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.refuse(401, "operator_sign_in_required")
             return False
-        if not (rate_ok("client:" + client, RATE_PER_CLIENT) and rate_ok("all", RATE_ALL_CLIENTS)):
+        if not (rate_ok("client:" + client, RATE_PER_CLIENT) and rate_ok("all:" + path, RATE_ALL_CLIENTS)):
             self.refuse(429, "rate_limited")
             return False
         return True

@@ -21,8 +21,8 @@ echo "[eco-test] Building ce-os image with full 10-idea ecosystem + Foreman brid
 docker build -q -t ce-os:latest "$ROOT_DIR" >/dev/null
 docker network create "$NET" >/dev/null
 
-docker run -d --name "$C1" --network "$NET" -p 18181:8080 ce-os:latest >/dev/null
-docker run -d --name "$C2" --network "$NET" -p 18182:8080 ce-os:latest >/dev/null
+docker run -d -e CE_OS_ADMIN_TOKEN=bench-token --name "$C1" --network "$NET" -p 18181:8080 ce-os:latest >/dev/null
+docker run -d -e CE_OS_ADMIN_TOKEN=bench-token --name "$C2" --network "$NET" -p 18182:8080 ce-os:latest >/dev/null
 
 for port in 18181 18182; do
   for _ in $(seq 1 30); do
@@ -39,7 +39,7 @@ BASE2 = "http://127.0.0.1:18182"
 
 def call(base, path, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"}, method="POST" if data else "GET")
+    req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer bench-token"}, method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read().decode("utf-8", "replace")

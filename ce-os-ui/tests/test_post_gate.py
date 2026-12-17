@@ -83,6 +83,12 @@ class PostGate(unittest.TestCase):
         body = json.dumps({"query": "maize"}).encode()
         codes = [self.call("/api/rag/search", body, ip=f"198.51.100.{i}")[0] for i in range(server.RATE_ALL_CLIENTS + 1)]
         self.assertEqual(codes[-1], 429)
+        self.assertEqual(self.call("/api/ai/chat", b'{"prompt":"hi"}', ip="203.0.113.9")[0], 200)
+
+    def test_one_ipv6_subscriber_is_one_visitor(self):
+        body = json.dumps({"query": "maize"}).encode()
+        codes = [self.call("/api/rag/search", body, ip=f"2001:db8:1:2::{i:x}")[0] for i in range(server.RATE_PER_CLIENT + 1)]
+        self.assertEqual(codes[-1], 429)
 
     def test_guessing_is_rate_limited(self):
         codes = [self.call("/api/cells", token="guess")[0] for _ in range(server.RATE_DENIED_PER_CLIENT + 1)]

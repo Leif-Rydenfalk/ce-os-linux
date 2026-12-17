@@ -131,6 +131,20 @@
   .cell-body > .chat-box { flex-shrink: 1; }
   .cell:not(.maximized) .cell-body .cut { display: none !important; }
   .cell.maximized .cell-body .more { display: none; }
+  /* operator ops: a visitor is not shown a button the server will refuse */
+  :root:not(.operator) #btnSpawnCell,
+  :root:not(.operator) button[onclick^="addOfflineRagDoc"],
+  :root:not(.operator) button[onclick^="benchRustPod"],
+  :root:not(.operator) button[onclick^="claimFirstBounty"],
+  :root:not(.operator) button[onclick^="dispatchBoda"],
+  :root:not(.operator) button[onclick^="pairPart"],
+  :root:not(.operator) button[onclick^="quickPostListing"],
+  :root:not(.operator) button[onclick^="registerDemoNode"],
+  :root:not(.operator) button[onclick^="runLiveTcpRing"],
+  :root:not(.operator) button[onclick^="runRustDilocoRound"],
+  :root:not(.operator) button[onclick^="setPodMode"],
+  :root:not(.operator) button[onclick^="verifyCivic"],
+  :root:not(.operator) button[onclick^="pingRustPod"] { display: none !important; }
   .cell-foot { padding: 5px 10px; border-top: 1px solid var(--line); background: var(--ground);
     font: 400 9.5px var(--mono); color: var(--ink-3); display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .link-chip { cursor: pointer; padding: 2px 6px; border-radius: var(--r-sm); background: var(--surface);
@@ -370,6 +384,8 @@
 const API_BASE = location.pathname.startsWith('/play-api/os') ? '/play-api/os' : (location.pathname.startsWith('/os') ? '/os' : '');
 // The operator token lives in this tab only. Without it the server refuses every op that changes operator state.
 const TOKEN_KEY = 'ce-os-token';
+const showOperator = () => document.documentElement.classList.toggle('operator', !!sessionStorage.getItem(TOKEN_KEY));
+showOperator();
 const api = (p, opt = {}) => {
   const token = sessionStorage.getItem(TOKEN_KEY);
   if (token) opt = { ...opt, headers: { ...opt.headers, Authorization: 'Bearer ' + token } };
@@ -396,7 +412,7 @@ const safe = (v, k) => Array.isArray(v) ? v.map(x => safe(x, k))
 // Answers arrive escaped; cut first and never through an entity, and show plain text where no HTML is drawn.
 const UNESC = Object.fromEntries(Object.entries(ESC).map(([c, e]) => [e, c]));
 const plain = (v) => String(v ?? '').replace(/&(?:amp|lt|gt|quot|#39|#96);/g, (e) => UNESC[e]);
-const cut = (v, n) => { const t = plain(v); return esc(t.length > n ? t.slice(0, n).trimEnd() + '…' : t); };
+const cut = (v, n) => { const t = plain(v); return esc(t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '').trimEnd() + '…' : t); };
 const said = (v) => v === undefined || v === null || v === '' ? '<span class="unk">not reported</span>' : esc(v);
 const ceUri = (u) => String(u || '').replace(/^cell:\/\//, 'ce://');
 
@@ -522,7 +538,7 @@ function buildCmdRows(q) {
     { title: 'Spawn New Isolated Cell', uri: 'ce://cell.spawn', kind: 'action', run: () => $('btnSpawnCell').click() },
     { title: 'Inspect this device', uri: 'ce://device', kind: 'action', run: () => window.inspectCellDna(null) },
     { title: 'Auto-Tile Spatial Canvas (100%)', uri: 'ce://canvas/tile', kind: 'action', run: () => $('btnResetLayout').click() },
-    { title: 'Operator sign-in', uri: 'ce://os/sign-in', kind: 'action', run: () => { const t = prompt('Operator token'); if (t !== null) { t.trim() ? sessionStorage.setItem(TOKEN_KEY, t.trim()) : sessionStorage.removeItem(TOKEN_KEY); toast(t.trim() ? 'Token kept for this tab.' : 'Signed out.'); } } },
+    { title: 'Operator sign-in', uri: 'ce://os/sign-in', kind: 'action', run: () => { const t = prompt('Operator token'); if (t !== null) { t.trim() ? sessionStorage.setItem(TOKEN_KEY, t.trim()) : sessionStorage.removeItem(TOKEN_KEY); showOperator(); fitCells(); toast(t.trim() ? 'Token kept for this tab.' : 'Signed out.'); } } },
     { title: 'Toggle Dark Observatory / Light Theme', uri: 'ce://theme/toggle', kind: 'action', run: () => toggleTheme() },
   ];
   return ql ? base.filter(r => (r.title + ' ' + r.uri + ' ' + r.kind).toLowerCase().includes(ql)) : base.slice(0, 14);

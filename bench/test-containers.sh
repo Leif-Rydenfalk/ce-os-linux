@@ -18,9 +18,9 @@ docker build -q -t ce-os-linux:test "$ROOT_DIR" >/dev/null
 docker network create "$NET" >/dev/null
 
 echo "[containers] Booting 3-node containerized ce-os mesh ..."
-docker run -d --name ceos-nairobi-hub --hostname nairobi-hub --network "$NET" -p 18101:8080 ce-os-linux:test >/dev/null
-docker run -d --name ceos-school-node --hostname school-node-01 --network "$NET" -p 18102:8080 ce-os-linux:test >/dev/null
-docker run -d --name ceos-factory-bench --hostname factory-bench-01 --network "$NET" -p 18103:8080 ce-os-linux:test >/dev/null
+docker run -d -e CE_OS_ADMIN_TOKEN=bench-token --name ceos-nairobi-hub --hostname nairobi-hub --network "$NET" -p 18101:8080 ce-os-linux:test >/dev/null
+docker run -d -e CE_OS_ADMIN_TOKEN=bench-token --name ceos-school-node --hostname school-node-01 --network "$NET" -p 18102:8080 ce-os-linux:test >/dev/null
+docker run -d -e CE_OS_ADMIN_TOKEN=bench-token --name ceos-factory-bench --hostname factory-bench-01 --network "$NET" -p 18103:8080 ce-os-linux:test >/dev/null
 
 for p in 18101 18102 18103; do
   for _ in $(seq 1 20); do
@@ -38,7 +38,7 @@ import json, urllib.request
 def req(port, path, data=None):
     url = f"http://127.0.0.1:{port}{path}"
     if data is not None:
-        r = urllib.request.Request(url, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+        r = urllib.request.Request(url, data=json.dumps(data).encode(), headers={"Content-Type": "application/json", "Authorization": "Bearer bench-token"})
     else:
         r = url
     with urllib.request.urlopen(r, timeout=5) as resp:
