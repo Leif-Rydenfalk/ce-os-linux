@@ -100,6 +100,7 @@ class PostGate(unittest.TestCase):
 
     def test_chosen_discovery_target_needs_the_token(self):
         self.assertEqual(self.call("/api/pods/discover?target=192.0.2.1:9", method="GET")[0], 401)
+        self.assertEqual(self.call("/api/pods/discover", method="GET")[0], 401)
 
 
 if __name__ == "__main__":

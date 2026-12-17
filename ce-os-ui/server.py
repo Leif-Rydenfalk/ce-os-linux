@@ -522,7 +522,7 @@ PUBLIC_POSTS = frozenset((
 MAX_POST_BYTES = 1024 * 1024
 RATE_WINDOW_S = 60.0
 RATE_PER_CLIENT = 20
-RATE_ALL_CLIENTS = 200  # per route, so flooding one route does not close the others
+RATE_ALL_CLIENTS = 600  # per route, so flooding one route does not close the others
 RATE_DENIED_PER_CLIENT = 30
 _RATE_LOCK = threading.Lock()
 _HITS = {}
@@ -850,7 +850,7 @@ class CeOsHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         if path == "/api/pods/discover":
-            if qs and not self.is_operator():  # a chosen target makes this server send packets there
+            if not self.is_operator():  # this makes the server send packets on its network
                 self.refuse(401, "operator_sign_in_required")
                 return
             target = (qs.get("target") or ["255.255.255.255:29950"])[0]

@@ -535,12 +535,13 @@ function buildCmdRows(q) {
   const base = [
     ...CELLS.map(c => ({ title: c.title, uri: ceUri(c.uri), kind: 'cell', run: () => focusCell(c.id) })),
     ...CELLS.map(c => ({ title: 'Inspect DNA: ' + c.title, uri: ceUri(c.uri) + '/.cell/dna.json', kind: 'dna', run: () => window.inspectCellDna(c.id) })),
-    { title: 'Spawn New Isolated Cell', uri: 'ce://cell.spawn', kind: 'action', run: () => $('btnSpawnCell').click() },
+    { title: 'Spawn New Isolated Cell', uri: 'ce://cell.spawn', kind: 'action', operator: true, run: () => $('btnSpawnCell').click() },
     { title: 'Inspect this device', uri: 'ce://device', kind: 'action', run: () => window.inspectCellDna(null) },
     { title: 'Auto-Tile Spatial Canvas (100%)', uri: 'ce://canvas/tile', kind: 'action', run: () => $('btnResetLayout').click() },
     { title: 'Operator sign-in', uri: 'ce://os/sign-in', kind: 'action', run: () => { const t = prompt('Operator token'); if (t !== null) { t.trim() ? sessionStorage.setItem(TOKEN_KEY, t.trim()) : sessionStorage.removeItem(TOKEN_KEY); showOperator(); fitCells(); toast(t.trim() ? 'Token kept for this tab.' : 'Signed out.'); } } },
     { title: 'Toggle Dark Observatory / Light Theme', uri: 'ce://theme/toggle', kind: 'action', run: () => toggleTheme() },
   ];
+  if (!sessionStorage.getItem(TOKEN_KEY)) base.splice(0, base.length, ...base.filter(r => !r.operator));
   return ql ? base.filter(r => (r.title + ' ' + r.uri + ' ' + r.kind).toLowerCase().includes(ql)) : base.slice(0, 14);
 }
 function renderCmdList() {
