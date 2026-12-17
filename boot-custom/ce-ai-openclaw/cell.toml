@@ -9,10 +9,13 @@ owner = "ce-net"
 depends_on = ["pay.mpesa@1", "ai.llm.openrouter-bridge@1", "net.uri.resolve@1"]
 
 [budget]
-cpu_pct = 50
+idle_cpu_pct = 0.5
+idle_wakeups_s = 1
+cpu_max_pct = 50
 mem_bytes = 268435456
-disk_bytes = 67108864
-wake_ms = 1000
+pids = 32
+conns = 16
+log_bytes = 8388608
 
 [ui]
 os_tab = "AI"

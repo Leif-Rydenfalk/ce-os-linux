@@ -9,10 +9,13 @@ owner = "ce-net"
 depends_on = ["registry.oss-apps@1", "net.uri.resolve@1"]
 
 [budget]
-cpu_pct = 35
+idle_cpu_pct = 0.5
+idle_wakeups_s = 1
+cpu_max_pct = 35
 mem_bytes = 201326592
-disk_bytes = 67108864
-wake_ms = 1000
+pids = 16
+conns = 8
+log_bytes = 4194304
 
 [ui]
 dock_button = true
