@@ -1,0 +1,15 @@
+# [neon] author: neon — Guarantee Automatic Desktop Boot (LightDM Autologin + graphical.target + GPU Fallback)
+[Unit]
+Description=ce-os Automatic Desktop Boot Guard (Autologin User/Session & GPU Fallback) [neon]
+After=local-fs.target systemd-udevd.service systemd-user-sessions.service
+Before=display-manager.service lightdm.service
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-desktop-always
+RemainAfterExit=yes
+TimeoutStartSec=15
+
+[Install]
+WantedBy=graphical.target multi-user.target

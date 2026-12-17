@@ -1,0 +1,12 @@
+# [neon] author: neon — Periodic Wi-Fi auto-reconnect & roaming check (every 20s)
+[Unit]
+Description=ce-net Wi-Fi Auto-Reconnect & Roaming Guard [neon]
+After=NetworkManager.service ce-wifi-autoconnect.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ce-wifi-roam
+MemoryMax=32M
+CPUQuota=15%
+TimeoutStartSec=15s

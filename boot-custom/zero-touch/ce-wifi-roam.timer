@@ -1,0 +1,12 @@
+# [neon] author: neon — 20s Wi-Fi Auto-Reconnect & Roaming Timer
+[Unit]
+Description=ce-net Wi-Fi Auto-Reconnect & Roaming Timer (20s) [neon]
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=20s
+AccuracySec=5s
+Unit=ce-wifi-roam.service
+
+[Install]
+WantedBy=timers.target

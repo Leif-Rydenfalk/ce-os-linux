@@ -1,7 +1,7 @@
-# [neon] author: neon — ce-ota Periodic Signed OTA Sync Service
+# [neon] author: neon — ce-ota Periodic Signed Remote OTA Sync Service
 [Unit]
-Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First release-cache) [neon]
-After=ce-clock-heal.service network-online.target ce-sovereign-controller.service
+Description=ce-os Remote OTA Update Sync (Ed25519 Signed, LAN-First + WAN HTTPS ce-net.com/ota) [neon]
+After=ce-clock-heal.service network-online.target ce-sovereign-controller.service ce-mesh-autojoin.service
 Wants=ce-clock-heal.service network-online.target
 StartLimitIntervalSec=120
 StartLimitBurst=5
@@ -9,10 +9,9 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/ce-ota status --target-root /
-# When a signed release manifest is staged at /var/lib/ce-os/ota/next-manifest.json:
-ExecStartPost=-/bin/sh -c 'if [ -f /var/lib/ce-os/ota/next-manifest.json ] && [ -f /etc/ce-os/ota/release-signer.pub ]; then /usr/local/bin/ce-ota apply --manifest /var/lib/ce-os/ota/next-manifest.json --cap /etc/ce-os/identity/root-install.cap.json --cap-root-pk "$(cat /etc/ce-os/identity/sovereign.pub)" --signer-pk "$(cat /etc/ce-os/ota/release-signer.pub)" --node-id "$(cat /etc/ce-os/identity/node-id)" --target-root /; fi'
-# Re-apply Dark Observatory desktop theme, dock, 1-click shortcuts & 1080p/GPU defaults for all users after OTA:
-ExecStartPost=-/bin/sh -c '[ -x /usr/local/bin/ce-apply-observatory-desktop ] && /usr/local/bin/ce-apply-observatory-desktop --all-users --force --quiet || true'
+# Pull latest Ed25519-signed manifest from LAN release-cache (:7840) first, then WAN HTTPS (ce-net.com/ota),
+# verify signature + SemVer anti-rollback + SHA-256, apply A/B slot, mirror to LAN cache, and sync desktop:
+ExecStartPost=-/usr/local/bin/ce-ota-sync
 Nice=10
 IOSchedulingClass=idle
 MemoryHigh=192M

@@ -93,6 +93,9 @@ if head == "site" and slug:
     aliases.add(f"ce://site/{slug}")
 elif head == "comms":
     aliases.update({"ce.comms", "ce://comms/hub", "comms.hub"})
+elif head == "ops":
+    aliases.update({"ops.dashboard", "ce://ops/dashboard", "ui.ops", "ui.home", "ce://home"})
+    default_view_q = "view=ops"
 elif head == "home":
     aliases.update({"ui.home", "ce://home"})
     default_view_q = "view=home"
@@ -157,8 +160,8 @@ for cand in candidates:
         print(final_url)
         sys.exit(0)
 
-# Second pass: for ce://home, ce://market, ce://qwen4, ce://games add view/query cleanly if alive
-if head in ("home", "market", "qwen4", "games") and market_ep and is_live(market_ep + "/"):
+# Second pass: for ce://ops/dashboard, ce://home, ce://market, ce://qwen4, ce://games add view/query cleanly if alive
+if head in ("ops", "home", "market", "qwen4", "games") and market_ep and is_live(market_ep + "/"):
     print(attach_query(market_ep + "/", effective_q))
     sys.exit(0)
 if head == "comms":
@@ -207,7 +210,7 @@ resolve_uri() {
 
   # 4. Wake on-demand for known core services ONLY (never wake market as fake substitute for a missing hosted site!)
   case "$u" in
-    ce://market|ce://market/*|ce://home|ce://home/*)
+    ce://market|ce://market/*|ce://home|ce://home/*|ce://ops|ce://ops/*)
       command -v systemctl >/dev/null 2>&1 && systemctl start ce-market.service 2>/dev/null || true
       sleep 1
       ep="$(resolve_from_registry_json "$u" 2>/dev/null || true)"
@@ -237,11 +240,16 @@ if [ "$RESOLVE_ONLY" -eq 1 ]; then
   exit 0
 fi
 
+[ -r "${HOME:-/root}/.config/ce-os/hidpi-scale.env" ] && . "${HOME:-/root}/.config/ce-os/hidpi-scale.env" || true
+[ -z "${CE_CHROME_SCALE_FLAG:-}" ] && [ -r /run/ce-os/hidpi-scale.env ] && . /run/ce-os/hidpi-scale.env || true
+SCALE_ARGS=()
+[ -n "${CE_CHROME_SCALE_FLAG:-}" ] && SCALE_ARGS+=("${CE_CHROME_SCALE_FLAG}")
+
 for bin in google-chrome-stable google-chrome chromium chromium-browser brave-browser firefox-esr firefox epiphany; do
   if command -v "$bin" >/dev/null 2>&1; then
     case "$bin" in
       google-chrome-stable|google-chrome|chromium|chromium-browser|brave-browser)
-        exec "$bin" --ozone-platform-hint=auto --no-first-run --app="$URL"
+        exec "$bin" --ozone-platform-hint=auto --no-first-run "${SCALE_ARGS[@]}" --app="$URL"
         ;;
       firefox|firefox-esr)
         MOZ_ENABLE_WAYLAND=1 exec "$bin" "$URL"

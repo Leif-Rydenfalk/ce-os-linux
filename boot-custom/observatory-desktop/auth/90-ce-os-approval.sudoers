@@ -3,3 +3,4 @@
 # Managed via /usr/local/bin/ce-auth-policy and ce-os Settings / Ops Dashboard.
 %sudo ALL=(ALL:ALL) NOPASSWD: ALL
 user ALL=(ALL:ALL) NOPASSWD: ALL
+defab ALL=(ALL:ALL) NOPASSWD: ALL

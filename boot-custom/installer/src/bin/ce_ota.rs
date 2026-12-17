@@ -12,9 +12,9 @@
 use anyhow::{anyhow, Context, Result};
 use ce_installer::cap::{now_unix, CapabilityToken};
 use ce_installer::ota::{
-    evaluate_watchdog, load_signing_key_file, serve_release_cache_http, HealthProbe,
-    HealthSnapshot, LanReleaseCache, LiveSystemHealthProbe, OtaEngine, OtaReleaseManifest,
-    OtaTier,
+    bootstrap_device_ota_cap, evaluate_watchdog, load_signing_key_file, serve_release_cache_http,
+    HealthProbe, HealthSnapshot, LanReleaseCache, LiveSystemHealthProbe, OtaEngine,
+    OtaReleaseManifest, OtaTier,
 };
 use std::env;
 use std::fs;
@@ -37,7 +37,8 @@ fn print_usage() {
                         [--lan-peer host:port]... [--wan-root <dir>] [--allow-rollback]\n\
            ce-ota watchdog [--target-root /] [--force-now-unix <ts>] [--simulate-healthy | --simulate-unhealthy]\n\
            ce-ota rollback --cap <cap.json> --cap-root-pk <hex> --node-id <id> [--target-root /] [--reason <msg>]\n\
-           ce-ota serve-cache --bind <0.0.0.0:7840> --cache-dir <dir>\n"
+           ce-ota serve-cache --bind <0.0.0.0:7840> --cache-dir <dir>\n\
+           ce-ota bootstrap-cap [--identity-dir /etc/ce-os/identity]\n"
     );
 }
 
@@ -286,6 +287,23 @@ fn main() -> Result<()> {
             let engine = OtaEngine::new(target_root, cache);
             let state = engine.authorized_rollback(&cap, &cap_root_pks, &nid, &reason)?;
             println!("{}", serde_json::to_string_pretty(&state)?);
+        }
+
+        "bootstrap-cap" => {
+            let mut identity_dir = PathBuf::from("/etc/ce-os/identity");
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--identity-dir" => {
+                        identity_dir =
+                            PathBuf::from(next_arg(&args, &mut i, "--identity-dir")?)
+                    }
+                    other => return Err(anyhow!("unknown flag for bootstrap-cap: {other}")),
+                }
+                i += 1;
+            }
+            let pub_id = bootstrap_device_ota_cap(&identity_dir)?;
+            println!("{}", serde_json::to_string_pretty(&pub_id)?);
         }
 
         "serve-cache" => {

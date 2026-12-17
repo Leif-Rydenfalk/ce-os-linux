@@ -200,17 +200,40 @@ Type=Application
 DesktopNames=ce-os
 EOF
 
+# Static LightDM defaults — NEVER hardcode autologin-user=user here!
+# Live Lenovo hardware proof (defab-55448d6258f3):
+#   - logind-check-graphical=false prevents LightDM from skipping Xorg when GPU init races logind
+#   - /var/lib/lightdm/data must exist
+#   - ce-desktop-always.service runs strictly Before=display-manager.service lightdm.service
+#     on EVERY boot to write the verified existing desktop user (defab/user/owner), autologin group,
+#     session, graphical.target, and GPU fallback.
+mkdir -p "${STAGE}/var/lib/lightdm/data"
+chmod 0750 "${STAGE}/var/lib/lightdm/data"
+
+cat > "${STAGE}/etc/lightdm/lightdm.conf.d/99-ce-autologin.conf" <<'EOF'
+# [neon] author: neon — Prevent LightDM logind/GPU graphical race on real laptop hardware
+[LightDM]
+logind-check-graphical=false
+EOF
+
 cat > "${STAGE}/etc/lightdm/lightdm.conf.d/99-ce-os-observatory.conf" <<'EOF'
-# [neon] author: neon — LightDM autologin into custom Dark Observatory XFCE4 desktop
-# (Full #070807 top bar & pinned dock, 1920x1080 planetary wallpaper, CE-Observatory GTK3+xfwm4,
-# 6 1-click desktop shortcuts, 1080p default resolution, hardware Mesa/Vulkan GPU acceleration)
+# [neon] author: neon — LightDM Dark Observatory session defaults (autologin-user reconciled dynamically by ce-desktop-always.service)
+[LightDM]
+logind-check-graphical=false
+
 [Seat:*]
-autologin-user=user
 autologin-user-timeout=0
 autologin-session=xfce
 user-session=xfce
 greeter-session=lightdm-gtk-greeter
 EOF
+
+# Install pre-LightDM automatic desktop boot guard & guarantee default.target -> graphical.target
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-desktop-always.sh" "${STAGE}/usr/local/bin/ce-desktop-always"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-desktop-always.service" "${STAGE}/etc/systemd/system/ce-desktop-always.service"
+ln -sfn /etc/systemd/system/ce-desktop-always.service "${STAGE}/etc/systemd/system/graphical.target.wants/ce-desktop-always.service"
+ln -sfn /etc/systemd/system/ce-desktop-always.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-desktop-always.service"
+ln -sfn /lib/systemd/system/graphical.target "${STAGE}/etc/systemd/system/default.target"
 
 cat > "${STAGE}/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
 # [neon] author: neon — Dark Observatory LightDM greeter styling (#070807 ground + planetary wallpaper)
@@ -431,10 +454,14 @@ install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-shell.
 install -m 0644 "${REPO_ROOT}/desktop/wayland-shell/session/systemd/ce-os-wayland.target" "${STAGE}/etc/systemd/user/ce-os-wayland.target"
 ln -sfn ../ce-os-shell.service "${STAGE}/etc/systemd/user/ce-os-wayland.target.wants/ce-os-shell.service"
 
-# Zero-touch Wi-Fi auto-connect
+# Zero-touch Wi-Fi auto-connect + 20s roaming & infinite autoconnect-retries=0 guard
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-wifi-autoconnect.service" "${STAGE}/etc/systemd/system/ce-wifi-autoconnect.service"
 ln -sfn /etc/systemd/system/ce-wifi-autoconnect.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-wifi-autoconnect.service"
 ln -sfn /etc/systemd/system/ce-wifi-autoconnect.service "${STAGE}/etc/systemd/system/network-online.target.wants/ce-wifi-autoconnect.service"
+install -m 0755 "${SCRIPT_DIR}/zero-touch/ce-wifi-roam.sh" "${STAGE}/usr/local/bin/ce-wifi-roam"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-wifi-roam.service" "${STAGE}/etc/systemd/system/ce-wifi-roam.service"
+install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-wifi-roam.timer" "${STAGE}/etc/systemd/system/ce-wifi-roam.timer"
+ln -sfn /etc/systemd/system/ce-wifi-roam.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-wifi-roam.timer"
 
 # Instant Mesh Auto-Join & Live Compute Unit
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-mesh-autojoin.service" "${STAGE}/etc/systemd/system/ce-mesh-autojoin.service"
@@ -480,7 +507,8 @@ install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.service" "${STAGE}/etc
 install -m 0644 "${SCRIPT_DIR}/zero-touch/ce-crash-report.timer" "${STAGE}/etc/systemd/system/ce-crash-report.timer"
 ln -sfn /etc/systemd/system/ce-crash-report.timer "${STAGE}/etc/systemd/system/timers.target.wants/ce-crash-report.timer"
 
-# Remote OTA units (timer + 120s watchdog + LAN release-cache + Observatory desktop OTA sync)
+# Remote OTA units (remote pull + timer + 120s watchdog + LAN release-cache + Observatory desktop OTA sync)
+install -m 0755 "${SCRIPT_DIR}/ota/ce-ota-sync.sh" "${STAGE}/usr/local/bin/ce-ota-sync"
 install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.service" "${STAGE}/etc/systemd/system/ce-ota.service"
 install -m 0644 "${SCRIPT_DIR}/ota/ce-ota.timer" "${STAGE}/etc/systemd/system/ce-ota.timer"
 install -m 0644 "${SCRIPT_DIR}/ota/ce-ota-watchdog.service" "${STAGE}/etc/systemd/system/ce-ota-watchdog.service"
@@ -492,6 +520,30 @@ ln -sfn /etc/systemd/system/ce-ota-cache.service "${STAGE}/etc/systemd/system/mu
 ln -sfn /etc/systemd/system/ce-observatory-ota-sync.service "${STAGE}/etc/systemd/system/multi-user.target.wants/ce-observatory-ota-sync.service"
 ln -sfn a "${STAGE}/opt/ce-os/slots/current"
 ln -sfn a "${STAGE}/opt/ce-os/os-slots/current"
+
+# Default Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN OTA config
+cat > "${STAGE}/etc/ce-os/ota/channels.conf" <<'EOF'
+# [neon] author: neon — ce-ota Hybrid Cloud + 10 Designated Seed Laptops + Opportunistic LAN Cache
+# Tier 1: Up to 10 Designated Seed Laptops (shuffled, zero single-point-of-failure)
+# Tier 2: Opportunistic LAN Peer Caches (:7840, shuffled)
+# Tier 3: Hybrid Cloud WAN HTTPS (ce-net.com/ota)
+MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json
+CE_OTA_SEED_COUNT=10
+CE_OTA_LAN_PORT=7840
+EOF
+chmod 0644 "${STAGE}/etc/ce-os/ota/channels.conf"
+
+cat > "${STAGE}/etc/ce-os/ota/seed-laptops.conf" <<'EOF'
+# [neon] author: neon — Optional explicit list of up to 10 designated OTA seed laptops (host or host:7840, one per line).
+# When empty (default), ce-ota-sync dynamically elects 10 designated seed laptops across online fleet peers
+# via deterministic rendezvous hashing (never single-point laptop 1) + opportunistic LAN cache + Hybrid Cloud ce-net.com/ota.
+EOF
+chmod 0644 "${STAGE}/etc/ce-os/ota/seed-laptops.conf"
+
+# Pin Ed25519 release-signer public key in rootfs so every onboarded laptop verifies signed remote OTA automatically
+if [ -s "${OUT_DIR}/ota-channel/release-signer.pub" ]; then
+  install -m 0644 "${OUT_DIR}/ota-channel/release-signer.pub" "${STAGE}/etc/ce-os/ota/release-signer.pub"
+fi
 
 # NetworkManager autoconnect tuning + instant Ethernet DHCP
 cat > "${STAGE}/etc/NetworkManager/conf.d/10-ce-os-autoconnect.conf" <<'EOF'
@@ -650,14 +702,9 @@ x-scheme-handler/https=ce-net-browser.desktop
 text/html=ce-net-browser.desktop
 EOF
 
-cat > "${STAGE}/etc/xdg/autostart/ce-net-browser-welcome.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=ce-net Browser (Marketplace)
-Comment=Opens ce://market via emergent cell.registry resolution on live/installed desktop login (skipped during ceinstall=1 installer)
-Exec=/bin/sh -c 'grep -Eq "(^| )ceinstall=1( |$)" /proc/cmdline || /usr/local/bin/ce-net-browser ce://market'
-X-GNOME-Autostart-enabled=true
-EOF
+# Workspace launcher (ce-workspace-launch.desktop installed by install-observatory-desktop-ota.sh)
+# populates all 4 workspaces [OBS=ce://ops/dashboard, DEV=xfce4-terminal, COMMS=ce://comms/hub, MESH=ce://market]
+rm -f "${STAGE}/etc/xdg/autostart/ce-net-browser-welcome.desktop"
 
 # 7. Custom Plymouth Boot Splash Theme (/usr/share/plymouth/themes/ce-os + plymouthd.conf)
 cp -f "${SCRIPT_DIR}/plymouth/ce-os-splash/ce-os.plymouth" "${STAGE}/usr/share/plymouth/themes/ce-os/"
@@ -831,6 +878,8 @@ printf '%s  zzzzzz-ce-os-custom.squashfs\n' "$SHA256" > "${OUT_DIR}/zzzzzz-ce-os
 OTA_DESKTOP_DIR="${OUT_DIR}/ota-channel"
 mkdir -p "$OTA_DESKTOP_DIR"
 OTA_DESKTOP_TAR="${OTA_DESKTOP_DIR}/ce-os-observatory-desktop.tar.gz"
+OTA_EXTRA=()
+[ -s "${OTA_DESKTOP_DIR}/release-signer.pub" ] && OTA_EXTRA+=(out/ota-channel/release-signer.pub)
 tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   observatory-desktop/install-observatory-desktop-ota.sh \
   observatory-desktop/auth \
@@ -843,7 +892,19 @@ tar -C "${SCRIPT_DIR}" -czf "$OTA_DESKTOP_TAR" \
   observatory-desktop/scripts \
   zero-touch/ce-net-browser.sh \
   zero-touch/ce-deploy.sh \
-  ota/ce-observatory-ota-sync.service
+  zero-touch/ce-desktop-always.sh \
+  zero-touch/ce-desktop-always.service \
+  zero-touch/ce-wifi-autoconnect.sh \
+  zero-touch/ce-wifi-roam.sh \
+  zero-touch/ce-wifi-roam.service \
+  zero-touch/ce-wifi-roam.timer \
+  ota/ce-ota-sync.sh \
+  ota/ce-ota.service \
+  ota/ce-ota.timer \
+  ota/ce-ota-cache.service \
+  ota/ce-ota-watchdog.service \
+  ota/ce-observatory-ota-sync.service \
+  "${OTA_EXTRA[@]}"
 OTA_DESKTOP_SHA="$(hash_file "$OTA_DESKTOP_TAR")"
 printf '%s  ce-os-observatory-desktop.tar.gz\n' "$OTA_DESKTOP_SHA" > "${OTA_DESKTOP_TAR}.sha256"
 
@@ -877,9 +938,11 @@ cat > "${OUT_DIR}/ce-os-custom-layer-manifest.json" <<EOF
   "auth_policy": "/etc/ce-os/auth-policy.json (mode=approval_button, password_required=false, autologin=true)",
   "bwrap_hook": "/usr/local/bin/ce-bwrap-check",
   "enabled_units": [
+    "ce-desktop-always.service",
     "ce-thermald.service",
     "ce-bwrap-check.service",
     "ce-wifi-autoconnect.service",
+    "ce-wifi-roam.timer",
     "ce-mesh-autojoin.service",
     "ce-market.service",
     "ce-gpu-fabric.service",

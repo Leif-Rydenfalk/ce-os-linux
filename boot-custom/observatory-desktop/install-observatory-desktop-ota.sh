@@ -95,13 +95,16 @@ install -m 0644 "${SCRIPT_DIR}/xfce4/terminal/terminalrc" "${R}/usr/local/share/
 cp -f "${SCRIPT_DIR}/xfce4/xfconf/"*.xml "${R}/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/"
 chmod 0644 "${R}/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/"*.xml
 
-# 6. Hardware Mesa / Vulkan GPU acceleration environment (zero software-only overrides)
+# 6. Hardware Mesa / Vulkan GPU acceleration + 4K HiDPI environment (zero software-only overrides)
 install -m 0644 "${SCRIPT_DIR}/scripts/ce-os-gpu-profile.sh" "${R}/etc/profile.d/ce-os-gpu.sh"
+install -m 0644 "${SCRIPT_DIR}/scripts/ce-os-hidpi-profile.sh" "${R}/etc/profile.d/ce-os-hidpi.sh"
 install -m 0644 "${SCRIPT_DIR}/scripts/ce-os-gpu-env.conf" "${R}/etc/environment.d/60-ce-os-gpu.conf"
 
 # 7. Wrapper scripts in /usr/local/bin
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-gpu-run.sh" "${R}/usr/local/bin/ce-gpu-run"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-set-display-1080p.sh" "${R}/usr/local/bin/ce-set-display-1080p"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-workspace-launch.sh" "${R}/usr/local/bin/ce-workspace-launch"
+install -m 0755 "${SCRIPT_DIR}/scripts/ce-ws-place.py" "${R}/usr/local/bin/ce-ws-place.py"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-qwen4.sh" "${R}/usr/local/bin/ce-launch-qwen4"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-comms.sh" "${R}/usr/local/bin/ce-launch-comms"
 install -m 0755 "${SCRIPT_DIR}/scripts/ce-launch-games.sh" "${R}/usr/local/bin/ce-launch-games"
@@ -140,9 +143,19 @@ EOF
 cat > "${R}/etc/xdg/autostart/ce-set-display-1080p.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=ce-os 1080p Display Configuration
-Comment=Sets default 1920x1080 resolution (if supported) with crisp 96 DPI and zero lag
+Name=ce-os Display & 4K HiDPI Configuration
+Comment=Sets 1920x1080 if supported or automatic 2x 4K HiDPI scaling (WindowScalingFactor=2, cursor=40, GDK/QT/Chrome 2x)
 Exec=/usr/local/bin/ce-set-display-1080p
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+EOF
+
+cat > "${R}/etc/xdg/autostart/ce-workspace-launch.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ce-os Workspaces [OBS,DEV,COMMS,MESH]
+Comment=Pre-opens ce://ops/dashboard (OBS), xfce4-terminal (DEV), ce://comms/hub (COMMS), and ce://market (MESH)
+Exec=/usr/local/bin/ce-workspace-launch
 OnlyShowIn=XFCE;
 X-GNOME-Autostart-enabled=true
 EOF
@@ -152,12 +165,58 @@ CE_OBSERVATORY_ASSETS="${R}/usr/local/share/ce-os/observatory-desktop" \
   HOME="${R}/etc/skel" \
   "${SCRIPT_DIR}/scripts/ce-apply-observatory-desktop.sh" --force --quiet
 
-# 10. If installing onto a live system (no --root), refresh icon caches, apply to all existing users, and reload XFCE
+# 9b. Also install automatic desktop boot guard (ce-desktop-always) and remote OTA pull (ce-ota-sync)
+#     when invoked via OTA bundle on already-onboarded laptops!
+PARENT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if [ -r "${PARENT_DIR}/zero-touch/ce-desktop-always.sh" ]; then
+  install -m 0755 "${PARENT_DIR}/zero-touch/ce-desktop-always.sh" "${R}/usr/local/bin/ce-desktop-always"
+fi
+if [ -r "${PARENT_DIR}/zero-touch/ce-desktop-always.service" ]; then
+  mkdir -p "${R}/etc/systemd/system/graphical.target.wants" "${R}/etc/systemd/system/multi-user.target.wants"
+  install -m 0644 "${PARENT_DIR}/zero-touch/ce-desktop-always.service" "${R}/etc/systemd/system/ce-desktop-always.service"
+  ln -sfn /etc/systemd/system/ce-desktop-always.service "${R}/etc/systemd/system/graphical.target.wants/ce-desktop-always.service"
+  ln -sfn /etc/systemd/system/ce-desktop-always.service "${R}/etc/systemd/system/multi-user.target.wants/ce-desktop-always.service"
+fi
+if [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.sh" ]; then
+  install -m 0755 "${PARENT_DIR}/zero-touch/ce-wifi-roam.sh" "${R}/usr/local/bin/ce-wifi-roam"
+fi
+if [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" ]; then
+  mkdir -p "${R}/etc/systemd/system/timers.target.wants"
+  [ -r "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" ] && install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.service" "${R}/etc/systemd/system/ce-wifi-roam.service"
+  install -m 0644 "${PARENT_DIR}/zero-touch/ce-wifi-roam.timer" "${R}/etc/systemd/system/ce-wifi-roam.timer"
+  ln -sfn /etc/systemd/system/ce-wifi-roam.timer "${R}/etc/systemd/system/timers.target.wants/ce-wifi-roam.timer"
+fi
+if [ -r "${PARENT_DIR}/ota/ce-ota-sync.sh" ]; then
+  install -m 0755 "${PARENT_DIR}/ota/ce-ota-sync.sh" "${R}/usr/local/bin/ce-ota-sync"
+fi
+if [ -r "${PARENT_DIR}/ota/ce-ota.service" ]; then
+  mkdir -p "${R}/etc/systemd/system" "${R}/etc/ce-os/ota"
+  install -m 0644 "${PARENT_DIR}/ota/ce-ota.service" "${R}/etc/systemd/system/ce-ota.service"
+  [ -r "${PARENT_DIR}/ota/ce-ota.timer" ] && install -m 0644 "${PARENT_DIR}/ota/ce-ota.timer" "${R}/etc/systemd/system/ce-ota.timer"
+  if [ ! -f "${R}/etc/ce-os/ota/channels.conf" ]; then
+    printf 'MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json\nCE_OTA_SEED_COUNT=10\nCE_OTA_LAN_PORT=7840\n' > "${R}/etc/ce-os/ota/channels.conf"
+    chmod 0644 "${R}/etc/ce-os/ota/channels.conf"
+  fi
+  if [ ! -f "${R}/etc/ce-os/ota/seed-laptops.conf" ]; then
+    printf '# Optional explicit list of up to 10 designated OTA seed laptops (host or host:7840)\n' > "${R}/etc/ce-os/ota/seed-laptops.conf"
+    chmod 0644 "${R}/etc/ce-os/ota/seed-laptops.conf"
+  fi
+  if [ ! -s "${R}/etc/ce-os/ota/release-signer.pub" ] && [ -s "${PARENT_DIR}/out/ota-channel/release-signer.pub" ]; then
+    install -m 0644 "${PARENT_DIR}/out/ota-channel/release-signer.pub" "${R}/etc/ce-os/ota/release-signer.pub"
+  fi
+fi
+
+# 10. If installing onto a live system (no --root), refresh icon caches, reconcile desktop autologin, apply to all existing users, and reload XFCE
 if [ -z "${TARGET_ROOT}" ]; then
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -q /usr/share/icons/CE-Observatory 2>/dev/null || true
     gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
   fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable ce-desktop-always.service ce-ota.timer 2>/dev/null || true
+  fi
+  [ -x /usr/local/bin/ce-desktop-always ] && /usr/local/bin/ce-desktop-always || true
   /usr/local/bin/ce-apply-observatory-desktop --all-users --force
-  echo "[install-observatory-desktop-ota] Live Dark Observatory desktop installed for all users."
+  echo "[install-observatory-desktop-ota] Live Dark Observatory desktop, autologin guard & remote OTA sync installed for all users."
 fi

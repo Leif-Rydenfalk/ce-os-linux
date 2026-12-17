@@ -1,54 +1,119 @@
 #!/usr/bin/env bash
-# [neon] author: neon — Set default 1920x1080 resolution (if supported) + crisp 96 DPI, zero lag.
-# Falls back gracefully to --preferred or --auto on smaller/HiDPI panels.
+# [neon] author: neon — Smart 1080p + 4K HiDPI Auto-Display Configuration
+# - If a connected panel supports 1920x1080, switches cleanly to 1920x1080 at scale=1 (96 DPI, cursor=24).
+# - If a 4K/HiDPI-only panel (e.g. Lenovo 3840x2160 eDP without 1920x1080 mode) stays at >=2560w or >=1440h:
+#   automatically sets WindowScalingFactor=2, GDK_SCALE=2, QT_SCALE_FACTOR=2, CursorThemeSize=40,
+#   and exports CE_CHROME_SCALE_FLAG="--force-device-scale-factor=2" for Chromium/Chrome!
+#
+# Optional testing flags:
+#   --test-xrandr <file>   Use fixture xrandr output (no live X11 needed)
+#   --env-out <file>       Write computed hidpi-scale.env to this file
 set -uo pipefail
 
-if [ -z "${DISPLAY:-}" ] || ! command -v xrandr >/dev/null 2>&1; then
-  exit 0
-fi
+TEST_XRANDR=""
+ENV_OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --test-xrandr) TEST_XRANDR="${2:-}"; shift 2 ;;
+    --env-out)     ENV_OUT="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
 
-XRANDR_OUT="$(xrandr --query 2>/dev/null || true)"
+XRANDR_OUT=""
+if [ -n "$TEST_XRANDR" ] && [ -r "$TEST_XRANDR" ]; then
+  XRANDR_OUT="$(cat "$TEST_XRANDR")"
+else
+  if [ -z "${DISPLAY:-}" ] || ! command -v xrandr >/dev/null 2>&1; then
+    exit 0
+  fi
+  XRANDR_OUT="$(xrandr --query 2>/dev/null || true)"
+fi
 [ -z "$XRANDR_OUT" ] && exit 0
 
-# Parse connected outputs and apply 1920x1080 if advertised, else --preferred/--auto
 CURRENT_OUTPUT=""
 HAS_1080=0
 APPLIED_ANY=0
+MAX_ACTIVE_W=0
+MAX_ACTIVE_H=0
+
+record_dims() {
+  local w="$1" h="$2"
+  [ -n "$w" ] && [ -n "$h" ] || return 0
+  if [ "$w" -gt "$MAX_ACTIVE_W" ]; then MAX_ACTIVE_W="$w"; fi
+  if [ "$h" -gt "$MAX_ACTIVE_H" ]; then MAX_ACTIVE_H="$h"; fi
+}
 
 apply_output() {
   local out="$1"
   local has1080="$2"
+  local cur_w="$3"
+  local cur_h="$4"
   [ -z "$out" ] && return 0
+
+  if [ -n "$TEST_XRANDR" ]; then
+    if [ "$has1080" -eq 1 ]; then
+      record_dims 1920 1080
+    else
+      record_dims "${cur_w:-0}" "${cur_h:-0}"
+    fi
+    APPLIED_ANY=1
+    return 0
+  fi
+
   if [ "$has1080" -eq 1 ]; then
-    xrandr --output "$out" --mode 1920x1080 --scale 1x1 2>/dev/null \
-      || xrandr --output "$out" --preferred --scale 1x1 2>/dev/null \
-      || xrandr --output "$out" --auto 2>/dev/null || true
+    if xrandr --output "$out" --mode 1920x1080 --scale 1x1 2>/dev/null; then
+      record_dims 1920 1080
+    else
+      xrandr --output "$out" --preferred --scale 1x1 2>/dev/null \
+        || xrandr --output "$out" --auto 2>/dev/null || true
+      record_dims "${cur_w:-0}" "${cur_h:-0}"
+    fi
   else
     xrandr --output "$out" --preferred --scale 1x1 2>/dev/null \
       || xrandr --output "$out" --auto 2>/dev/null || true
+    record_dims "${cur_w:-0}" "${cur_h:-0}"
   fi
   APPLIED_ANY=1
 }
 
+CUR_W=0
+CUR_H=0
 while IFS= read -r line; do
   case "$line" in
     *" connected"*)
       if [ -n "$CURRENT_OUTPUT" ]; then
-        apply_output "$CURRENT_OUTPUT" "$HAS_1080"
+        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
       fi
       CURRENT_OUTPUT="${line%% *}"
       HAS_1080=0
+      CUR_W=0
+      CUR_H=0
+      # Parse current geometry from connected header if present (e.g. 3840x2160+0+0)
+      if [[ "$line" =~ ([0-9]+)x([0-9]+)\+[0-9]+\+[0-9]+ ]]; then
+        CUR_W="${BASH_REMATCH[1]}"
+        CUR_H="${BASH_REMATCH[2]}"
+      fi
       ;;
     *" disconnected"*)
       if [ -n "$CURRENT_OUTPUT" ]; then
-        apply_output "$CURRENT_OUTPUT" "$HAS_1080"
+        apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
         CURRENT_OUTPUT=""
         HAS_1080=0
+        CUR_W=0
+        CUR_H=0
       fi
       ;;
     *"1920x1080"*)
       if [ -n "$CURRENT_OUTPUT" ]; then
         HAS_1080=1
+      fi
+      ;;
+    *)
+      # Fallback: capture preferred (+) or active (*) mode dimensions on 4K-only panels
+      if [ -n "$CURRENT_OUTPUT" ] && [ "$CUR_W" -eq 0 ] && [[ "$line" =~ ^[[:space:]]+([0-9]+)x([0-9]+)[[:space:]].*(\*|\+) ]]; then
+        CUR_W="${BASH_REMATCH[1]}"
+        CUR_H="${BASH_REMATCH[2]}"
       fi
       ;;
   esac
@@ -57,15 +122,65 @@ $XRANDR_OUT
 EOF
 
 if [ -n "$CURRENT_OUTPUT" ]; then
-  apply_output "$CURRENT_OUTPUT" "$HAS_1080"
+  apply_output "$CURRENT_OUTPUT" "$HAS_1080" "$CUR_W" "$CUR_H"
 fi
 
-# Crisp 96 DPI (zero blurry fractional lag)
+# Re-probe live active resolution after xrandr so we always reflect ACTUAL post-mode-set geometry
+if [ -z "$TEST_XRANDR" ] && [ "$APPLIED_ANY" -eq 1 ]; then
+  POST_DIMS="$(xrandr --query 2>/dev/null | awk '/ connected/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+\+/){split($i,a,"+"); split(a[1],d,"x"); if(d[1]+0 > mw) mw=d[1]+0; if(d[2]+0 > mh) mh=d[2]+0}} END{if(mw>0) print mw, mh}')"
+  if [ -n "$POST_DIMS" ]; then
+    MAX_ACTIVE_W="${POST_DIMS%% *}"
+    MAX_ACTIVE_H="${POST_DIMS##* }"
+  fi
+fi
+
+# Determine integer HiDPI scaling factor: 2x on 4K/QHD+ panels (>=2560w or >=1440h), 1x on 1080p and below
+SCALE=1
+CURSOR_SIZE=24
+CHROME_SCALE_FLAG=""
+if [ "$MAX_ACTIVE_W" -ge 2560 ] || [ "$MAX_ACTIVE_H" -ge 1440 ]; then
+  SCALE=2
+  CURSOR_SIZE=40
+  CHROME_SCALE_FLAG="--force-device-scale-factor=2"
+fi
+
+write_env_file() {
+  local dst="$1"
+  mkdir -p "$(dirname "$dst")" 2>/dev/null || return 0
+  cat > "$dst" <<EOF
+# [neon] Auto-generated by ce-set-display-1080p (active=${MAX_ACTIVE_W}x${MAX_ACTIVE_H}, scale=${SCALE}x)
+export CE_DISPLAY_WIDTH=${MAX_ACTIVE_W}
+export CE_DISPLAY_HEIGHT=${MAX_ACTIVE_H}
+export CE_HIDPI_SCALE=${SCALE}
+export GDK_SCALE=${SCALE}
+export QT_SCALE_FACTOR=${SCALE}
+export XCURSOR_SIZE=${CURSOR_SIZE}
+export CE_CHROME_SCALE_FLAG="${CHROME_SCALE_FLAG}"
+EOF
+}
+
+if [ -n "$ENV_OUT" ]; then
+  write_env_file "$ENV_OUT"
+  exit 0
+fi
+
+# Persist env for current user session & system-wide /run/ce-os
+[ -n "${HOME:-}" ] && write_env_file "${HOME}/.config/ce-os/hidpi-scale.env" 2>/dev/null || true
+[ -w /run/ce-os ] && write_env_file "/run/ce-os/hidpi-scale.env" 2>/dev/null || true
+
 if [ "$APPLIED_ANY" -eq 1 ]; then
   xrandr --dpi 96 2>/dev/null || true
   if command -v xfconf-query >/dev/null 2>&1; then
     xfconf-query -c xsettings -p /Xft/DPI -n -t int -s 96 2>/dev/null || true
-    xfconf-query -c xsettings -p /Gdk/WindowScalingFactor -n -t int -s 1 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gdk/WindowScalingFactor -n -t int -s "$SCALE" 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s "$CURSOR_SIZE" 2>/dev/null || true
+  fi
+  if command -v dbus-update-activation-environment >/dev/null 2>&1 && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    dbus-update-activation-environment --systemd \
+      "CE_HIDPI_SCALE=${SCALE}" \
+      "GDK_SCALE=${SCALE}" \
+      "QT_SCALE_FACTOR=${SCALE}" \
+      "XCURSOR_SIZE=${CURSOR_SIZE}" 2>/dev/null || true
   fi
 fi
 exit 0

@@ -29,8 +29,13 @@ TIMER_WANTS="${SYS_DIR}/timers.target.wants"
 CACHE_DIR="${TARGET_ROOT}/var/cache/ce-os/release-cache"
 SLOTS_DIR="${TARGET_ROOT}/opt/ce-os/slots"
 
-mkdir -p "${SYS_DIR}" "${MULTI_WANTS}" "${TIMER_WANTS}" "${CACHE_DIR}" "${SLOTS_DIR}/a" "${SLOTS_DIR}/b"
+mkdir -p "${SYS_DIR}" "${MULTI_WANTS}" "${TIMER_WANTS}" "${CACHE_DIR}" "${SLOTS_DIR}/a" "${SLOTS_DIR}/b" "${TARGET_ROOT}/usr/local/bin" "${TARGET_ROOT}/etc/ce-os/ota"
 
+install -m 0755 "${SCRIPT_DIR}/ce-ota-sync.sh" "${TARGET_ROOT}/usr/local/bin/ce-ota-sync"
+if [ ! -f "${TARGET_ROOT}/etc/ce-os/ota/channels.conf" ]; then
+    printf 'MANIFEST_URLS=https://ce-net.com/ota/latest-manifest.json https://releases.ce-net.com/ota/latest-manifest.json\n' > "${TARGET_ROOT}/etc/ce-os/ota/channels.conf"
+    chmod 0644 "${TARGET_ROOT}/etc/ce-os/ota/channels.conf"
+fi
 cp -f "${SCRIPT_DIR}/ce-ota.service" "${SYS_DIR}/ce-ota.service"
 cp -f "${SCRIPT_DIR}/ce-ota.timer" "${SYS_DIR}/ce-ota.timer"
 cp -f "${SCRIPT_DIR}/ce-ota-watchdog.service" "${SYS_DIR}/ce-ota-watchdog.service"

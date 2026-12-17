@@ -55,10 +55,13 @@ case "$cmd" in
 # [neon] author: neon — ce-os Passwordless Approval Button sudoers rule
 %sudo ALL=(ALL:ALL) NOPASSWD: ALL
 user ALL=(ALL:ALL) NOPASSWD: ALL
+defab ALL=(ALL:ALL) NOPASSWD: ALL
 EOF
       chmod 0440 "$SUDOERS_FILE" 2>/dev/null || true
     fi
-    if [ -w "$LIGHTDM_CONF" ] 2>/dev/null; then
+    if [ -x /usr/local/bin/ce-desktop-always ]; then
+      /usr/local/bin/ce-desktop-always --quiet 2>/dev/null || true
+    elif [ -w "$LIGHTDM_CONF" ] 2>/dev/null; then
       sed -i 's/^#autologin-user=/autologin-user=/' "$LIGHTDM_CONF" 2>/dev/null || true
     fi
     echo "[ce-auth-policy | neon] Active policy: approval_button (password_required=false, password_configurable=true, autologin=true)"

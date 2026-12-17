@@ -211,10 +211,15 @@ else
   log "No ce-wifi.conf found on stick or /etc/ce-os/wifi.conf; Ethernet DHCP & existing NM profiles remain active."
 fi
 
-# Reload NetworkManager and trigger non-blocking Wi-Fi + Ethernet activation (HIGH-01: zero 50s offline boot stall!)
+# Reload NetworkManager, enforce infinite autoconnect-retries=0 on ALL saved Wi-Fi profiles,
+# and trigger non-blocking Wi-Fi + Ethernet activation (HIGH-01: zero 50s offline boot stall!)
 if command -v nmcli >/dev/null 2>&1; then
   nmcli radio wifi on 2>/dev/null || true
   nmcli connection reload 2>/dev/null || true
+  while IFS=: read -r cname ctype; do
+    [ "$ctype" = "802-11-wireless" ] || continue
+    nmcli connection modify "$cname" connection.autoconnect yes connection.autoconnect-retries 0 2>/dev/null || true
+  done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null || true)
   nmcli device wifi rescan 2>/dev/null || true
 
   for pname in "${PROFILES_WRITTEN[@]}"; do

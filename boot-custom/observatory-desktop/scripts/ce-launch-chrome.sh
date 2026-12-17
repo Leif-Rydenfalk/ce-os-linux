@@ -4,6 +4,8 @@
 set -uo pipefail
 
 [ -r /etc/profile.d/ce-os-gpu.sh ] && . /etc/profile.d/ce-os-gpu.sh || true
+[ -r "${HOME:-/root}/.config/ce-os/hidpi-scale.env" ] && . "${HOME:-/root}/.config/ce-os/hidpi-scale.env" || true
+[ -z "${CE_CHROME_SCALE_FLAG:-}" ] && [ -r /run/ce-os/hidpi-scale.env ] && . /run/ce-os/hidpi-scale.env || true
 
 GPU_FLAGS=(
   --enable-gpu-rasterization
@@ -12,6 +14,9 @@ GPU_FLAGS=(
   --ozone-platform-hint=auto
   --no-first-run
 )
+if [ -n "${CE_CHROME_SCALE_FLAG:-}" ]; then
+  GPU_FLAGS+=("${CE_CHROME_SCALE_FLAG}")
+fi
 
 for bin in google-chrome-stable google-chrome chromium chromium-browser brave-browser; do
   if command -v "$bin" >/dev/null 2>&1; then
