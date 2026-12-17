@@ -63,7 +63,7 @@ impl ThemeMode {
 pub fn home_dir() -> PathBuf {
     std::env::var("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home/defab"))
+        .unwrap_or_else(|_| std::env::temp_dir())
 }
 
 pub fn theme_file_path() -> PathBuf {

@@ -6,7 +6,13 @@ crate = "ce-ai-openclaw"
 entrypoint = "/usr/local/bin/ce-ai-openclaw"
 ce_uri = "ce://ai/openclaw"
 owner = "ce-net"
-depends_on = ["pay.mpesa", "ai.llm.openrouter-bridge", "net.uri.resolve"]
+depends_on = ["pay.mpesa@1", "ai.llm.openrouter-bridge@1", "net.uri.resolve@1"]
+
+[budget]
+cpu_pct = 50
+mem_bytes = 268435456
+disk_bytes = 67108864
+wake_ms = 1000
 
 [ui]
 os_tab = "AI"

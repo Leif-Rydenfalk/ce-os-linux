@@ -82,77 +82,78 @@ pub struct ChatCompletionOutcome {
     pub route_note: String,
 }
 
-/// Canonical pre-wired model catalog (always visible in UI so users know exact capabilities).
+/// Canonical pre-wired model catalog (endpoints resolved emergently via `ce-resolve` & cell-registry,
+/// zero hardcoded ports or hostnames).
 pub fn default_model_catalog() -> Vec<ModelEndpoint> {
     vec![
         ModelEndpoint {
             id: "qwen4-35b-a3b".into(),
             display_name: "Qwen4-35B-A3B (Deep Local)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:18435".into(),
+            endpoint_url: String::new(),
             is_fast_small: false,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Local GPU/CPU".into(),
         },
         ModelEndpoint {
             id: "smollm2-1.7b".into(),
             display_name: "SmolLM2-1.7B (Ultra-Fast Local)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:11434".into(),
+            endpoint_url: String::new(),
             is_fast_small: true,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Instant 4GB-RAM".into(),
         },
         ModelEndpoint {
             id: "qwen3-1.7b".into(),
             display_name: "Qwen3-1.7B (Fast Local)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:11434".into(),
+            endpoint_url: String::new(),
             is_fast_small: true,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Fast Local".into(),
         },
         ModelEndpoint {
             id: "qwen2.5-coder-1.5b".into(),
             display_name: "Qwen2.5-Coder-1.5B (Ultra-Fast Code)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:11434".into(),
+            endpoint_url: String::new(),
             is_fast_small: true,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Instant 4GB-RAM Code".into(),
         },
         ModelEndpoint {
             id: "qwen2.5-coder-3b".into(),
             display_name: "Qwen2.5-Coder-3B (Fast Code)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:11434".into(),
+            endpoint_url: String::new(),
             is_fast_small: true,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Fast Coding".into(),
         },
         ModelEndpoint {
             id: "qwen3.5-4b".into(),
             display_name: "Qwen3.5-4B (Balanced Local)".into(),
             tier: ModelTier::Local,
-            endpoint_url: "http://127.0.0.1:11434".into(),
+            endpoint_url: String::new(),
             is_fast_small: true,
             healthy: false,
-            peer_host: "this-laptop".into(),
+            peer_host: "local-node".into(),
             cost_note: "FREE · Balanced".into(),
         },
         ModelEndpoint {
             id: "google/gemini-2.5-pro".into(),
             display_name: "Frontier Cloud (Gemini / Claude / Qwen4)".into(),
             tier: ModelTier::Cloud,
-            endpoint_url: "http://127.0.0.1:18435".into(),
+            endpoint_url: String::new(),
             is_fast_small: false,
             healthy: false,
-            peer_host: "openrouter-bridge".into(),
+            peer_host: "ce://llm/openrouter-bridge".into(),
             cost_note: "M-Pesa Top-Up Credits".into(),
         },
     ]
@@ -221,9 +222,21 @@ pub fn discover_models() -> Vec<ModelEndpoint> {
             }
         }
     }
-    for default_local in ["http://127.0.0.1:18435", "http://127.0.0.1:8080", "http://127.0.0.1:11434"] {
-        if !local_candidates.iter().any(|x| x == default_local) {
-            local_candidates.push(default_local.to_string());
+    // Resolve emergent local capability URIs via `ce-resolve` (zero hardcoded ports)
+    for ce_uri in [
+        "ce://llm/qwen4-local",
+        "ce://llm/small-local",
+        "ce://llm/openrouter-bridge",
+    ] {
+        if let Ok(out) = Command::new("/usr/local/bin/ce-resolve").arg(ce_uri).output() {
+            if out.status.success() {
+                let ep = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+                if (ep.starts_with("http://") || ep.starts_with("https://"))
+                    && !local_candidates.contains(&ep)
+                {
+                    local_candidates.push(ep);
+                }
+            }
         }
     }
 
@@ -274,11 +287,13 @@ pub fn discover_models() -> Vec<ModelEndpoint> {
                 }
             }
         }
-        // If ce-openrouter-bridge is live on :18435, mark Cloud bridge reachable
-        if ep.contains(":18435") {
-            if let Some(cloud) = models.iter_mut().find(|m| m.tier == ModelTier::Cloud) {
-                cloud.healthy = true;
-                cloud.endpoint_url = ep.clone();
+        // If an emergent openrouter-bridge endpoint answered, mark Cloud bridge reachable
+        if let Ok(raw) = fs::read_to_string(rdir.join("llm.openrouter.bridge.cell.json")) {
+            if raw.contains(ep.as_str()) {
+                if let Some(cloud) = models.iter_mut().find(|m| m.tier == ModelTier::Cloud) {
+                    cloud.healthy = true;
+                    cloud.endpoint_url = ep.clone();
+                }
             }
         }
     }
@@ -319,12 +334,10 @@ pub fn discover_models() -> Vec<ModelEndpoint> {
         }
     }
 
-    // Also try `ce-resolve ce://llm/mesh`, `ce://llm/server-debian`, `ce://llm/server-ops`
-    // for emergent mesh peer laptops AND mesh servers (debian / foreman-ops-1)
+    // Also resolve emergent mesh peer & mesh server LLMs via `ce-resolve` (zero hardcoded node names)
     for (uri, label, host_label) in [
         ("ce://llm/mesh", "ce-net Mesh Peer Laptop LLM", "ce://llm/mesh"),
-        ("ce://llm/server-debian", "Mesh Server (debian) LLM", "debian"),
-        ("ce://llm/server-ops", "Mesh Server (foreman-ops-1) LLM", "foreman-ops-1"),
+        ("ce://llm/mesh-server", "ce-net Mesh Server LLM", "ce://llm/mesh-server"),
     ] {
         if let Ok(out) = Command::new("/usr/local/bin/ce-resolve").arg(uri).output() {
             if out.status.success() {
@@ -439,6 +452,9 @@ pub fn send_chat_with_fallback(
 
     let mut tried_notes: Vec<String> = Vec::new();
     for cand in candidates {
+        if cand.endpoint_url.trim().is_empty() {
+            continue;
+        }
         // Respect M-Pesa credit gating when user explicitly chose Frontier Cloud with 0 credits and no local fallback?
         // Note: if bridge has host key or user topped up M-Pesa credits, bridge serves it; otherwise we report clearly.
         if cand.tier == ModelTier::Cloud

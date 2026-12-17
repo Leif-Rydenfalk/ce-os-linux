@@ -223,16 +223,35 @@ fn probe_any_openai_healthy(base_url: &str) -> bool {
 }
 
 /// Discovers Tier-1b fast small local models, Tier-2 peer laptops (LAN/BT/ce-scale),
-/// and Tier-3 mesh servers (debian / foreman-ops-1) for queued multi-tier cascade.
+/// and Tier-3 mesh servers via emergent cell-registry & `ce-resolve` (zero hardcoded ports or hosts).
 fn discover_cascade_peers(rdir: &PathBuf) -> Vec<(String, String, &'static str)> {
     let mut out: Vec<(String, String, &'static str)> = Vec::new();
-    // Tier 1b: Local fast small model runtime (Ollama / llama-server)
-    for (ep, model) in [
-        ("http://127.0.0.1:11434", "qwen2.5-coder:1.5b"),
-        ("http://127.0.0.1:11434", "smollm2:1.7b"),
-    ] {
-        if probe_any_openai_healthy(ep) {
-            out.push((ep.to_string(), model.to_string(), "local-fast-small"));
+    // Tier 1b: Local fast small model runtime (env or cell-registry or ce-resolve)
+    let mut small_eps: Vec<String> = Vec::new();
+    if let Ok(u) = env::var("CE_LOCAL_SMALL_LLM_URL") {
+        let t = u.trim().trim_end_matches('/');
+        if !t.is_empty() {
+            small_eps.push(t.to_string());
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(rdir.join("llm.small.local.cell.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(ep) = v["local_endpoint"].as_str().or_else(|| v["endpoint"].as_str()) {
+                small_eps.push(ep.trim().trim_end_matches('/').to_string());
+            }
+        }
+    }
+    if let Ok(o) = Command::new("/usr/local/bin/ce-resolve").arg("ce://llm/small-local").output() {
+        if o.status.success() {
+            let ep = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches('/').to_string();
+            if ep.starts_with("http://") || ep.starts_with("https://") {
+                small_eps.push(ep);
+            }
+        }
+    }
+    for ep in small_eps {
+        if probe_any_openai_healthy(&ep) {
+            out.push((ep, "qwen2.5-coder:1.5b".to_string(), "local-fast-small"));
             break;
         }
     }
@@ -253,8 +272,8 @@ fn discover_cascade_peers(rdir: &PathBuf) -> Vec<(String, String, &'static str)>
             }
         }
     }
-    // Tier 3: Mesh servers (debian / foreman-ops-1) via ce-resolve
-    for uri in ["ce://llm/mesh", "ce://llm/server-debian", "ce://llm/server-ops"] {
+    // Tier 3: Emergent mesh peers & mesh servers via ce-resolve
+    for uri in ["ce://llm/mesh", "ce://llm/mesh-server"] {
         if let Ok(o) = Command::new("/usr/local/bin/ce-resolve").arg(uri).output() {
             if o.status.success() {
                 let ep = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches('/').to_string();

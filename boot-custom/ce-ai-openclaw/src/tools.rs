@@ -36,7 +36,8 @@ pub fn canonical_site_https_url(slug: &str) -> Result<String, String> {
     Ok(format!("https://{s}.ce-net.com"))
 }
 
-/// Real HTTPS + TLS + HTTP 200 + HTML render verifier for `https://<slug>.ce-net.com`.
+/// Real HTTPS + TLS + HTTP 200 + HTML render verifier for `https://<slug>.ce-net.com`
+/// using pure-Rust `ureq` + `rustls` (zero subprocess `curl` spawn!).
 /// OpenClaw MUST pass this before claiming any deployed site is live!
 pub fn verify_https_site_render(slug: &str) -> SiteVerifyReport {
     let url = match canonical_site_https_url(slug) {
@@ -54,28 +55,15 @@ pub fn verify_https_site_render(slug: &str) -> SiteVerifyReport {
         }
     };
 
-    // Use curl with strict TLS verification (`--proto =https --tlsv1.2`) so system CA roots validate the cert.
-    let out = Command::new("curl")
-        .args([
-            "-sS",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "10",
-            "-w",
-            "\n__CE_HTTP_CODE__:%{http_code}",
-            &url,
-        ])
-        .output();
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .build();
 
-    match out {
-        Ok(o) if o.status.success() => {
-            let full = String::from_utf8_lossy(&o.stdout);
-            let (body, code_str) = full
-                .rsplit_once("\n__CE_HTTP_CODE__:")
-                .unwrap_or((full.as_ref(), "0"));
-            let status_code = code_str.trim().parse::<u16>().unwrap_or(0);
+    match agent.get(&url).call() {
+        Ok(resp) => {
+            let status_code = resp.status();
+            let body = resp.into_string().unwrap_or_default();
             let low = body.to_ascii_lowercase();
             let html_rendered = status_code == 200
                 && body.trim().len() >= 32
@@ -94,18 +82,15 @@ pub fn verify_https_site_render(slug: &str) -> SiteVerifyReport {
                 },
             }
         }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            SiteVerifyReport {
-                slug: slug.to_string(),
-                https_url: url,
-                tls_http_200: false,
-                html_rendered: false,
-                status_code: 0,
-                body_bytes: 0,
-                detail: format!("TLS/HTTPS check failed: {err}"),
-            }
-        }
+        Err(ureq::Error::Status(code, _)) => SiteVerifyReport {
+            slug: slug.to_string(),
+            https_url: url,
+            tls_http_200: false,
+            html_rendered: false,
+            status_code: code,
+            body_bytes: 0,
+            detail: format!("HTTPS returned status {code} (expected 200)"),
+        },
         Err(e) => SiteVerifyReport {
             slug: slug.to_string(),
             https_url: url,
@@ -113,7 +98,7 @@ pub fn verify_https_site_render(slug: &str) -> SiteVerifyReport {
             html_rendered: false,
             status_code: 0,
             body_bytes: 0,
-            detail: format!("curl unavailable: {e}"),
+            detail: format!("TLS/HTTPS check failed: {e}"),
         },
     }
 }
