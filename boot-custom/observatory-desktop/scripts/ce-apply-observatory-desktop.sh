@@ -212,7 +212,12 @@ EOF
     "15:ce-obs-ai.desktop"
     "16:ce-obs-market.desktop"
     "17:ce-obs-games.desktop"
+    "20:ce-obs-voice.desktop"
   )
+  # No voice button unless voice control is installed: a dead button is worse than none
+  if ! command -v voice-control >/dev/null 2>&1; then
+    sed -i '/<value type="int" value="20"\/>/d' "${cfg}/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null || true
+  fi
   local spec pid fname src
   for spec in "${DOCK_SPECS[@]}"; do
     pid="${spec%%:*}"
