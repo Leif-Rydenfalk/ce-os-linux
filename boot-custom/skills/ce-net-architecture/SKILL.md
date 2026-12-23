@@ -13,7 +13,7 @@ description: Canonical ce-os .cell/ architecture, net.uri.resolve capability add
   - `build.rust-farm` (`ce://build/rust-farm`)
   - `browser.rust-fast` (`ce://browser/rust`)
   - `android.waydroid` (`ce://android/waydroid`)
-  - `jobs.local` (`ce://jobs/local` — `jobs.local@1`, physical jobs, milestone escrow & M-Pesa/USD payouts)
+  - `jobs.local` (`ce://jobs/local` — `jobs.local@1`, physical jobs with milestones; escrow and payouts are only a list for trials, not for real money)
   - `human.fulfill` (`ce://human/fulfill` — `fulfill.food@1`, `fulfill.ride@1`, `fulfill.shop@1`, `human.fulfill@1`, `wallet.superapp@1`)
   - `mail.server.local` (`ce://mail/local` — `mail.server.local@1`, laptop SMTP server + Leif/operator/Kindly auto-dispatch)
   - `net.bt.tether` (`ce://net/bt-tether` — `net.bt.tether@1`, Bluetooth RFCOMM HTTP/HTTPS/SOCKS5/ce-wire internet sharing)

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=ce-net Physical Jobs & Earning
-GenericName=Physical Jobs & M-Pesa/USD Escrow
-Comment=Post and claim real physical jobs in Nairobi & globally with milestone escrow and M-Pesa/USD payouts (jobs.local@1)
+GenericName=Physical Jobs (trial, no real payments)
+Comment=Post and claim real physical jobs in Nairobi & globally with milestones; payments are not open yet (jobs.local@1)
 Exec=/usr/local/bin/ce-jobs-app
 Icon=ce-obs-market
 Terminal=false

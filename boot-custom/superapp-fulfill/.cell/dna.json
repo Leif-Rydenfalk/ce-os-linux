@@ -4,7 +4,7 @@
   "api": "human.fulfill",
   "version": "1.0.0",
   "name": "human.fulfill",
-  "display_name": "Super-App Real Fulfillment & Alipay/M-Pesa Escrow Cell",
+  "display_name": "Super-App Fulfillment Cell (wallet for trials only, no real payments)",
   "ce_uri": "ce://human/fulfill",
   "license": "MIT",
   "open_source": true,

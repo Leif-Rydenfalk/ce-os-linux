@@ -5,7 +5,7 @@
 `ce-os` is a minimal, zero-dependency, **MIT-licensed Linux Operating System & Cell-Based UI** built to transform refurbished corporate laptops into:
 1. **Personal Offline-First AI Workstations** (boots in **8s**, installs zero-touch in **22–36s**, uses **<210 MB RAM**, runs local LLMs + coding agents + Harmony DAW + Emberwild 3D with zero internet).
 2. **Distributed 100 → 10,000 Laptop Datacenters (`datacenter/cluster_llm.py`)** (auto-discovers laptops on LAN, shards frontier MoE LLMs like **DeepSeek-R1 671B** & **Llama-4-Maverick 400B** via fault-tolerant Pipeline Parallelism, and trains sovereign open-weights models via **ALICE DiLoCo** with a Byzantine poison-gate).
-3. **Open Economic & Anti-Corruption Infrastructure** (99% payout local marketplace for laptops, games, music, clothes, rides, logistics, jobs & schools + SHA-256 hash-chained civic budgets + `ce-parts-graph` micro-factory teardown/reassembly bench).
+3. **Open Economic & Anti-Corruption Infrastructure** (local marketplace in development, not open for real payments: laptops, games, music, clothes, rides, logistics, jobs & schools + SHA-256 hash-chained civic budgets + `ce-parts-graph` micro-factory teardown/reassembly bench).
 
 ---
 
@@ -20,7 +20,7 @@ Every program, document, and service is a draggable, zoomable, linkable **Cell**
 - `cell://nairobi/dc.cluster-llm` — 100 → 10,000 Laptop Datacenter & ALICE LLM Swarm Planner
 - `cell://nairobi/foreman.intake` — Universal Foreman Business Intake, Instant Live Storefront Site Generator (`/sites/<slug>`) & Deal-Closing Router (all AI systems auto-route business requests!)
 - `cell://nairobi/pods.solar-dc` — Zero-UPS 100-Laptop Solar Micro-Datacenter Pod Controller + OpenSCAD 3D CAD (`pods/solar_pod_100.scad`) + KPLC Blackout Battery Ride-Through
-- `cell://nairobi/trana.ecosystem` — `trana.nairobi` Goals, `trana.apps` Zero-Tax `html.review` Sandboxed App Store, ALICE Rewards, Civic Auditor, Federated Micro-Factory, Boda 99% Logistics & Global Compute Exchange
+- `cell://nairobi/trana.ecosystem` — `trana.nairobi` Goals, `trana.apps` Zero-Tax `html.review` Sandboxed App Store, ALICE Rewards, Civic Auditor, Federated Micro-Factory, Boda Logistics & Global Compute Exchange
 - `cell://global/apps.flagships` — Emberwild 3D (`play.ce-net.com`) & Harmony DAW (`music.ce-net.com`)
 - **`+ Spawn Cell`** & **`⌘K` Search** — Create & wire new custom Cells on the fly!
 
