@@ -11,7 +11,7 @@
 
 ## Spatial Cell-Based OS UI
 Every program, document, and service is a draggable, zoomable, linkable **Cell** persisted in SQLite (`state.store` model):
-- `cell://nairobi/market.super` — Unified Marketplace (99% payout M-Pesa escrow)
+- `cell://nairobi/market.super` — Unified Marketplace (M-Pesa escrow in development, not open for real payments)
 - `cell://nairobi/ai.local-agent` — Offline Local LLM & CBC/KCSE Tutor
 - `cell://nairobi/factory.bench` — Hardware Triage, QR Passport & Parts-Graph Auto-Matcher
 - `cell://nairobi/civic.ledger` — SHA-256 Anti-Corruption Public Infrastructure Ledger
