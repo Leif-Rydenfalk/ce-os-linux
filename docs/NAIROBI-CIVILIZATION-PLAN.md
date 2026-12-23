@@ -1,3 +1,5 @@
+> This is a plan. Payments and escrow are not open yet.
+
 # ce-os Nairobi: Civilization-Scale Open-Source OS, Container-to-Community Laptop Pipeline & Distributed Economy Plan
 
 > **Mission:** Turn steady shipping containers of US corporate off-lease laptops (sourced via our US ITAD supply partners → Mombasa → Nairobi) into an open-source, offline-first **Distributed AI Operating System (`ce-os`)** pre-loaded with local LLMs, autonomous agents, civic transparency ledgers, schools/education, and every marketplace people need to earn, trade, move, and build together.

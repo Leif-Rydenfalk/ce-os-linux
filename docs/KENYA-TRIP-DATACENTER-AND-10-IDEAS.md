@@ -1,3 +1,5 @@
+> This is a plan. Payments and escrow are not open yet.
+
 # Nairobi Launch Trip Plan, 100 → 10,000 Laptop Datacenter LLM Sizing & 10 Agentic / Trana / ALICE Ideas
 
 > **Purpose:** Turn our proven open-source `ce-os` stack (verified on real ARM64/x86_64 Docker meshes, KVM QEMU old laptops, ephemeral Hetzner VMs, and 5-node fault-tolerant datacenter containers) into a **real-world Nairobi deployment** — starting with a 100-laptop micro-datacenter + factory pilot and scaling to 10,000+ interconnected laptops across Kenya.
